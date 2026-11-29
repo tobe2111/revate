@@ -8,6 +8,7 @@
     <link href="https://cdn.jsdelivr.net/npm/@fortawesome/fontawesome-free@6.4.0/css/all.min.css" rel="stylesheet">
     <link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/variable/pretendardvariable-dynamic-subset.min.css">
     <script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/html2canvas@1.4.1/dist/html2canvas.min.js"></script>
     <style>
         body { font-family: 'Pretendard Variable', Pretendard, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; letter-spacing: -0.01em; }
         table { font-variant-numeric: tabular-nums; }
@@ -264,7 +265,7 @@
                 </div>
 
                 <div id="detailsCard" class="hidden bg-white rounded-2xl border border-slate-200/70 shadow-sm p-6">
-                    <h3 class="text-xl font-bold text-slate-900 mb-4">
+                    <h3 class="text-lg font-bold text-slate-900 mb-3">
                         <i class="fas fa-list mr-2"></i>상세 내역
                     </h3>
                     <div id="detailsContent"></div>
@@ -423,13 +424,14 @@
             if (!accountName || accountName === '-') {
                 accountName = loadJSON(UNNAMED_KEY)[unnamedKey(row)] || accountName;
             }
+            const company = accountName;                 // 묶기 전 원래 회사 이름 (상세 내역용)
             accountName = resolveAccount(accountName);  // 합쳐진 회사는 대표 이름으로
             const supply      = parseFloat(row[6]);  // H열: 공급가(부가세 제외 광고비)
             const feeRate     = parseFloat(row[9]);  // K열: 수수료율
             if (!media || !accountName || accountName === '-' ||
                 isNaN(supply) || isNaN(feeRate)) return null;
             if (typeof media === 'string' && media.includes('합')) return null;
-            return { media, accountName, supply, feeRate };
+            return { media, accountName, company, supply, feeRate };
         }
 
         function defaultSettlePct(feeRate) {
@@ -849,6 +851,13 @@
             });
             if (changed) localStorage.setItem(OVERRIDE_KEY, JSON.stringify(ov));
 
+            const agencies = loadJSON(AGENCY_KEY);
+            if (agencies[from] !== undefined) {
+                if (agencies[to] === undefined) agencies[to] = agencies[from];
+                delete agencies[from];
+                localStorage.setItem(AGENCY_KEY, JSON.stringify(agencies));
+            }
+
             const titles = loadJSON(TITLE_KEY);
             if (titles[from] !== undefined) {
                 if (titles[to] === undefined) titles[to] = titles[from];
@@ -1169,6 +1178,7 @@
                 acc.totalSettlement += settlement;
                 acc.totalPayout += payout;
                 acc.details.push({
+                    company: r.company,
                     media: r.media,
                     feeRatePct: Math.round(r.feeRate * 100),
                     settlePct: settlementRate * 100,
@@ -1501,63 +1511,149 @@
             updateSentCount();
         }
 
+        // ===== 대행사 이름 (묶음 대표 회사별, 브라우저 저장) =====
+        const AGENCY_KEY = 'agencyNames';
+
+        function getAgency(accountName) {
+            return loadJSON(AGENCY_KEY)[accountName] || '';
+        }
+
+        function setAgency(accountName, name) {
+            const all = loadJSON(AGENCY_KEY);
+            const t = (name || '').trim();
+            if (t) all[accountName] = t; else delete all[accountName];
+            localStorage.setItem(AGENCY_KEY, JSON.stringify(all));
+        }
+
+        function won(n) { return Math.floor(n).toLocaleString('ko-KR'); }
+        function pctLabel(p) { return (+p).toFixed(1).replace(/\.0$/, '') + '%'; }
+
+        // 상세 내역: 회사별로 묶어서 광고비 + 정산율만 간단히 (캡처해서 보내기 좋게 한 화면 안에)
         function showDetails(acc) {
             const detailsCard = document.getElementById('detailsCard');
             const detailsContent = document.getElementById('detailsContent');
 
-            let html = `
-                <div class="mb-4 flex items-start justify-between gap-4">
-                    <div>
-                        <h4 class="text-lg font-bold text-slate-900">${escapeHtml(acc.accountName)}</h4>
-                        <p class="text-sm text-gray-600">총 광고비 (공급가): ${Math.floor(acc.totalAmount).toLocaleString('ko-KR')}원</p>
-                        <p class="text-sm text-teal-600 font-medium">총 정산액 (공급가 기준): ${Math.floor(acc.totalSettlement).toLocaleString('ko-KR')}원</p>
-                        <p class="text-sm font-bold text-green-600">총 지급액 (부가세 포함): ${Math.floor(acc.totalPayout).toLocaleString('ko-KR')}원</p>
+            // 회사별로 모으기 (옛날 저장 내역은 회사 정보가 없으니 대표 이름으로)
+            const byCompany = new Map();
+            acc.details.forEach(d => {
+                const name = d.company || acc.accountName;
+                if (!byCompany.has(name)) byCompany.set(name, { name, total: 0, rows: [] });
+                const c = byCompany.get(name);
+                c.total += d.amount;
+                c.rows.push(d);
+            });
+            const companies = [...byCompany.values()].sort((a, b) => b.total - a.total);
+            const multi = companies.length > 1;
+            const agency = getAgency(acc.accountName);
+            const month = document.getElementById('settleMonth').value;
+            const monthLabel = month ? month.replace('-', '년 ') + '월' : '';
+
+            const companyCard = c => `
+                <div class="border border-slate-200 rounded-md px-2.5 py-1.5 break-inside-avoid mb-1.5">
+                    <div class="flex items-baseline justify-between gap-2 ${multi ? 'mb-0.5' : ''}">
+                        <span class="font-semibold text-slate-900 text-[13px] truncate" title="${escapeHtml(c.name)}">${escapeHtml(c.name)}</span>
+                        ${multi ? `<span class="shrink-0 text-[13px] font-bold text-slate-900">${won(c.total)}원</span>` : ''}
                     </div>
-                    <div class="shrink-0 flex items-center gap-2">
-                        <label class="text-xs text-slate-400">호칭</label>
-                        <input type="text" id="noticeTitle" list="titleOptions" value="${escapeHtml(getTitle(acc.accountName))}"
-                               class="w-24 border border-slate-300 rounded-lg px-2 py-1.5 text-sm text-center focus:outline-none focus:ring-2 focus:ring-blue-300">
-                        <button id="noticeBtn"
-                                class="text-sm bg-blue-50 text-blue-700 hover:bg-blue-100 border border-blue-200 rounded-lg px-3 py-2 transition font-medium whitespace-nowrap">
-                            <i class="fas fa-copy mr-1"></i>안내문 복사
-                        </button>
+                    ${c.rows.map(d => `
+                        <div class="flex items-center justify-between gap-2 text-xs leading-[18px]">
+                            <span class="text-slate-600 truncate">${escapeHtml(d.media)}</span>
+                            <span class="shrink-0 flex items-center gap-1.5">
+                                <span class="rate-badge px-1.5 rounded-full text-[10px] leading-4 font-bold bg-green-100 text-green-700">정산 ${pctLabel(d.settlePct)}</span>
+                                <span class="w-[88px] text-right text-slate-700 tabular-nums">${won(d.amount)}원</span>
+                            </span>
+                        </div>`).join('')}
+                </div>`;
+
+            detailsContent.innerHTML = `
+                <div class="flex flex-wrap items-center justify-end gap-2 mb-3">
+                    <label class="text-xs text-slate-400">대행사</label>
+                    <input type="text" id="agencyInput" value="${escapeHtml(agency)}" placeholder="(없으면 비워두기)"
+                           class="w-36 border border-slate-300 rounded-lg px-2 py-1.5 text-sm focus:outline-none focus:ring-2 focus:ring-blue-300">
+                    <label class="text-xs text-slate-400 ml-2">호칭</label>
+                    <input type="text" id="noticeTitle" list="titleOptions" value="${escapeHtml(getTitle(acc.accountName))}"
+                           class="w-24 border border-slate-300 rounded-lg px-2 py-1.5 text-sm text-center focus:outline-none focus:ring-2 focus:ring-blue-300">
+                    <button id="noticeBtn"
+                            class="text-sm bg-blue-50 text-blue-700 hover:bg-blue-100 border border-blue-200 rounded-lg px-3 py-1.5 transition font-medium whitespace-nowrap">
+                        <i class="fas fa-copy mr-1"></i>안내문 복사
+                    </button>
+                    <button id="captureBtn"
+                            class="text-sm bg-slate-800 text-white hover:bg-slate-700 rounded-lg px-3 py-1.5 transition font-medium whitespace-nowrap">
+                        <i class="fas fa-camera mr-1"></i>이미지 저장
+                    </button>
+                </div>
+
+                <div id="captureArea" class="bg-white rounded-xl border border-slate-200 p-3.5">
+                    <div class="flex items-end justify-between gap-4 pb-2 mb-2.5 border-b-2 border-slate-800">
+                        <div class="min-w-0">
+                            <p class="text-[13px] font-semibold text-blue-700" id="capAgencyLine">${agency ? '대행사 · ' + escapeHtml(agency) : ''}</p>
+                            <h4 class="text-lg font-bold text-slate-900 leading-tight">${escapeHtml(acc.accountName)}${multi ? ` <span class="text-sm font-medium text-slate-500">외 ${companies.length - 1}개사</span>` : ''}</h4>
+                            ${monthLabel ? `<p class="text-xs text-slate-500 mt-0.5">${monthLabel} 광고비 내역 (공급가 기준)</p>` : ''}
+                        </div>
+                        <div class="text-right shrink-0">
+                            <p class="text-xs text-slate-500">총 광고비 (공급가)</p>
+                            <p class="text-xl font-bold text-slate-900">${won(acc.totalAmount)}원</p>
+                        </div>
+                    </div>
+                    <div class="${multi ? 'columns-1 md:columns-2 lg:columns-3 gap-1.5' : ''}">
+                        ${companies.map(companyCard).join('')}
                     </div>
                 </div>
-                <div class="space-y-2">
             `;
-
-            acc.details.forEach(d => {
-                const feeBadge = d.feeRatePct === 9
-                    ? 'bg-purple-100 text-purple-700' : 'bg-blue-100 text-blue-700';
-                const settlePct = d.settlePct.toFixed(1).replace(/\.0$/, '') + '%';
-                html += `
-                    <div class="border rounded-lg p-4">
-                        <div class="flex justify-between items-center mb-2">
-                            <span class="font-medium text-gray-800">${escapeHtml(d.media)}</span>
-                            <div class="flex gap-2">
-                                <span class="px-2 py-1 rounded-full text-xs font-bold ${feeBadge}">수수료 ${d.feeRatePct}%</span>
-                                <span class="px-2 py-1 rounded-full text-xs font-bold bg-green-100 text-green-700">정산 ${settlePct}</span>
-                            </div>
-                        </div>
-                        <div class="text-sm text-gray-600">
-                            <p>광고비 (공급가): ${Math.floor(d.amount).toLocaleString('ko-KR')}원</p>
-                            <p class="text-teal-600">정산액 (공급가 기준): ${Math.floor(d.settlement).toLocaleString('ko-KR')}원</p>
-                            <p class="font-bold text-green-600">지급액 (부가세 포함): ${Math.floor(d.payout).toLocaleString('ko-KR')}원</p>
-                        </div>
-                    </div>
-                `;
-            });
-
-            html += '</div>';
-            detailsContent.innerHTML = html;
             detailsCard.classList.remove('hidden');
 
+            const agencyInput = document.getElementById('agencyInput');
+            agencyInput.addEventListener('input', () => {
+                setAgency(acc.accountName, agencyInput.value);
+                const v = agencyInput.value.trim();
+                document.getElementById('capAgencyLine').textContent = v ? '대행사 · ' + v : '';
+            });
             const titleInput = document.getElementById('noticeTitle');
             titleInput.addEventListener('input', () => setTitle(acc.accountName, titleInput.value));
             document.getElementById('noticeBtn').addEventListener('click', e => {
                 setTitle(acc.accountName, titleInput.value);
                 copyNotice(acc, e.currentTarget);
             });
+            document.getElementById('captureBtn').addEventListener('click', e =>
+                captureDetails(acc, e.currentTarget));
+        }
+
+        // 상세 내역을 그림 파일(PNG)로 저장
+        async function captureDetails(acc, btn) {
+            if (typeof html2canvas === 'undefined') {
+                alert('이미지 저장 기능을 불러오지 못했습니다. 화면 캡처(Win+Shift+S)로 저장해 주세요.');
+                return;
+            }
+            const orig = btn.innerHTML;
+            btn.innerHTML = '<i class="fas fa-spinner fa-spin mr-1"></i>저장 중';
+            try {
+                const area = document.getElementById('captureArea');
+                const canvas = await html2canvas(area, {
+                    scale: 2, backgroundColor: '#ffffff',
+                    // 그림 변환 도구가 '말줄임' 글자와 배지를 어긋나게 그리는 문제 보정
+                    onclone: doc => {
+                        const st = doc.createElement('style');
+                        st.textContent = 'img,svg{display:inline-block!important}';
+                        doc.head.appendChild(st);
+                        doc.querySelectorAll('#captureArea .rate-badge').forEach(el => {
+                            el.style.background = 'transparent';
+                            el.style.fontSize = '11px';
+                        });
+                        doc.querySelectorAll('#captureArea .truncate').forEach(el => {
+                            el.classList.remove('truncate');
+                            el.style.whiteSpace = 'nowrap';
+                        });
+                    }
+                });
+                const month = document.getElementById('settleMonth').value || '';
+                const blob = await new Promise(r => canvas.toBlob(r, 'image/png'));
+                saveFile('ad-cost' + (month ? '-' + month : '') + '.png', blob);
+                btn.innerHTML = '<i class="fas fa-check mr-1"></i>저장됨';
+            } catch (err) {
+                alert('이미지 저장 중 오류: ' + err.message);
+                btn.innerHTML = orig;
+                return;
+            }
+            setTimeout(() => { btn.innerHTML = orig; }, 1200);
         }
 
         // ===== 저장된 정산 내역 (파일 없이 다시 보기) =====
@@ -1600,7 +1696,7 @@
         });
 
         // ===== 백업 저장 / 불러오기 =====
-        const BACKUP_KEYS = ['settlementHistory', 'settleRateOverridesV2', 'recipientTitles', 'sentStatus', 'companyAliases', 'unnamedAccounts', 'noticeLines'];
+        const BACKUP_KEYS = ['settlementHistory', 'settleRateOverridesV2', 'recipientTitles', 'sentStatus', 'companyAliases', 'unnamedAccounts', 'noticeLines', 'agencyNames'];
 
         const LAST_BACKUP_KEY = 'lastBackupDate';
 
