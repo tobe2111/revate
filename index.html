@@ -104,40 +104,30 @@
                     </div>
                     <span id="exceptionCount" class="text-sm text-gray-400 whitespace-nowrap">예외 0건</span>
                     <button id="mergeBtn"
-                            class="text-xs text-gray-400 hover:text-blue-600 underline whitespace-nowrap">회사 합치기</button>
+                            class="text-sm font-medium text-blue-700 bg-blue-50 hover:bg-blue-100 border border-blue-200 rounded-lg px-3 py-2 whitespace-nowrap transition">회사 묶음 관리</button>
                     <button id="clearMemoryBtn"
                             class="text-xs text-gray-400 hover:text-red-500 underline whitespace-nowrap">기억된 예외 지우기</button>
                 </div>
 
-                <div id="mergePanel" class="hidden bg-slate-50 border border-slate-200 rounded-xl p-4 mb-3">
-                    <div class="flex items-center justify-between mb-1">
-                        <p class="text-sm font-medium text-slate-700">
-                            <i class="fas fa-object-group mr-1.5 text-blue-500"></i>회사 묶기
-                        </p>
-                        <span id="mergeSelCount" class="text-xs text-slate-400">선택 0개</span>
-                    </div>
-                    <p class="text-xs text-slate-500 mb-3">
-                        한 업체가 쓰는 계정들을 체크해서 묶습니다. 묶음은 여러 개 만들 수 있고, 다음 달부터 자동 적용됩니다.
-                    </p>
-
-                    <input type="text" id="mergeSearch" placeholder="회사 검색"
-                           class="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm mb-2 focus:outline-none focus:ring-2 focus:ring-blue-400">
-                    <div id="mergeCandidates"
-                         class="max-h-56 overflow-y-auto bg-white border border-slate-200 rounded-lg p-2 mb-2 space-y-0.5"></div>
-
-                    <div class="flex flex-wrap items-center gap-2 pb-3 mb-3 border-b border-slate-200">
-                        <span class="text-sm text-slate-500">대표 이름</span>
-                        <select id="mergeInto"
-                                class="border border-slate-300 rounded-lg px-3 py-2 text-sm bg-white focus:outline-none focus:ring-2 focus:ring-blue-400 max-w-xs"></select>
-                        <button id="mergeApply"
-                                class="bg-blue-600 hover:bg-blue-700 text-white text-sm font-bold rounded-lg px-4 py-2 transition">
-                            <i class="fas fa-plus mr-1"></i>새 묶음 만들기
+                <div id="mergePanel" class="hidden bg-slate-50 border border-slate-200 rounded-xl p-5 mb-3">
+                    <div class="flex items-start justify-between gap-3 mb-4">
+                        <div>
+                            <p class="text-base font-bold text-slate-800">
+                                <i class="fas fa-object-group mr-1.5 text-blue-500"></i>회사 묶음 관리
+                            </p>
+                            <p class="text-sm text-slate-500 mt-0.5">
+                                대행사 한 곳이 여러 회사를 데려오는 경우, 그 회사들을 하나로 묶어서 한 번에 정산합니다.
+                                한 번 만들면 다음 달에도 자동으로 적용돼요.
+                            </p>
+                        </div>
+                        <button id="mergeClose" class="text-slate-400 hover:text-slate-600 text-lg leading-none px-1" title="닫기">
+                            <i class="fas fa-times"></i>
                         </button>
-                        <button id="mergeClearSel"
-                                class="text-xs text-slate-400 hover:text-slate-600 underline">선택 해제</button>
                     </div>
 
-                    <div id="mergeList" class="space-y-2"></div>
+                    <div id="groupList" class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2"></div>
+
+                    <div id="groupEditor" class="hidden mt-4 bg-white border-2 border-blue-200 rounded-xl p-4"></div>
                 </div>
 
                 <div id="rateList"
@@ -765,11 +755,12 @@
             return n;
         }
 
+        const mergePanel = document.getElementById('mergePanel');
         document.getElementById('mergeBtn').addEventListener('click', () => {
-            const panel = document.getElementById('mergePanel');
-            panel.classList.toggle('hidden');
-            if (!panel.classList.contains('hidden')) refreshMergeUI();
+            mergePanel.classList.toggle('hidden');
+            if (!mergePanel.classList.contains('hidden')) { closeGroupEditor(); refreshMergeUI(); }
         });
+        document.getElementById('mergeClose').addEventListener('click', () => mergePanel.classList.add('hidden'));
 
         // 현재 묶음 상태: { 대표이름: [소속 회사...] }
         function mergeGroups() {
@@ -780,59 +771,13 @@
             return groups;
         }
 
-        // 체크된 회사 목록
-        function checkedCompanies() {
-            return [...document.querySelectorAll('.merge-check:checked')].map(cb => cb.value);
-        }
-
-        function updateMergeSelection() {
-            const picked = checkedCompanies();
-            document.getElementById('mergeSelCount').textContent = '선택 ' + picked.length + '개';
-
-            // 대표 이름은 선택한 회사 중에서 고르게
-            const sel = document.getElementById('mergeInto');
-            const prev = sel.value;
-            sel.innerHTML = '';
-            picked.forEach(c => sel.appendChild(new Option(c, c)));
-            if (picked.includes(prev)) sel.value = prev;
-            sel.disabled = picked.length === 0;
-
-            const apply = document.getElementById('mergeApply');
-            apply.disabled = picked.length < 2;
-            apply.className = picked.length < 2
-                ? 'bg-slate-200 text-slate-400 text-sm font-bold rounded-lg px-4 py-2 cursor-not-allowed'
-                : 'bg-blue-600 hover:bg-blue-700 text-white text-sm font-bold rounded-lg px-4 py-2 transition';
-
-            // 그룹 카드의 "선택 추가" 버튼 활성화
-            document.querySelectorAll('.group-add').forEach(b => {
-                b.disabled = picked.length === 0;
-                b.classList.toggle('opacity-40', picked.length === 0);
-            });
-        }
-
-        function applyMerge(members, target) {
-            members = members.filter(m => m !== target);
-            if (!target || members.length === 0) return;
-            const map = loadJSON(ALIAS_KEY);
-            members.forEach(from => { map[from] = target; });
-            for (const k of Object.keys(map)) {
-                if (members.includes(map[k])) map[k] = target;   // 체인 정리
-                if (map[k] === k) delete map[k];
-            }
-            localStorage.setItem(ALIAS_KEY, JSON.stringify(map));
-            reprocessAfterMerge();
-        }
-
         // 현재 묶음 개수를 버튼에 표시
         function updateMergeBadge() {
             const n = Object.keys(mergeGroups()).length;
             const btn = document.getElementById('mergeBtn');
             btn.innerHTML = n > 0
-                ? '회사 묶기 <span class="ml-0.5 px-1.5 py-0.5 rounded-full bg-blue-100 text-blue-700 font-bold">' + n + '</span>'
-                : '회사 묶기';
-            btn.className = n > 0
-                ? 'text-xs text-blue-600 hover:text-blue-700 underline whitespace-nowrap'
-                : 'text-xs text-gray-400 hover:text-blue-600 underline whitespace-nowrap';
+                ? '회사 묶음 관리 <span class="ml-0.5 px-1.5 py-0.5 rounded-full bg-blue-100 text-blue-700 font-bold">' + n + '</span>'
+                : '회사 묶음 관리';
         }
 
         // 대표 회사가 바뀌면 그 이름으로 저장돼 있던 정산율 예외 / 호칭 / 진행 상태도 함께 옮김
@@ -877,197 +822,176 @@
             if (sentChanged) localStorage.setItem(SENT_KEY, JSON.stringify(sent));
         }
 
-        // 묶음의 대표 회사를 변경 (기존 소속 회사 중 하나 또는 직접 입력한 이름)
-        function setGroupRepresentative(oldTarget, newTarget) {
-            newTarget = String(newTarget || '').trim();
-            if (!newTarget || newTarget === oldTarget) return;
-
-            const map = loadJSON(ALIAS_KEY);
-            const members = [oldTarget, ...Object.keys(map).filter(k => map[k] === oldTarget)];
-            members.forEach(m => { delete map[m]; });
-            members.forEach(m => { if (m !== newTarget) map[m] = newTarget; });
-            localStorage.setItem(ALIAS_KEY, JSON.stringify(map));
-
-            migrateAccountName(oldTarget, newTarget);
-            reprocessAfterMerge();
+        // 파일 속 원래 회사 이름 + 광고비 (묶기 전 기준)
+        function rawCompanies() {
+            const m = new Map();
+            if (parsedRows) {
+                for (let i = 3; i < parsedRows.length; i++) {
+                    const r = readRow(parsedRows[i]);
+                    if (!r) continue;
+                    m.set(r.company, (m.get(r.company) || 0) + r.supply);
+                }
+            }
+            Object.keys(loadJSON(ALIAS_KEY)).forEach(k => { if (!m.has(k)) m.set(k, 0); });
+            return m;
         }
 
+        // ① 묶음 목록 (카드)
         function refreshMergeUI() {
-            const companies = [...rowMeta.keys()].sort();
             const groups = mergeGroups();
-            const memberOf = {};
-            Object.entries(groups).forEach(([to, froms]) => froms.forEach(f => { memberOf[f] = to; }));
-
-            // --- 회사 체크 목록 ---
-            const box = document.getElementById('mergeCandidates');
-            box.innerHTML = '';
-            companies.forEach(c => {
-                const label = document.createElement('label');
-                label.className = 'merge-item flex items-center gap-2 px-2 py-1.5 rounded-lg hover:bg-slate-50 cursor-pointer text-sm';
-                label.dataset.search = c.toLowerCase();
-
-                const cb = document.createElement('input');
-                cb.type = 'checkbox';
-                cb.value = c;
-                cb.className = 'merge-check w-4 h-4 accent-blue-600 shrink-0';
-                cb.addEventListener('change', updateMergeSelection);
-
-                const span = document.createElement('span');
-                span.className = 'text-slate-700 truncate';
-                span.textContent = c;
-
-                label.appendChild(cb);
-                label.appendChild(span);
-
-                // 이미 묶음의 대표인 경우 표시
-                if (groups[c]) {
-                    const tag = document.createElement('span');
-                    tag.className = 'ml-auto shrink-0 text-[11px] bg-blue-100 text-blue-700 rounded-full px-2 py-0.5 font-medium';
-                    tag.textContent = '묶음 · 계정 ' + (groups[c].length + 1) + '개';
-                    label.appendChild(tag);
-                }
-                box.appendChild(label);
-            });
-
-            // --- 묶인 그룹 목록 ---
-            const list = document.getElementById('mergeList');
+            const list = document.getElementById('groupList');
             list.innerHTML = '';
-            const head = document.createElement('p');
-            head.className = 'text-sm font-medium text-slate-700 mb-1';
-            head.innerHTML = '<i class="fas fa-layer-group mr-1.5 text-slate-400"></i>묶인 그룹 ' +
-                             Object.keys(groups).length + '개';
-            list.appendChild(head);
 
-            if (Object.keys(groups).length === 0) {
-                const empty = document.createElement('p');
-                empty.className = 'text-xs text-slate-400';
-                empty.textContent = '아직 묶은 회사가 없습니다. 위에서 회사를 2개 이상 체크한 뒤 [새 묶음 만들기]를 누르세요.';
-                list.appendChild(empty);
-            }
-
-            Object.entries(groups).forEach(([to, froms]) => {
+            Object.entries(groups).forEach(([name, froms]) => {
+                const agency = getAgency(name);
                 const card = document.createElement('div');
-                card.className = 'bg-white border border-slate-200 rounded-lg px-3 py-2.5';
-
-                const title = document.createElement('div');
-                title.className = 'flex items-center justify-between gap-2 mb-2';
-
-                const name = document.createElement('div');
-                name.className = 'flex items-center gap-1.5 min-w-0';
-
-                const icon = document.createElement('i');
-                icon.className = 'fas fa-building text-blue-500 shrink-0';
-
-                const repLabel = document.createElement('span');
-                repLabel.className = 'text-xs text-slate-400 shrink-0';
-                repLabel.textContent = '대표';
-
-                // 대표 회사 변경 드롭다운
-                const repSel = document.createElement('select');
-                repSel.className = 'border border-slate-300 rounded-lg px-2 py-1 text-sm font-semibold text-slate-800 bg-white max-w-[13rem] focus:outline-none focus:ring-2 focus:ring-blue-400';
-                repSel.title = '대표 회사 변경 (안내문·정산 결과에 이 이름으로 표시됩니다)';
-                [to, ...froms].forEach(n => repSel.appendChild(new Option(n, n)));
-                repSel.appendChild(new Option('직접 입력…', '__custom__'));
-                repSel.value = to;
-                repSel.addEventListener('change', () => {
-                    if (repSel.value === '__custom__') {
-                        const typed = prompt('대표 회사 이름을 입력하세요.', to);
-                        repSel.value = to;
-                        if (typed && typed.trim() && typed.trim() !== to) setGroupRepresentative(to, typed.trim());
-                        return;
-                    }
-                    setGroupRepresentative(to, repSel.value);
-                });
-
-                const cntLabel = document.createElement('span');
-                cntLabel.className = 'text-xs text-slate-400 shrink-0 whitespace-nowrap';
-                cntLabel.textContent = '계정 ' + (froms.length + 1) + '개';
-
-                name.appendChild(icon);
-                name.appendChild(repLabel);
-                name.appendChild(repSel);
-                name.appendChild(cntLabel);
-
-                const btns = document.createElement('div');
-                btns.className = 'flex items-center gap-2 shrink-0';
-
-                const add = document.createElement('button');
-                add.className = 'group-add text-xs text-blue-600 hover:text-blue-700 border border-blue-200 bg-blue-50 rounded-lg px-2.5 py-1 whitespace-nowrap';
-                add.innerHTML = '<i class="fas fa-plus mr-1"></i>선택 추가';
-                add.title = '위에서 체크한 회사를 이 그룹에 추가';
-                add.addEventListener('click', () => {
-                    const picked = checkedCompanies();
-                    if (picked.length === 0) { alert('추가할 회사를 위에서 체크해주세요.'); return; }
-                    applyMerge(picked, to);
-                });
-
-                const del = document.createElement('button');
-                del.className = 'text-xs text-slate-400 hover:text-red-500 whitespace-nowrap';
-                del.innerHTML = '<i class="fas fa-times mr-1"></i>해제';
-                del.addEventListener('click', () => {
+                card.className = 'bg-white border border-slate-200 rounded-xl px-4 py-3 flex items-center justify-between gap-3';
+                card.innerHTML = `
+                    <div class="min-w-0">
+                        <p class="font-bold text-slate-800 truncate">${escapeHtml(name)}</p>
+                        <p class="text-xs text-slate-500 truncate">
+                            회사 ${froms.length + 1}개${agency ? ' · 대행사 ' + escapeHtml(agency) : ''}
+                        </p>
+                    </div>
+                    <div class="flex items-center gap-1.5 shrink-0">
+                        <button class="g-edit text-xs font-medium text-blue-700 bg-blue-50 hover:bg-blue-100 border border-blue-200 rounded-lg px-2.5 py-1.5">수정</button>
+                        <button class="g-del text-xs text-slate-400 hover:text-red-500 px-1.5 py-1.5">풀기</button>
+                    </div>`;
+                card.querySelector('.g-edit').addEventListener('click', () => openGroupEditor(name));
+                card.querySelector('.g-del').addEventListener('click', () => {
+                    if (!confirm('"' + name + '" 묶음을 풀까요? 회사들이 다시 따로따로 정산됩니다.')) return;
                     const m = loadJSON(ALIAS_KEY);
-                    froms.forEach(f => delete m[f]);
+                    Object.keys(m).forEach(k => { if (m[k] === name) delete m[k]; });
                     localStorage.setItem(ALIAS_KEY, JSON.stringify(m));
+                    closeGroupEditor();
                     reprocessAfterMerge();
                 });
-
-                btns.appendChild(add);
-                btns.appendChild(del);
-                title.appendChild(name);
-                title.appendChild(btns);
-
-                const chips = document.createElement('div');
-                chips.className = 'flex flex-wrap gap-1.5';
-                // 대표 이름도 칩으로 함께 보여주기 (어떤 회사들이 묶였는지 한눈에)
-                const main = document.createElement('span');
-                main.className = 'inline-flex items-center gap-1 bg-blue-50 border border-blue-200 rounded-full px-2.5 py-1 text-xs text-blue-700 font-medium';
-                main.textContent = to + ' · 대표';
-                chips.appendChild(main);
-
-                froms.forEach(f => {
-                    const chip = document.createElement('span');
-                    chip.className = 'inline-flex items-center gap-1 bg-slate-100 rounded-full px-2.5 py-1 text-xs text-slate-600';
-                    chip.textContent = f;
-                    const x = document.createElement('button');
-                    x.innerHTML = '<i class="fas fa-times"></i>';
-                    x.className = 'text-slate-400 hover:text-red-500';
-                    x.title = '이 회사만 묶음에서 빼기';
-                    x.addEventListener('click', () => {
-                        const m = loadJSON(ALIAS_KEY);
-                        delete m[f];
-                        localStorage.setItem(ALIAS_KEY, JSON.stringify(m));
-                        reprocessAfterMerge();
-                    });
-                    chip.appendChild(x);
-                    chips.appendChild(chip);
-                });
-
-                card.appendChild(title);
-                card.appendChild(chips);
                 list.appendChild(card);
             });
 
-            updateMergeSelection();
+            const add = document.createElement('button');
+            add.className = 'border-2 border-dashed border-slate-300 hover:border-blue-400 hover:bg-blue-50/50 rounded-xl px-4 py-3 text-sm font-medium text-slate-500 hover:text-blue-600 transition text-left';
+            add.innerHTML = '<i class="fas fa-plus mr-1.5"></i>새 묶음 만들기';
+            add.addEventListener('click', () => openGroupEditor(null));
+            list.appendChild(add);
         }
 
-        document.getElementById('mergeSearch').addEventListener('input', function () {
-            const q = this.value.trim().toLowerCase();
-            document.querySelectorAll('#mergeCandidates .merge-item').forEach(el => {
-                el.classList.toggle('hidden', q !== '' && !el.dataset.search.includes(q));
+        function closeGroupEditor() {
+            const ed = document.getElementById('groupEditor');
+            ed.classList.add('hidden');
+            ed.innerHTML = '';
+        }
+
+        // ② 묶음 만들기 / 수정 화면: 이름 → 대행사 → 회사 체크 → 저장
+        function openGroupEditor(oldName) {
+            const ed = document.getElementById('groupEditor');
+            const map = loadJSON(ALIAS_KEY);
+            const groups = mergeGroups();
+            const companies = [...rawCompanies().entries()].sort((a, b) => b[1] - a[1]);
+
+            const inThis = c => oldName && (c === oldName || map[c] === oldName);
+            const otherGroup = c => {
+                if (map[c] && map[c] !== oldName) return map[c];
+                if (groups[c] && c !== oldName) return c;
+                return null;
+            };
+
+            ed.innerHTML = `
+                <p class="font-bold text-slate-800 mb-3">${oldName ? '묶음 수정' : '새 묶음 만들기'}</p>
+                <div class="grid grid-cols-1 md:grid-cols-2 gap-3 mb-4">
+                    <label class="block">
+                        <span class="text-sm font-medium text-slate-700"><b class="text-blue-600">1</b> 묶음 이름</span>
+                        <span class="block text-xs text-slate-400 mb-1">정산 결과와 안내문에 이 이름으로 나옵니다</span>
+                        <input id="geName" type="text" value="${escapeHtml(oldName || '')}" placeholder="예: 법무법인 소예"
+                               class="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-400">
+                    </label>
+                    <label class="block">
+                        <span class="text-sm font-medium text-slate-700"><b class="text-blue-600">2</b> 대행사 <span class="font-normal text-slate-400">(없으면 비워두기)</span></span>
+                        <span class="block text-xs text-slate-400 mb-1">이 회사들을 데려온 곳</span>
+                        <input id="geAgency" type="text" value="${escapeHtml(oldName ? getAgency(oldName) : '')}" placeholder="예: 주식회사 비전"
+                               class="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-400">
+                    </label>
+                </div>
+
+                <div class="flex flex-wrap items-center justify-between gap-2 mb-1.5">
+                    <span class="text-sm font-medium text-slate-700"><b class="text-blue-600">3</b> 묶을 회사 체크</span>
+                    <div class="flex items-center gap-2">
+                        <span id="geCount" class="text-sm font-bold text-blue-600"></span>
+                        <input id="geSearch" type="text" placeholder="회사 검색"
+                               class="w-40 border border-slate-300 rounded-lg px-3 py-1.5 text-sm focus:outline-none focus:ring-2 focus:ring-blue-400">
+                    </div>
+                </div>
+                <div id="geList" class="max-h-72 overflow-y-auto border border-slate-200 rounded-lg p-1.5 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-x-2"></div>
+
+                <div class="flex items-center justify-end gap-2 mt-4">
+                    <button id="geCancel" class="text-sm text-slate-500 hover:text-slate-700 px-3 py-2">취소</button>
+                    <button id="geSave" class="bg-blue-600 hover:bg-blue-700 text-white text-sm font-bold rounded-lg px-5 py-2 transition">
+                        <i class="fas fa-check mr-1"></i>저장
+                    </button>
+                </div>`;
+
+            // 이미 이 묶음에 들어 있는 회사를 맨 위로
+            companies.sort((a, b) => (inThis(b[0]) ? 1 : 0) - (inThis(a[0]) ? 1 : 0));
+
+            const box = ed.querySelector('#geList');
+            companies.forEach(([c, amt]) => {
+                const other = otherGroup(c);
+                const row = document.createElement('label');
+                row.className = 'ge-item flex items-center gap-2 px-2 py-1.5 rounded-md text-sm ' +
+                                (other ? 'opacity-50 cursor-not-allowed' : 'hover:bg-blue-50 cursor-pointer');
+                row.dataset.search = c.toLowerCase();
+                row.innerHTML = `
+                    <input type="checkbox" class="ge-check w-4 h-4 accent-blue-600 shrink-0" ${inThis(c) ? 'checked' : ''} ${other ? 'disabled' : ''}>
+                    <span class="truncate text-slate-700">${escapeHtml(c)}</span>
+                    <span class="ml-auto shrink-0 text-[11px] text-slate-400">${other ? '다른 묶음: ' + escapeHtml(other) : (amt ? Math.floor(amt).toLocaleString('ko-KR') + '원' : '')}</span>`;
+                row.querySelector('input').value = c;
+                box.appendChild(row);
             });
-        });
+            if (companies.length === 0) {
+                box.innerHTML = '<p class="text-sm text-slate-400 p-2">엑셀 파일을 먼저 올려주세요.</p>';
+            }
 
-        document.getElementById('mergeClearSel').addEventListener('click', () => {
-            document.querySelectorAll('.merge-check:checked').forEach(cb => { cb.checked = false; });
-            updateMergeSelection();
-        });
+            const countEl = ed.querySelector('#geCount');
+            const picked = () => [...ed.querySelectorAll('.ge-check:checked')].map(cb => cb.value);
+            const updateCount = () => { countEl.textContent = picked().length + '개 선택'; };
+            box.addEventListener('change', updateCount);
+            updateCount();
 
-        document.getElementById('mergeApply').addEventListener('click', () => {
-            const picked = checkedCompanies();
-            const into = document.getElementById('mergeInto').value;
-            if (picked.length < 2) { alert('묶을 회사를 2개 이상 체크해주세요.'); return; }
-            applyMerge(picked, into);
-        });
+            ed.querySelector('#geSearch').addEventListener('input', function () {
+                const q = this.value.trim().toLowerCase();
+                ed.querySelectorAll('.ge-item').forEach(el =>
+                    el.classList.toggle('hidden', q !== '' && !el.dataset.search.includes(q)));
+            });
+            ed.querySelector('#geCancel').addEventListener('click', closeGroupEditor);
+            ed.querySelector('#geSave').addEventListener('click', () => {
+                const name = ed.querySelector('#geName').value.trim();
+                const members = picked();
+                if (!name) { alert('1번 묶음 이름을 입력해주세요.'); return; }
+                if (members.filter(c => c !== name).length === 0) {
+                    alert('3번에서 묶을 회사를 체크해주세요.'); return;
+                }
+                if (name !== oldName && (groups[name] || (map[name] && map[name] !== oldName))) {
+                    alert('"' + name + '"은(는) 이미 다른 묶음에서 쓰는 이름입니다.'); return;
+                }
+                saveGroup(oldName, name, members, ed.querySelector('#geAgency').value);
+            });
+
+            ed.classList.remove('hidden');
+            ed.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+            if (!oldName) ed.querySelector('#geName').focus();
+        }
+
+        function saveGroup(oldName, newName, members, agency) {
+            const map = loadJSON(ALIAS_KEY);
+            if (oldName) Object.keys(map).forEach(k => { if (map[k] === oldName) delete map[k]; });
+            members.forEach(c => { if (c !== newName) map[c] = newName; });
+            delete map[newName];
+            localStorage.setItem(ALIAS_KEY, JSON.stringify(map));
+            if (oldName && oldName !== newName) migrateAccountName(oldName, newName);
+            setAgency(newName, agency);
+            closeGroupEditor();
+            reprocessAfterMerge();
+        }
 
         function reprocessAfterMerge() {
             reprocess();
@@ -1526,7 +1450,6 @@
         }
 
         function won(n) { return Math.floor(n).toLocaleString('ko-KR'); }
-        function pctLabel(p) { return (+p).toFixed(1).replace(/\.0$/, '') + '%'; }
 
         // 상세 내역: 회사별로 묶어서 광고비 + 정산율만 간단히 (캡처해서 보내기 좋게 한 화면 안에)
         function showDetails(acc) {
@@ -1558,7 +1481,6 @@
                         <div class="flex items-center justify-between gap-2 text-xs leading-[18px]">
                             <span class="text-slate-600 truncate">${escapeHtml(d.media)}</span>
                             <span class="shrink-0 flex items-center gap-1.5">
-                                <span class="rate-badge px-1.5 rounded-full text-[10px] leading-4 font-bold bg-green-100 text-green-700">정산 ${pctLabel(d.settlePct)}</span>
                                 <span class="w-[88px] text-right text-slate-700 tabular-nums">${won(d.amount)}원</span>
                             </span>
                         </div>`).join('')}
@@ -1634,10 +1556,6 @@
                         const st = doc.createElement('style');
                         st.textContent = 'img,svg{display:inline-block!important}';
                         doc.head.appendChild(st);
-                        doc.querySelectorAll('#captureArea .rate-badge').forEach(el => {
-                            el.style.background = 'transparent';
-                            el.style.fontSize = '11px';
-                        });
                         doc.querySelectorAll('#captureArea .truncate').forEach(el => {
                             el.classList.remove('truncate');
                             el.style.whiteSpace = 'nowrap';
