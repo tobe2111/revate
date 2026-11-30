@@ -593,5 +593,30 @@ class ChannelsTest(unittest.TestCase):
         self.assertIn("SMARTSTORE_APPS 형식 오류", rep["diagnostics"])
 
 
+class AlimtalkTest(unittest.TestCase):
+    def test_rules(self):
+        import run
+        sent = []
+
+        class D:
+            def __init__(self, res): self.res = res
+            def notify(self, cid, p): sent.append(p); return self.res
+        on = {"alimtalk": True, "phone": "01012345678"}
+        self.assertEqual(run.send_alimtalk(D({"ok": True}), "1", on, "send", "daily", "t", ["a"], "l"), " · 알림톡")
+        self.assertEqual(run.send_alimtalk(D({"ok": False, "reason": "template_not_configured"}), "1", on, "send",
+                                           "daily", "t", ["a"], "l"), " · 알림톡 안 보냄(template_not_configured)")
+        self.assertEqual(run.send_alimtalk(D({"ok": True}), "1", on, "test", "daily", "t", ["a"], "l"), "")
+        self.assertEqual(run.send_alimtalk(D({"ok": True}), "1", {"alimtalk": True}, "send", "daily", "t", ["a"], "l"), "")
+        self.assertEqual(len(sent), 2)
+
+    def test_lines_short(self):
+        import run
+        rep = build_report(FakeAPI(), {"id": "1", "name": "샵"}, Settings(), dt.date(2026, 11, 30))
+        lines = run.alimtalk_lines(rep, ["코멘트 첫 줄" * 30, "둘째"])
+        self.assertTrue(lines[0].startswith("⚠️"))
+        self.assertLessEqual(len(lines), 5)
+        self.assertTrue(all(len(l) <= 120 for l in lines))
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -92,6 +92,10 @@ class Dashboard:
     def put_report(self, cid: str, report: dict) -> None:
         self.call("PUT", f"/ads/api/reports/{cid}", report)
 
+    def notify(self, cid: str, payload: dict) -> dict:
+        """알림톡 (홈페이지의 알림톡 기능으로 발송). 템플릿 승인 전이면 {ok: False, reason}."""
+        return self.call("POST", f"/ads/api/notify/{cid}", payload) or {}
+
     def put_monthly(self, cid: str, month: str, report: dict) -> None:
         self.call("PUT", f"/ads/api/reports/{cid}/monthly/{month}", report)
 
@@ -197,6 +201,9 @@ def main() -> None:
                                     build_html(report, link, lines, "weekly" if weekly else "daily"),
                                     build_text(report, link, lines)), emails)
                 note = f"메일 {len(emails)}통" + (" (주간)" if weekly else "")
+                note += send_alimtalk(dash, client["id"], conf, mode,
+                                      "alert" if alert_n else ("weekly" if weekly else "daily"),
+                                      subj, alimtalk_lines(report, lines), link)
                 time.sleep(3)
             else:
                 note = ("메일 생략: " + ("주소 없음" if not emails else "광고비 0" if report["totals"]["cost"] <= 0
@@ -238,6 +245,28 @@ def main() -> None:
         mailer.close()
     if targets and all("실패" in r for r in results):
         sys.exit(1)
+
+
+def alimtalk_lines(report: dict, lines: list[str]) -> list[str]:
+    """알림톡은 짧게: 이상 신호 → 핵심 숫자 → 코멘트 첫 줄."""
+    out = [f"⚠️ {a['title']}" for a in report.get("alerts", [])][:2]
+    t = report["totals"]
+    out.append(f"광고비 {t['cost']:,}원" + ("" if report.get("mode") == "efficiency" else f" · 실제 남은 돈 {t['profit']:,}원"))
+    out += [l for l in lines if l.strip()][:1]
+    return [l[:120] for l in out][:5]
+
+
+def send_alimtalk(dash, cid: str, conf: dict, mode: str, kind: str, title: str, lines: list[str], link: str) -> str:
+    """고객사가 '알림톡도 보내기'를 켰을 때만. test 모드에서는 보내지 않음(메일만 대표님께)."""
+    if mode != "send" or not conf.get("alimtalk") or not conf.get("phone"):
+        return ""
+    try:
+        res = dash.notify(cid, {"kind": kind, "title": title, "lines": lines, "link": link})
+    except Exception as e:  # noqa: BLE001 — 알림톡 실패가 메일·리포트를 막지 않게
+        return f" · 알림톡 실패({type(e).__name__})"
+    if res.get("ok"):
+        return " · 알림톡"
+    return f" · 알림톡 안 보냄({res.get('reason', '알 수 없음')})"
 
 
 def _items(report: dict):
