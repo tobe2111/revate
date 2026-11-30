@@ -2331,3 +2331,23 @@ class ShardTest(unittest.TestCase):
                 summarize(d)
         self.assertIn("묶음 1/2", buf.getvalue())
         self.assertIn("묶음 2/2", buf.getvalue())
+
+
+class AutopilotHeldTest(unittest.TestCase):
+    def test_guard_held_actions_are_reported(self):
+        from run import run_autopilot
+
+        class Dash:
+            def call(self, method, path, body=None):
+                if path.endswith("/bids"):
+                    return {"ok": True, "done": [{"name": "a"}],
+                            "skipped": [{"name": "b", "reason": "증가 한도", "guard": True}, {"name": "c", "reason": "7일"}]}
+                return {"ok": True, "done": []}
+        line = run_autopilot(Dash(), "1")
+        self.assertIn("입찰가 조정 1개", line)
+        self.assertIn("한도에 걸려 멈춘 조치 1개", line)
+
+        class OnlyHeld:
+            def call(self, method, path, body=None):
+                return {"ok": True, "done": [], "skipped": [{"name": "b", "guard": True}]} if path.endswith("/budget") else {"ok": True, "done": []}
+        self.assertIn("멈춘 조치 1개", run_autopilot(OnlyHeld(), "1"))
