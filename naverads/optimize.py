@@ -277,3 +277,53 @@ def _item_from(base: Item, st: dict, s: Settings) -> Item:
     it.imp, it.clk, it.cost = to_num(st.get("impCnt")), to_num(st.get("clkCnt")), to_num(st.get("salesAmt"))
     it.conv, it.sales = to_num(st.get("ccnt")), to_num(st.get("convAmt"))
     return evaluate(it, s)
+
+
+# ───────── 계정 구조 점검 ─────────
+BIG_GROUP = 100           # 한 광고그룹에 활동 키워드가 이보다 많으면 나누기 권함
+SINGLE_AD_MIN_IMP = 1000  # 문구가 하나뿐인 광고그룹 중 노출이 이 이상인 곳만 (비교할 가치가 있는 곳)
+
+
+def structure_audit(items: list[Item], text_ads: list[dict], campaigns: list[dict]) -> list[dict]:
+    """성과 숫자와 별개로 계정 '짜임새'의 흔한 문제. 실제 계정에서 자주 보이고 고치기 쉬운 것만."""
+    out = []
+    # 1) 같은 키워드가 여러 광고그룹에 — 내 광고끼리 경매에서 겹침 (네이버는 그중 하나만 노출)
+    by_kw: dict[str, list[Item]] = {}
+    for it in items:
+        if it.level == "keyword" and it.cost > 0:
+            by_kw.setdefault(it.name.replace(" ", "").lower(), []).append(it)
+    dups = sorted([v for v in by_kw.values() if len({i.adgroup_id or i.adgroup for i in v}) >= 2],
+                  key=lambda v: -sum(i.cost for i in v))
+    if dups:
+        ex = ", ".join(f"'{v[0].name}'({len(v)}곳)" for v in dups[:5])
+        out.append({"type": "structure", "title": f"같은 키워드가 여러 광고그룹에 {len(dups)}개",
+                    "detail": f"예) {ex}. 네이버는 같은 검색에 내 광고를 하나만 보여주므로, 의도한 게 아니면 성과 좋은 한 곳에만 "
+                              "두세요. 그래야 판단과 입찰가 조정이 한 곳에 모입니다."})
+    # 2) 문구가 하나뿐인 광고그룹 — 어떤 문구가 더 잘 눌리는지 비교할 수 없음
+    ads_by: dict[str, list[dict]] = {}
+    for a in text_ads or []:
+        ads_by.setdefault(a.get("adgroupId") or a.get("adgroup", ""), []).append(a)
+    single = [v[0] for v in ads_by.values() if len(v) == 1 and v[0].get("imp", 0) >= SINGLE_AD_MIN_IMP]
+    if single:
+        out.append({"type": "structure", "title": f"광고 문구가 하나뿐인 광고그룹 {len(single)}개",
+                    "detail": "문구를 2~3개 두면 매일 리포트가 더 잘 눌리는 문구를 골라 드립니다 (클릭률이 오르면 같은 순위도 싸집니다). 예) "
+                              + ", ".join(sorted({a.get("adgroup", "") for a in single})[:5])})
+    # 3) 하루 예산이 없는 캠페인 — 클릭 단가가 갑자기 오르면 하루에 많이 나갈 수 있음
+    open_ = [c for c in campaigns or [] if str(c.get("status", "")).upper() not in ("DELETED", "PAUSED")
+             and not c.get("useDailyBudget") and not c.get("userLock")]
+    if open_:
+        out.append({"type": "structure", "title": f"하루 예산이 없는 캠페인 {len(open_)}개",
+                    "detail": "예산 한도가 없으면 경쟁이 심한 날 광고비가 크게 나갈 수 있습니다. 평소 하루 광고비의 1.5배 정도로 "
+                              "한도를 두는 것을 추천합니다. 예) " + ", ".join(str(c.get("name", "")) for c in open_[:5])})
+    # 4) 키워드가 너무 많은 광고그룹 — 문구가 키워드와 안 맞아 품질지수가 떨어지기 쉬움
+    per_group: dict[str, list[Item]] = {}
+    for it in items:
+        if it.level == "keyword":
+            per_group.setdefault(it.adgroup_id or it.adgroup, []).append(it)
+    big = [v for v in per_group.values() if len(v) > BIG_GROUP]
+    if big:
+        out.append({"type": "structure", "title": f"키워드가 {BIG_GROUP}개 넘는 광고그룹 {len(big)}개",
+                    "detail": "한 그룹에 키워드가 많으면 광고 문구가 검색어와 덜 맞아 품질지수가 떨어지기 쉽습니다. 뜻이 비슷한 "
+                              "키워드끼리 20~50개 정도로 나누는 것을 추천합니다. 예) " + ", ".join(v[0].adgroup for v in big[:5])})
+    return out
+

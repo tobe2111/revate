@@ -13,7 +13,7 @@ from insights import (breakdown_rows, low_ctr_ads, negative_candidates, parse_se
 from conversions import BASIS_NAMES, aggregate, parse_rows as parse_conv, trustworthy
 from conversions import apply as apply_conv
 from naver_api import NaverAds, NaverAdsError, to_num
-from optimize import (ab_tests, assign_experiment, backtest, budget_exhaustion, low_quality, optimize_bids,
+from optimize import (structure_audit, ab_tests, assign_experiment, backtest, budget_exhaustion, low_quality, optimize_bids,
                       positive_candidates)
 from tracking import assess
 
@@ -400,6 +400,12 @@ def _extras(api, cid, s, result, daily, camp_name, group_names, product_items, t
         if b:
             out["budgetLimited"] = b
             insights += [{"type": "budget", "title": x["title"], "detail": x["detail"]} for x in b]
+
+    # 계정 구조 (중복 키워드 · 문구 하나뿐 · 예산 없음 · 너무 큰 광고그룹)
+    struct = soft("계정 구조 점검", lambda: structure_audit(result["items"], text_ads, campaigns or [])) or []
+    if struct:
+        out["structure"] = struct
+        insights += struct
 
     # 효과 검증 실험
     if s.experiment:
