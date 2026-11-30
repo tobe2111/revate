@@ -353,6 +353,5 @@ def rule_summary(result: dict, s: Settings, label: str = "항목") -> list[str]:
         if group:
             names = ", ".join(it.name for it in group[:3])
             lines.append(f"{msg} {label} {len(group)}개 (광고비 {won(sum(i.cost for i in group))}) 예) {names}")
-    if result["saving"] > 0:
-        lines.append(f"추천대로 조정하면 같은 기간 기준 광고비 약 {won(result['saving'])}를 아낄 수 있습니다.")
+    # '아낄 수 있는 돈'은 메일·대시보드가 따로 강조해서 보여주므로 요약에는 넣지 않음 (중복 방지)
     return lines

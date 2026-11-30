@@ -57,26 +57,34 @@ def breakdown_rows(raw: dict[str, dict], s: Settings, kind: str) -> list[dict]:
 
 
 def segment_insights(rows: list[dict], kind: str, s: Settings) -> list[dict]:
-    """손익분기보다 확실히 나쁜/좋은 구간을 입찰 가중치 제안으로."""
+    """계정 평균보다 확실히 나쁜/좋은 구간을 입찰 가중치 제안으로.
+    (손익분기와 비교하면 계정 전체가 손해일 때 '모든 요일이 손해'처럼 쓸모없는 말이 나오므로, 계정 평균과 비교.
+     올리는 쪽은 그 구간이 손익분기도 넘을 때만.) 가중치는 '구간 ROAS ÷ 평균 ROAS' 를 50~150% 로 자른 값."""
     total = sum(r["cost"] for r in rows)
-    if total <= 0:
+    if total <= 0 or len(rows) < 2:
+        return []
+    avg = sum(r["roas"] * r["cost"] for r in rows) / total
+    if avg <= 0:
         return []
     be = 1 / (s.margin / 100)
     label = {"weekday": "요일", "hour": "시간대", "device": "기기"}[kind]
     fmt = (lambda k: f"{k}요일") if kind == "weekday" else (lambda k: f"{k}시") if kind == "hour" else (lambda k: k)
-    bad = [r for r in rows if r["cost"] / total >= MIN_SHARE and r["roas"] < be * 0.7]
-    good = [r for r in rows if r["cost"] / total >= MIN_SHARE and r["roas"] >= be * 1.3]
+    weight = lambda r: round(max(0.5, min(1.5, r["roas"] / avg)) * 100)
+    bad = [r for r in rows if r["cost"] / total >= MIN_SHARE and r["roas"] < avg * 0.7]
+    good = [r for r in rows if r["cost"] / total >= MIN_SHARE and r["roas"] >= avg * 1.3 and r["roas"] >= be]
     out = []
     if bad:
         names = ", ".join(fmt(r["key"]) for r in bad[:6])
-        loss = sum(r["profit"] for r in bad if r["profit"] < 0)
-        out.append({"type": kind, "title": f"{label} 손해 구간: {names}",
-                    "detail": f"이 구간 실제 ROAS {', '.join(pct(r['roas']) for r in bad[:6])} (손익분기 {pct(be)}), "
-                              f"합계 {won(abs(loss))} 손해. 네이버 광고 {label} 입찰 가중치를 30~50% 낮추는 것을 추천합니다."})
+        out.append({"type": kind, "title": f"{label}: {names} 은(는) 평균보다 효율이 낮음",
+                    "detail": f"이 구간 실제 ROAS {', '.join(pct(r['roas']) for r in bad[:6])} (계정 평균 {pct(avg)}). "
+                              f"네이버 광고 {label} 입찰 가중치를 "
+                              + ", ".join(f"{fmt(r['key'])} {weight(r)}%" for r in bad[:6]) + " 정도로 낮추는 것을 추천합니다."})
     if good:
         names = ", ".join(fmt(r["key"]) for r in good[:6])
-        out.append({"type": kind, "title": f"{label} 잘 되는 구간: {names}",
-                    "detail": f"실제 ROAS {', '.join(pct(r['roas']) for r in good[:6])}. {label} 입찰 가중치를 10~20% 올려볼 만합니다."})
+        out.append({"type": kind, "title": f"{label}: {names} 은(는) 평균보다 잘 됨",
+                    "detail": f"실제 ROAS {', '.join(pct(r['roas']) for r in good[:6])} (계정 평균 {pct(avg)}, 손익분기 {pct(be)} 이상). "
+                              f"{label} 입찰 가중치를 " + ", ".join(f"{fmt(r['key'])} {weight(r)}%" for r in good[:6])
+                              + " 정도로 올려볼 만합니다."})
     return out
 
 
