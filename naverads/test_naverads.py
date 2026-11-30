@@ -1840,5 +1840,45 @@ class WeeklyMarketerTest(unittest.TestCase):
         self.assertEqual(weekly_lines(acts, "9", today), [])
 
 
+class AdCopyInputTest(unittest.TestCase):
+    def test_winners_and_keywords_reach_the_prompt(self):
+        import ai
+        from insights import winning_ads
+        ads = [{"adId": "a", "headline": "원목침대 특가", "description": "d", "imp": 5000, "clk": 250},
+               {"adId": "b", "headline": "침대", "description": "d", "imp": 5000, "clk": 50},
+               {"adId": "c", "headline": "적음", "description": "d", "imp": 10, "clk": 9}]
+        w = winning_ads(ads)
+        self.assertEqual([x["adId"] for x in w], ["a", "b"])               # 노출 적은 건 제외, 클릭률 순
+        seen = {}
+
+        class Fake:
+            class beta:
+                class messages:
+                    @staticmethod
+                    def create(**kw):
+                        seen.update(kw)
+                        class R:
+                            stop_reason = "end_turn"
+                            content = [type("B", (), {"type": "text", "text": '{"ads": []}'})()]
+                        return R()
+        import types, os
+        fake_mod = types.SimpleNamespace(Anthropic=lambda: Fake)
+        old = sys.modules.get("anthropic"); sys.modules["anthropic"] = fake_mod
+        os.environ["ANTHROPIC_API_KEY"] = "x"
+        try:
+            ai.suggest_ad_copy([{"adId": "b", "campaign": "c", "adgroup": "g", "headline": "침대", "description": "d",
+                                 "ctr": 0.01, "groupCtr": 0.03, "keywords": ["원목침대"]}], w)
+        finally:
+            del os.environ["ANTHROPIC_API_KEY"]
+            if old is not None:
+                sys.modules["anthropic"] = old
+            else:
+                del sys.modules["anthropic"]
+        content = seen["messages"][0]["content"]
+        self.assertIn("주요 키워드", content)
+        self.assertIn("잘 눌린 문구", content)
+        self.assertIn("원목침대 특가", content)
+
+
 if __name__ == "__main__":
     unittest.main()

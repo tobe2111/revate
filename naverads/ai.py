@@ -118,7 +118,10 @@ AD_COPY_SYSTEM = """당신은 네이버 파워링크 광고 문구를 쓰는 카
 - 제목은 공백 포함 15자 이하, 설명은 공백 포함 45자 이하.
 - 원래 문구에 있는 사실(상품·혜택·지역·가격)만 씁니다. 없는 할인·무료배송·1위 같은 주장을 지어내지 않습니다.
 - 과장·최상급 표현(최고, 1위, 100%)과 특수문자 남용을 피합니다 (네이버 광고 검수 기준).
-- 검색한 사람이 바로 이해하는 구체적인 표현을 씁니다."""
+- 검색한 사람이 바로 이해하는 구체적인 표현을 씁니다.
+- '주요 키워드'가 있으면 제목에 그중 하나를 자연스럽게 넣습니다 (검색어와 맞으면 굵게 보이고 품질지수가 올라 클릭 단가가 내려갑니다).
+- '이 계정에서 잘 눌린 문구'가 있으면 그 말투 · 구성 · 강조점을 참고합니다 (내용을 베끼지 말고, 이 광고의 사실로 씁니다).
+- 두 대안은 서로 다른 각도로 씁니다 (예: 하나는 혜택, 하나는 구체적 상황·용도). 그래야 겨뤄 볼 의미가 있습니다."""
 
 AD_COPY_SCHEMA = {
     "type": "object",
@@ -139,7 +142,7 @@ AD_COPY_SCHEMA = {
 HEADLINE_MAX, DESC_MAX = 15, 45
 
 
-def suggest_ad_copy(candidates: list[dict]) -> dict[str, list[dict]]:
+def suggest_ad_copy(candidates: list[dict], winners: list[dict] | None = None) -> dict[str, list[dict]]:
     """{adId: [{headline, description}, ...]} — 글자 수를 넘는 제안은 버립니다. 실패하면 {}."""
     if not candidates or not os.environ.get("ANTHROPIC_API_KEY"):
         return {}
@@ -149,15 +152,18 @@ def suggest_ad_copy(candidates: list[dict]) -> dict[str, list[dict]]:
         return {}
     brief = [{"adId": c["adId"], "캠페인": c["campaign"], "광고그룹": c["adgroup"],
               "제목": c["headline"], "설명": c["description"],
-              "클릭률": f"{c['ctr'] * 100:.2f}%", "그룹 평균 클릭률": f"{c['groupCtr'] * 100:.2f}%"}
+              "클릭률": f"{c['ctr'] * 100:.2f}%", "그룹 평균 클릭률": f"{c['groupCtr'] * 100:.2f}%",
+              **({"주요 키워드": c["keywords"]} if c.get("keywords") else {})}
              for c in candidates]
+    examples = [{"제목": w["headline"], "설명": w["description"], "클릭률": f"{w['ctr'] * 100:.2f}%"} for w in (winners or [])[:5]]
     try:
         resp = anthropic.Anthropic().beta.messages.create(
             model=MODEL, max_tokens=4000, system=AD_COPY_SYSTEM,
             output_config={"effort": "low", "format": {"type": "json_schema", "schema": AD_COPY_SCHEMA}},
             **_fallback_args(),
             messages=[{"role": "user", "content": "아래 광고 문구들의 대안을 써주세요.\n"
-                       + json.dumps(brief, ensure_ascii=False)}],
+                       + json.dumps(brief, ensure_ascii=False)
+                       + ("\n\n이 계정에서 잘 눌린 문구 (참고용):\n" + json.dumps(examples, ensure_ascii=False) if examples else "")}],
         )
         if resp.stop_reason in ("refusal", "max_tokens"):
             return {}

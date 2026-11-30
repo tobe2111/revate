@@ -8,7 +8,7 @@ from alerts import find_alerts
 from ai import suggest_ad_copy
 from analyze import (TARGET_CPC_SHARE, Item, bid_in_range, Settings, analyze, evaluate, judge_efficiency, rule_summary,
                      verdict_summary, won)
-from insights import (breakdown_rows, low_ctr_ads, negative_candidates, parse_search_terms,
+from insights import (winning_ads, breakdown_rows, low_ctr_ads, negative_candidates, parse_search_terms,
                       segment_insights, weekday_rows)
 from conversions import BASIS_NAMES, aggregate, parse_rows as parse_conv, trustworthy
 from conversions import apply as apply_conv
@@ -330,7 +330,16 @@ def _extras(api, cid, s, result, daily, camp_name, group_names, product_items, t
                 a["imp"] = to_num((ast.get(a["adId"]) or {}).get("impCnt"))
                 a["clk"] = to_num((ast.get(a["adId"]) or {}).get("clkCnt"))
             cands = low_ctr_ads(text_ads)
-            sugg = suggest_ad_copy(cands) if use_ai else {}
+            # 문구를 더 잘 쓰게: 그 광고그룹에서 클릭이 많은 키워드(제목에 넣으면 품질지수↑)와 이 계정에서 잘 눌린 문구
+            kws: dict[str, list] = {}
+            for it in result["items"]:
+                if it.level == "keyword" and it.adgroup_id:
+                    kws.setdefault(it.adgroup_id, []).append(it)
+            for c in cands:
+                top = sorted(kws.get(c.get("adgroupId", ""), []), key=lambda i: -i.clk)[:3]
+                c["keywords"] = [i.name for i in top]
+            winners = winning_ads(text_ads)
+            sugg = suggest_ad_copy(cands, winners) if use_ai else {}
             return [{k: c.get(k, "") for k in ("adId", "adgroupId", "campaign", "adgroup", "headline", "description", "ctr", "groupCtr")}
                     | {"suggestions": sugg.get(c["adId"], [])} for c in cands]
         ad_copy = soft("광고 문구 분석", copy) or []

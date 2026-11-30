@@ -166,3 +166,11 @@ def low_ctr_ads(ads: list[dict], min_imp: int = 1000, limit: int = 5) -> list[di
                 out.append({**a, "ctr": round(ctr, 4), "groupCtr": round(base, 4)})
     out.sort(key=lambda a: a["imp"], reverse=True)
     return out[:limit]
+
+
+def winning_ads(ads: list[dict], min_imp: int = 1000, limit: int = 5) -> list[dict]:
+    """이 계정에서 가장 잘 눌린 문구 (노출이 충분한 것 중 클릭률 높은 순) — AI 가 새 문구를 쓸 때 참고."""
+    rows = [{**a, "ctr": a["clk"] / a["imp"]} for a in ads if a.get("imp", 0) >= min_imp and a.get("headline")]
+    rows.sort(key=lambda a: -a["ctr"])
+    return rows[:limit]
+
