@@ -75,15 +75,17 @@ revate 저장소 → **Settings → Secrets and variables → Actions → Secret
 
 | 이름 | 값 |
 |---|---|
-| `NAVER_API_KEY` | 1단계 API 키 |
-| `NAVER_SECRET_KEY` | 1단계 비밀키 |
-| `NAVER_CUSTOMER_ID` | 1단계 CUSTOMER_ID |
 | `ANTHROPIC_API_KEY` | 2단계 키 |
 | `DASHBOARD_URL` | 유어팀 홈페이지 주소 (예: `https://ur-team.com`, 끝에 `/` 없이) |
 | `DASHBOARD_TOKEN` | 3단계 연동 키 |
 
 `SMTP_USER`, `SMTP_PASS`, `REPORT_TO`는 제휴 메일 발송 때 이미 넣어둔 값을 그대로 씁니다.
 (선택) **Variables** 탭에 `AI_MODEL`을 넣을 수 있습니다. 비워두면 가장 똑똑한 모델을 씁니다.
+
+> **네이버 키는 GitHub 에 넣지 않아도 됩니다.** 홈페이지 운영사 콘솔 → **설정 · 보안 → 열쇠 칸**에
+> 1단계의 세 값(API 키 · 비밀키 · CUSTOMER_ID)을 넣으면, 매일 자동 실행이 연동 키로 받아 갑니다.
+> (예전처럼 GitHub 에 `NAVER_API_KEY` · `NAVER_SECRET_KEY` · `NAVER_CUSTOMER_ID` 를 넣어 둔 경우엔 그쪽이 우선입니다.)
+> 넣은 뒤 **광고 자동화 화면의 '연결 점검'** 단추를 누르면 네이버 키 · 고객별 키 · 연동 키 · 매일 자동 실행을 바로 확인합니다.
 
 ### 5단계 — 시험 실행
 GitHub → **Actions → 네이버 광고 AI 리포트 → Run workflow**에서 실행합니다.
