@@ -1385,6 +1385,30 @@ class ConsultTest(unittest.TestCase):
             res = consult(self._csv(tmp, "s.csv", rows), 25)
         self.assertEqual(sorted(i["name"] for i in res["items"]), ["원목 퀸 침대 A", "원목 퀸 침대 B"])
 
+    def test_coupang_report_removes_fake_sales(self):
+        import tempfile
+        from consult import consult, to_markdown
+        rows = [["날짜", "캠페인명", "광고집행 상품명", "광고 노출 지면", "키워드", "노출수", "클릭수", "광고비",
+                 "총 주문수(14일)", "직접 주문수(14일)", "총 전환매출액(14일)", "직접 전환매출액(14일)", "직접 전환매출액(1일)"]]
+        for d in range(14):
+            day = f"202611{d + 1:02d}"
+            # 화면 ROAS 는 높지만(다른 상품 구매) 그 상품은 거의 안 팔림
+            rows.append([day, "캠1", "매트리스", "비검색 영역", "-", 4000, 50, 10000, 2, 0, 100000, 0, 0])
+            rows.append([day, "캠1", "침대", "검색 영역", "원목침대", 2000, 30, 9000, 2, 2, 120000, 120000, 100000])
+        with tempfile.TemporaryDirectory() as tmp:
+            res = consult(self._csv(tmp, "c.csv", rows), 20)
+        self.assertEqual(res["platform"], "coupang")
+        self.assertTrue(res["settings"]["vatAdded"])                     # 쿠팡 광고비는 부가세 별도
+        self.assertEqual(res["shownSales"], 14 * 220000)
+        self.assertEqual(res["totals"]["sales"], 14 * 120000)            # 인정 매출 = 직접·14일
+        self.assertAlmostEqual(res["fakeShare"], 1 - 120 / 220, places=3)
+        names = [h["name"] for h in res["hiddenLoss"]]
+        self.assertIn("매트리스 · 비검색 영역", names)
+        md = to_markdown(res)
+        self.assertIn("쿠팡 광고 무료 진단", md)
+        self.assertIn("허수", md)
+        self.assertNotIn("네이버", md)
+
     def test_missing_columns_explains(self):
         import tempfile
         from consult import consult
