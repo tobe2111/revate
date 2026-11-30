@@ -230,3 +230,151 @@ def classify_search_terms(terms: list[str], keywords: list[str], business: str =
     allowed = set(terms)
     return {x["term"]: {"intent": x["intent"], "why": str(x.get("why", ""))[:30]}
             for x in data.get("terms", []) if x.get("term") in allowed and x.get("intent") in ("info", "unrelated")}
+
+
+# ───────── AI 마케팅 운영: 공통 ─────────
+# 원칙: AI 는 '무엇을 해 볼지'를 넓히고, 돈이 움직이는 결정은 숫자 규칙과 안전장치가 함.
+# 모두 실패하면 조용히 빈 값을 돌려주고, 리포트는 AI 없이도 그대로 나감.
+
+def _ask_json(system: str, user: str, schema: dict, effort: str = "low") -> dict | None:
+    if not os.environ.get("ANTHROPIC_API_KEY"):
+        return None
+    try:
+        import anthropic
+        resp = anthropic.Anthropic().beta.messages.create(
+            model=MODEL, max_tokens=4000, system=system,
+            output_config={"effort": effort, "format": {"type": "json_schema", "schema": schema}},
+            **_fallback_args(), messages=[{"role": "user", "content": user}])
+        if resp.stop_reason in ("refusal", "max_tokens"):
+            return None
+        return json.loads(next(b.text for b in resp.content if b.type == "text"))
+    except Exception as e:  # noqa: BLE001
+        print(f"  AI 호출 실패: {type(e).__name__}", flush=True)
+        return None
+
+
+def _ask_text(system: str, user: str, payload: dict) -> str | None:
+    """글을 쓰고, 데이터에 없는 숫자가 있으면 한 번 고쳐 쓰게 함. 그래도 틀리면 None."""
+    if not os.environ.get("ANTHROPIC_API_KEY"):
+        return None
+    try:
+        import anthropic
+        client = anthropic.Anthropic()
+        messages = [{"role": "user", "content": user + "\n\n" + json.dumps(payload, ensure_ascii=False)}]
+        for _ in range(2):
+            resp = client.beta.messages.create(model=MODEL, max_tokens=3000, system=system,
+                                               output_config={"effort": "medium"}, **_fallback_args(), messages=messages)
+            if resp.stop_reason == "refusal":
+                return None
+            text = "".join(b.text for b in resp.content if b.type == "text").strip()
+            if not text:
+                return None
+            bad = unknown_numbers(text, payload)
+            if not bad:
+                return text
+            messages += [{"role": "assistant", "content": resp.content},
+                         {"role": "user", "content": "다음 숫자는 데이터에 없습니다: " + ", ".join(bad[:10])
+                          + ". 데이터에 있는 숫자만 써서 전체를 다시 써주세요."}]
+        return None
+    except Exception as e:  # noqa: BLE001
+        print(f"  AI 글쓰기 실패: {type(e).__name__}", flush=True)
+        return None
+
+
+# ───────── 1. 새 키워드 발굴 ─────────
+KW_SYSTEM = """당신은 네이버 검색광고 키워드 전문가입니다. 잘 되는 광고그룹마다, 그 그룹 상품을 살 사람이
+검색할 만한데 아직 등록되지 않은 키워드를 제안합니다.
+- 그룹의 기존 키워드 · 광고 문구 · 잘 팔린 검색어에 있는 상품·용도·지역·특징만 근거로 씁니다. 없는 상품을 지어내지 않습니다.
+- 사려는 의도가 있는 말 위주 (추천, 가격, 구매, 종류+용도, 지역+업종). '뜻·만드는 법·무료' 같은 정보 탐색은 빼세요.
+- 띄어쓰기 없는 형태로, 2~15자. 그룹마다 최대 4개."""
+KW_SCHEMA = {"type": "object", "properties": {"keywords": {"type": "array", "items": {
+    "type": "object", "properties": {"adgroupId": {"type": "string"}, "keyword": {"type": "string"}},
+    "required": ["adgroupId", "keyword"], "additionalProperties": False}}},
+    "required": ["keywords"], "additionalProperties": False}
+
+
+def suggest_keywords(groups: list[dict], existing: set[str], business: str = "") -> list[dict]:
+    """[{adgroupId, keyword}] — 받은 그룹에만, 이미 있는 키워드는 빼고. 검색량 확인은 부르는 쪽에서."""
+    if not groups:
+        return []
+    data = _ask_json(KW_SYSTEM, "광고주: " + business + "\n" + json.dumps(groups, ensure_ascii=False), KW_SCHEMA)
+    ids = {g["adgroupId"] for g in groups}
+    seen, out = set(), []
+    for x in (data or {}).get("keywords", []):
+        k = str(x.get("keyword", "")).replace(" ", "").strip()
+        if x.get("adgroupId") in ids and 2 <= len(k) <= 15 and k.lower() not in existing and k not in seen:
+            seen.add(k)
+            out.append({"adgroupId": x["adgroupId"], "keyword": k})
+    return out[:20]
+
+
+# ───────── 2. 랜딩 페이지 점검 ─────────
+LANDING_SYSTEM = """당신은 네이버 검색광고 품질지수 컨설턴트입니다. 품질지수가 낮은 키워드와, 그 광고를 누르면 가는
+페이지의 글을 보고, 검색한 사람이 기대한 내용과 페이지가 어떻게 어긋나는지 짚고 고칠 점을 씁니다.
+- 페이지 글에 실제로 있는 것만 근거로. 40~80자 한국어 한두 문장. 바로 할 수 있는 고칠 점 위주."""
+LANDING_SCHEMA = {"type": "object", "properties": {"pages": {"type": "array", "items": {
+    "type": "object", "properties": {"keyword": {"type": "string"}, "advice": {"type": "string"}},
+    "required": ["keyword", "advice"], "additionalProperties": False}}},
+    "required": ["pages"], "additionalProperties": False}
+
+
+def landing_advice(pages: list[dict]) -> dict[str, str]:
+    """pages: [{keyword, url, text}] → {키워드: 고칠 점}"""
+    if not pages:
+        return {}
+    data = _ask_json(LANDING_SYSTEM, json.dumps(pages, ensure_ascii=False), LANDING_SCHEMA)
+    want = {p["keyword"] for p in pages}
+    return {x["keyword"]: str(x["advice"]).strip()[:200] for x in (data or {}).get("pages", [])
+            if x.get("keyword") in want and str(x.get("advice", "")).strip()}
+
+
+# ───────── 3. 확장소재 문구 ─────────
+EXT_SYSTEM = """당신은 네이버 파워링크 확장소재 카피라이터입니다. 확장소재가 없거나 부족한 광고그룹마다,
+광고 문구에 있는 사실만으로 확장소재 초안을 씁니다. 없는 할인·무료배송·1위 같은 주장을 지어내지 않습니다.
+- 홍보문구: 공백 포함 14자 이하 2개 / 서브링크 이름: 6자 이하 3개 (예: 신상품, 베스트, 후기)
+- 과장·최상급 표현과 특수문자 남용을 피합니다 (네이버 검수 기준)."""
+EXT_SCHEMA = {"type": "object", "properties": {"groups": {"type": "array", "items": {
+    "type": "object", "properties": {"adgroup": {"type": "string"},
+                                     "promo": {"type": "array", "items": {"type": "string"}},
+                                     "sublinks": {"type": "array", "items": {"type": "string"}}},
+    "required": ["adgroup", "promo", "sublinks"], "additionalProperties": False}}},
+    "required": ["groups"], "additionalProperties": False}
+
+
+def extension_ideas(groups: list[dict]) -> list[dict]:
+    """groups: [{adgroup, headline, description, keywords}] → [{adgroup, promo:[], sublinks:[]}] (글자 수 넘는 건 버림)"""
+    if not groups:
+        return []
+    data = _ask_json(EXT_SYSTEM, json.dumps(groups, ensure_ascii=False), EXT_SCHEMA)
+    want = {g["adgroup"] for g in groups}
+    out = []
+    for g in (data or {}).get("groups", []):
+        if g.get("adgroup") not in want:
+            continue
+        promo = [p.strip() for p in g.get("promo", []) if 0 < len(p.strip()) <= 14][:2]
+        subs = [p.strip() for p in g.get("sublinks", []) if 0 < len(p.strip()) <= 6][:3]
+        if promo or subs:
+            out.append({"adgroup": g["adgroup"], "promo": promo, "sublinks": subs})
+    return out
+
+
+# ───────── 4. 주간 전략 메모 ─────────
+MEMO_SYSTEM = """당신은 이 광고 계정을 맡은 시니어 퍼포먼스 마케터입니다. 월요일 아침, 사장님께 '이번 주 우선순위 3가지'를 씁니다.
+- 번호 매긴 3줄. 각 줄: 무엇을 · 왜(데이터 근거) · 기대 효과. 한 줄 80자 안팎.
+- 자동 운영이 이미 하는 일(입찰가 조정 · 손해 키워드 끄기 · 제외 키워드)은 반복하지 말고, 사람이 결정·작업해야 하는 일 위주
+  (예: 랜딩 페이지 고치기, 확장소재 붙이기, 예산 늘릴지 결정, 품절 확인, 새 상품 광고 추가).
+- 숫자는 주어진 데이터에 있는 것만. 인사·맺음말 없이."""
+
+
+def weekly_memo(payload: dict) -> str | None:
+    return _ask_text(MEMO_SYSTEM, "이번 주 이 광고 계정의 데이터입니다.", payload)
+
+
+# ───────── 5. 이상 신호 원인 추리 ─────────
+ALERT_SYSTEM = """당신은 네이버 검색광고 운영 담당자입니다. 경고(광고비 급증 · 광고 멈춤 등)와, 캠페인별로 어제와 직전 7일 평균을
+비교한 표를 보고, 무엇 때문일 가능성이 큰지와 지금 확인할 것을 2~3문장으로 씁니다.
+- 표에 있는 숫자만. 확실하지 않으면 '가능성'으로 말합니다. 인사 없이."""
+
+
+def explain_alert(payload: dict) -> str | None:
+    return _ask_text(ALERT_SYSTEM, "경고와 캠페인별 비교입니다.", payload)

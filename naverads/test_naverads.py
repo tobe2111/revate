@@ -11,6 +11,7 @@ import hashlib
 import hmac
 import io
 import json
+import os
 import sys
 import unittest
 import urllib.parse
@@ -2175,3 +2176,95 @@ class AgencyKeyFromDashboardTest(unittest.TestCase):
         load_accounts({"NAVER_API_KEY": "GK", "NAVER_SECRET_KEY": "GS", "NAVER_CUSTOMER_ID": "111"}, make=Fake,
                       extra=[{"agency": True, "customerId": "999", "apiKey": "AK", "secret": "SK"}])
         self.assertEqual(made, [("GK", "111")])
+
+
+class AiMarketingOpsTest(unittest.TestCase):
+    """AI 마케팅 운영 1~5 — AI 는 가짜로 바꿔 '우리 쪽 거르기 · 연결'만 확인."""
+
+    def test_1_ai_keywords_kept_only_with_search_volume(self):
+        import collect
+        from unittest import mock
+        items = [Item(id="k1", name="원목침대", level="keyword", adgroup="침대", adgroup_id="grp-1", campaign="c",
+                      verdict="증액", profit=50000),
+                 Item(id="k2", name="철제침대", level="keyword", adgroup="침대2", adgroup_id="grp-2", campaign="c",
+                      verdict="중단 검토", profit=-9000)]
+
+        class Api:
+            def related_keywords(self, cid, hints):
+                vol = {"원목침대퀸": ("1,200", "3,400"), "원목침대싱글": ("< 10", "< 10")}
+                return [{"relKeyword": h, "monthlyPcQcCnt": vol[h][0], "monthlyMobileQcCnt": vol[h][1]} for h in hints if h in vol]
+        sent = {}
+
+        def fake(groups, existing, business=""):
+            sent["groups"] = groups
+            return [{"adgroupId": "grp-1", "keyword": "원목침대퀸"}, {"adgroupId": "grp-1", "keyword": "원목침대싱글"},
+                    {"adgroupId": "grp-1", "keyword": "침대단점"}]
+        with mock.patch.object(collect, "suggest_keywords", fake):
+            out = collect.ai_keywords(Api(), "1", items, [], "샵", {"침대단점": {"intent": "info"}})
+        self.assertEqual([g["adgroupId"] for g in sent["groups"]], ["grp-1"])       # 잘 되는 그룹만 AI 에 보냄
+        self.assertEqual([(k["term"], k["source"]) for k in out], [("원목침대퀸", "ai")])  # 검색수 없는 것 · 정보 탐색은 버림
+        self.assertGreater(out[0]["monthly"], 1000)
+
+    def test_ai_keyword_filter_drops_unknown_groups_and_existing(self):
+        import ai
+        from unittest import mock
+        data = {"keywords": [{"adgroupId": "grp-1", "keyword": "원목 침대 퀸"}, {"adgroupId": "grp-x", "keyword": "남의그룹"},
+                             {"adgroupId": "grp-1", "keyword": "원목침대"}]}
+        with mock.patch.object(ai, "_ask_json", lambda *a, **k: data):
+            got = ai.suggest_keywords([{"adgroupId": "grp-1"}], {"원목침대"})
+        self.assertEqual(got, [{"adgroupId": "grp-1", "keyword": "원목침대퀸"}])
+
+    def test_2_landing_page_text(self):
+        from tracking import page_text
+
+        class R:
+            status = 200
+            def __enter__(self): return self
+            def __exit__(self, *a): return False
+            def read(self, n): return "<html><title>원목가구 &amp; 침대</title><script>var x=1</script><body><h1>소파 할인</h1></body></html>".encode()
+        txt = page_text("https://shop.example/p", opener=lambda req, timeout: R())
+        self.assertIn("원목가구 & 침대", txt)
+        self.assertIn("소파 할인", txt)
+        self.assertNotIn("var x", txt)
+        self.assertEqual(page_text("javascript:alert(1)"), "")
+
+    def test_3_extension_ideas_respect_length_limits(self):
+        import ai
+        from unittest import mock
+        data = {"groups": [{"adgroup": "침대", "promo": ["원목 그대로", "이건 너무 길어서 열네 글자를 넘는 홍보문구"],
+                            "sublinks": ["신상품", "베스트상품모음"]}, {"adgroup": "모르는그룹", "promo": ["x"], "sublinks": []}]}
+        with mock.patch.object(ai, "_ask_json", lambda *a, **k: data):
+            got = ai.extension_ideas([{"adgroup": "침대", "headline": "h", "description": "d", "keywords": []}])
+        self.assertEqual(got, [{"adgroup": "침대", "promo": ["원목 그대로"], "sublinks": ["신상품"]}])
+
+    def test_4_weekly_memo_blocks_made_up_numbers(self):
+        import ai
+        from unittest import mock
+
+        class Resp:
+            def __init__(self, text): self.stop_reason, self.content = "end_turn", [type("B", (), {"type": "text", "text": text})()]
+        replies = iter([Resp("1. 광고비 999,999원을 줄이세요"), Resp("1. 랜딩 페이지를 고치세요")])
+
+        class Client:
+            class beta:
+                class messages:
+                    @staticmethod
+                    def create(**k): return next(replies)
+        fake_mod = type("M", (), {"Anthropic": staticmethod(lambda: Client())})
+        with mock.patch.dict(os.environ, {"ANTHROPIC_API_KEY": "x"}), mock.patch.dict(sys.modules, {"anthropic": fake_mod}):
+            memo = ai.weekly_memo({"totals": {"cost": 120000}})
+        self.assertEqual(memo, "1. 랜딩 페이지를 고치세요")                  # 데이터에 없는 숫자는 다시 쓰게 함
+
+    def test_5_alert_causes_names_the_campaign(self):
+        import collect
+
+        class Api:
+            def stats(self, cid, ids, since, until):
+                if since == until:     # 어제
+                    return {"cmp-1": {"salesAmt": 90000, "clkCnt": 150}, "cmp-2": {"salesAmt": 10000, "clkCnt": 20}}
+                return {"cmp-1": {"salesAmt": 70000, "clkCnt": 140}, "cmp-2": {"salesAmt": 70000, "clkCnt": 140}}
+        alerts = [{"level": "높음", "title": "어제 광고비가 평소의 5배", "detail": "확인해보세요."}]
+        collect.alert_causes(Api(), "1", alerts, {"cmp-1": "침대", "cmp-2": "소파"}, dt.date(2026, 11, 29),
+                             Settings(margin=25, vat=False), use_ai=False)
+        self.assertIn("'침대' 어제 90,000원 (평소 하루 10,000원)", alerts[0]["detail"])
+        self.assertEqual(alerts[0]["campaigns"][0]["캠페인"], "침대")
