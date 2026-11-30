@@ -442,6 +442,10 @@ def first_actions(a: dict) -> list[str]:
         acts.append((sum(-h["profit"] for h in hidden),
                      f"화면 ROAS 는 좋아 보이지만 실제 손해인 광고 {len(hidden)}개 손보기 — "
                      f"부풀려진 매출을 빼면 손해 {won(sum(-h['profit'] for h in hidden))}"))
+    below = [x for x in a.get("targetRoas") or [] if x["below"]]
+    if below:
+        acts.append((sum(x["cost"] for x in below) * 0.3,
+                     f"목표 광고수익률을 실제 매출 기준으로 다시 설정할 캠페인 {len(below)}개 — 지금 값으로는 허수 때문에 손해"))
     if a.get("rankPremium"):
         acts.append((sum(-r["profit"] for r in a["rankPremium"]) * 0.5,
                      f"1위를 고집하는 키워드 {len(a['rankPremium'])}개를 2~3위로 — 1위 프리미엄이 이익을 깎고 있습니다"))
@@ -449,8 +453,45 @@ def first_actions(a: dict) -> list[str]:
     return [t for _, t in acts[:3]]
 
 
+SAFETY = 1.1   # 목표 광고수익률에 얹는 여유 — 손익분기 '딱 맞춤'이면 운이 나쁜 주에 손해
+
+
+def platform_target_roas(items, s: Settings, platform: str) -> list[dict]:
+    """쿠팡 매출최적화 · GFA 자동입찰에 넣을 '목표 광고수익률'.
+    매체 AI 는 자기 화면 매출(허수 포함 · 부가세 뺀 광고비)로 ROAS 를 맞추므로, 손익분기를 그대로 넣으면 실제로는 손해.
+    → 화면 기준 목표 = 손익분기 ROAS × (부가세) ÷ (실제 매출 / 화면 매출) × 여유 10% (성장 목표면 여유 없이 손익분기선).
+    캠페인 표본이 적으면(화면 매출 30만 원 미만) 계정 전체 비율을 씀."""
+    if platform not in ("coupang", "gfa"):
+        return []
+    vat = 1.1 if s.vat else 1.0
+    be = 100 / s.margin
+    acc_shown = sum(it.extra.get("shownSales", 0) for it in items)
+    acc_real = sum(it.real for it in items)
+    if acc_shown <= 0 or acc_real <= 0:
+        return []
+    acc_ratio = acc_real / acc_shown
+    camps: dict[str, list] = {}
+    for it in items:
+        camps.setdefault(it.campaign, []).append(it)
+    out = []
+    for name, its in camps.items():
+        cost = sum(i.cost for i in its)
+        shown = sum(i.extra.get("shownSales", 0) for i in its)
+        real = sum(i.real for i in its)
+        if cost <= 0:
+            continue
+        ratio = real / shown if shown >= 300_000 and real > 0 else acc_ratio
+        target = be * vat / ratio * (1.0 if s.growth else SAFETY)
+        screen_roas = shown / (cost / vat)
+        out.append({"campaign": name, "cost": round(cost), "shownRoas": round(screen_roas, 3),
+                    "realRoas": round(real / cost, 3), "realShare": round(ratio, 3), "targetRoas": round(target, 2),
+                    "below": screen_roas < target})
+    return sorted(out, key=lambda x: -x["cost"])[:15]
+
+
 def consult(report_path, margin: float, *, organic: float = 0, name: str = "", terms_path: str = "",
-            sales_path: str = "", brand_words: list[str] | None = None, platform: str | None = None) -> dict:
+            sales_path: str = "", brand_words: list[str] | None = None, platform: str | None = None,
+            goal: str = "profit") -> dict:
     if not 0 < margin < 100:
         raise SystemExit("순마진율은 0보다 크고 100보다 작은 % 로 넣어주세요 (예: 25).")
     if not 0 <= organic < 100:
@@ -460,7 +501,7 @@ def consult(report_path, margin: float, *, organic: float = 0, name: str = "", t
         raise SystemExit("보고서에 숫자가 있는 줄이 없습니다. 기간을 넓히거나 '키워드' 단위로 다시 받아주세요.")
     sales_info = load_sales(sales_path) if sales_path else None
     refund = round(sales_info["canceled"] / sales_info["total"] * 100, 1) if sales_info and sales_info["total"] else 0
-    s = Settings(margin=margin, organic=organic, refund=refund, vat=not rep["vatIncluded"])
+    s = Settings(margin=margin, organic=organic, refund=refund, vat=not rep["vatIncluded"], goal="growth" if goal == "growth" else "profit")
     items = []
     for (camp, grp, kw), a in rep["items"].items():
         it = Item(id=f"{camp}|{grp}|{kw}", name=kw, level=rep["level"], campaign=camp, adgroup=grp,
@@ -558,6 +599,7 @@ def consult(report_path, margin: float, *, organic: float = 0, name: str = "", t
                     "profit": round(it.profit)}
                    for it in result["items"] if it.cost > 0 and it.profit < 0
                    and screen(it) >= be > it.real_roas]
+    target_roas = platform_target_roas(result["items"], s, rep["platform"]) if result["mode"] == "profit" else []
     by_type: dict[str, dict] = {}
     for it in result["items"]:
         b = by_type.setdefault(it.extra["type"], {"cost": 0.0, "shown": 0.0, "real": 0.0, "profit": 0.0, "count": 0})
@@ -566,13 +608,13 @@ def consult(report_path, margin: float, *, organic: float = 0, name: str = "", t
     types = [{"type": k, "count": v["count"], "cost": round(v["cost"]), "shownSales": round(v["shown"]),
               "realRoas": round(v["real"] / v["cost"], 3) if v["cost"] else 0, "profit": round(v["profit"])}
              for k, v in sorted(by_type.items(), key=lambda kv: -kv[1]["cost"])]
-    out = {"salesBasis": rep["salesBasis"], "types": types, "lowCtr": low_ctr if rep["platform"] == "naver" else [], "platform": rep["platform"], "hasDirect": rep["hasDirect"],
+    out = {"targetRoas": target_roas, "salesBasis": rep["salesBasis"], "types": types, "lowCtr": low_ctr if rep["platform"] == "naver" else [], "platform": rep["platform"], "hasDirect": rep["hasDirect"],
            "shownSales": round(shown), "fakeShare": round(1 - t["sales"] / shown, 3) if shown and rep["hasDirect"] else 0,
            "hiddenLoss": sorted(hidden_loss, key=lambda x: x["profit"])[:10],
            "sales1": round(sum(a["sales1"] for a in rep["items"].values())),"brand": brand_split(result["items"], words), "trend": trend(daily, s), "tail": long_tail(result["items"]),
             "rankPremium": rank_premium(result["items"], words) if result["mode"] == "profit" else [],
             "concentration": concentration(result["items"]),
-            "stopGain": round(sum(-it.profit for it in stops if it.profit < 0)), "name": name, "settings": {"margin": margin, "organic": organic, "refund": refund, "vatAdded": s.vat,
+            "stopGain": round(sum(-it.profit for it in stops if it.profit < 0)), "name": name, "settings": {"goal": s.goal, "margin": margin, "organic": organic, "refund": refund, "vatAdded": s.vat,
                                         "directOnly": rep["hasDirect"]},
             "period": ({"since": daily[0]["date"], "until": daily[-1]["date"], "days": len(daily)} if daily else
                        {"since": min(rep["span"]), "until": max(rep["span"]),
@@ -647,6 +689,16 @@ def to_markdown(a: dict) -> str:
               "| 광고 | 그룹·상품 | 광고비 | 화면 ROAS | 실제 ROAS | 실제 이익 |", "|---|---|---:|---:|---:|---:|"]
         L += [f"| {h['name']} | {h['group']} | {won(h['cost'])} | {pct(h['shownRoas'])} | {pct(h['realRoas'])} | {won(h['profit'])} |"
               for h in a["hiddenLoss"]] + [""]
+    if a.get("targetRoas"):
+        where = "쿠팡 매출최적화 캠페인의 '목표 광고수익률'" if cp else "GFA 자동입찰의 목표 ROAS"
+        L += [f"## {where}에 넣을 값", "",
+              f"{media} AI 는 **자기 화면 매출**(허수 포함)로 ROAS 를 맞춥니다. 그래서 손익분기 ROAS({pct(a['breakEvenRoas'])})를 그대로 넣으면 "
+              "실제로는 손해가 납니다. 캠페인마다 '화면 매출 중 실제 매출 비율'로 환산하고 10% 여유를 얹은 값입니다"
+              + (" (매출 성장 목표라 여유 없이 손익분기선)." if a["settings"].get("goal") == "growth" else "."), "",
+              "| 캠페인 | 광고비 | 지금 화면 ROAS | 실제 매출 비율 | **넣을 목표 ROAS** | 판단 |", "|---|---:|---:|---:|---:|---|"]
+        L += [f"| {x['campaign']} | {won(x['cost'])} | {pct(x['shownRoas'])} | {pct(x['realShare'])} | **{pct(x['targetRoas'])}** | "
+              f"{'⚠️ 지금 화면 ROAS 가 목표보다 낮음 — 목표를 올리면 광고비가 줄고 이익이 남음' if x['below'] else '목표 이상 — 유지'} |"
+              for x in a["targetRoas"]] + [""]
     if a.get("firstActions"):
         L += ["## 가장 먼저 할 일", ""] + [f"{n}. **{t}**" for n, t in enumerate(a["firstActions"], 1)] + [""]
     if a.get("brand"):
@@ -919,11 +971,12 @@ def main() -> None:
     ap.add_argument("--sales", default="", help="같은 기간 주문·정산 엑셀 (선택)")
     ap.add_argument("--brand", default="", help="브랜드 키워드로 볼 말 (쉼표로 여러 개, 기본: 업체명)")
     ap.add_argument("--before", nargs="+", default=[], help="조정 전 같은 형식의 보고서 (주면 전후 비교를 맨 위에)")
+    ap.add_argument("--goal", choices=["profit", "growth"], default="profit", help="이익 최대(기본) / 매출 성장")
     ap.add_argument("--platform", choices=["naver", "gfa", "coupang"], help="자동 구분이 틀릴 때만: 모든 보고서를 이 매체로 읽음")
     ap.add_argument("--out", default="consult-out", help="결과 폴더")
     a = ap.parse_args()
     results = consult_many(a.report, a.margin, organic=a.organic, name=a.name, terms_path=a.terms, sales_path=a.sales,
-                           brand_words=[w.strip() for w in a.brand.split(",") if w.strip()] or None, platform=a.platform)
+                           brand_words=[w.strip() for w in a.brand.split(",") if w.strip()] or None, platform=a.platform, goal=a.goal)
     res = results[0] if len(results) == 1 else {"channels": results}
     out = Path(a.out)
     out.mkdir(parents=True, exist_ok=True)
