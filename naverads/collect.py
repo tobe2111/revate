@@ -514,6 +514,9 @@ def _extras(api, cid, s, result, daily, camp_name, group_names, product_items, t
         exp = assign_experiment(result["items"], cid)
         if exp:
             out["experiment"] = exp
+            # 리포트 표는 300줄로 잘리므로 대조군 목록은 따로 전부 보냄 (홈페이지가 그 광고그룹 · 캠페인도 지킴)
+            out["experimentControl"] = [{"id": it.id, "adgroupId": it.adgroup_id, "campaignId": it.campaign_id}
+                                        for it in result["items"] if it.extra.get("experiment") == "control"]
 
     # 과거 데이터 검증 (주 1회)
     if do_backtest and today:

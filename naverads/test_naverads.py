@@ -2385,3 +2385,19 @@ class IndependentReviewFixesTest(unittest.TestCase):
         src = Path(__file__).with_name("run.py").read_text()
         self.assertIn("failed == len(targets)", src)
         self.assertNotIn('all("실패" in r for r in results)', src)
+
+
+class StickyControlAndSentTest(unittest.TestCase):
+    def test_control_tag_kept_whatever_the_verdict(self):
+        from optimize import assign_experiment
+        items = [Item(id=f"nkw-{i}", name=str(i), level="keyword", verdict="감액" if i < 12 else "중단 검토") for i in range(20)]
+        assign_experiment(items, "c1")
+        self.assertTrue(all(it.extra.get("experiment") in ("test", "control") for it in items))   # 중단 검토도 표시
+        again = [Item(id=f"nkw-{i}", name=str(i), level="keyword", verdict="중단 검토" if i < 8 else "감액") for i in range(20)]
+        assign_experiment(again, "c1")
+        self.assertEqual([i.extra["experiment"] for i in items], [i.extra["experiment"] for i in again])   # 판정이 바뀌어도 같은 쪽
+
+    def test_run_skips_clients_already_sent_today(self):
+        src = Path(__file__).with_name("run.py").read_text()
+        self.assertIn('conf.get("sentOn") == today.isoformat()', src)
+        self.assertIn("dash.mark_sent(client[\"id\"], today.isoformat())", src)
