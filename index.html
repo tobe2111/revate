@@ -155,6 +155,15 @@
                         </h2>
                         <div class="flex items-center gap-3">
                             <span id="sentCount" class="text-sm text-gray-500"></span>
+                            <button id="invoiceCheckBtn"
+                                    class="text-sm text-emerald-700 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 rounded px-3 py-1.5 transition"
+                                    title="다음 메일 청구서 함 목록을 붙여넣어 '계산서 수령'으로 한 번에 표시">
+                                <i class="fas fa-file-invoice mr-1"></i>계산서 확인
+                            </button>
+                            <button id="mailerBtn"
+                                    class="text-sm text-gray-600 hover:text-blue-600 border border-gray-300 hover:border-blue-400 rounded px-3 py-1.5 transition">
+                                <i class="fas fa-envelope mr-1"></i>메일 자동 발송
+                            </button>
                             <button id="tplBtn"
                                     class="text-sm text-gray-600 hover:text-blue-600 border border-gray-300 hover:border-blue-400 rounded px-3 py-1.5 transition">
                                 <i class="fas fa-pen-to-square mr-1"></i>안내문 문구
@@ -164,6 +173,81 @@
                                 <i class="fas fa-download mr-1"></i>CSV 다운로드
                             </button>
                         </div>
+                    </div>
+
+                    <div id="invoicePanel" class="hidden bg-emerald-50/60 border border-emerald-200 rounded-xl p-5 mb-6">
+                        <div class="flex items-start justify-between gap-3 mb-2">
+                            <p class="text-base font-bold text-slate-800">
+                                <i class="fas fa-file-invoice mr-1.5 text-emerald-600"></i>세금계산서 확인
+                            </p>
+                            <button id="invoiceClose" class="text-slate-400 hover:text-slate-600 text-lg leading-none px-1" title="닫기">
+                                <i class="fas fa-times"></i>
+                            </button>
+                        </div>
+                        <ol class="text-sm text-slate-600 mb-3 list-decimal pl-5 space-y-0.5">
+                            <li>다음 메일(jiwon@ur-team.com)에서 <b>청구서</b> 함을 엽니다.</li>
+                            <li>목록 화면에서 <b>Ctrl+A</b>(전체 선택) → <b>Ctrl+C</b>(복사). 지난달 계산서는 날짜를 보고 자동으로 빠집니다.</li>
+                            <li>아래 칸에 붙여넣고 (Ctrl+V) [확인]을 누르면, 계산서를 발행한 회사가 <b>계산서 수령</b>으로 바뀝니다.</li>
+                        </ol>
+                        <textarea id="invoicePaste" rows="5" placeholder="예) 국세청  청구서  리스터코퍼레이션 (호자 인터내셔널->리스터코퍼레이션)"
+                                  class="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm bg-white focus:outline-none focus:ring-2 focus:ring-emerald-400"></textarea>
+                        <div class="flex items-center justify-end gap-2 mt-2">
+                            <span class="text-xs text-slate-400 mr-auto">메일 자동 발송이 연결돼 있으면 GitHub이 매일 청구서를 읽어서 자동으로 표시합니다. (이 화면은 수동용)</span>
+                            <button id="invoiceApply" class="bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-bold rounded-lg px-5 py-2">
+                                <i class="fas fa-check mr-1"></i>확인
+                            </button>
+                        </div>
+                        <div id="invoiceResult" class="text-sm mt-3"></div>
+                    </div>
+
+                    <div id="mailerPanel" class="hidden bg-slate-50 border border-slate-200 rounded-xl p-5 mb-6">
+                        <div class="flex items-start justify-between gap-3 mb-3">
+                            <div>
+                                <p class="text-base font-bold text-slate-800">
+                                    <i class="fas fa-paper-plane mr-1.5 text-rose-500"></i>메일 자동 발송 설정
+                                </p>
+                                <p class="text-sm text-slate-500 mt-0.5">
+                                    처음 한 번만 하면 됩니다. 연결하면 [메일] 버튼을 누를 때 지메일 창 없이 바로 발송됩니다. (상세 내역 이미지 자동 첨부)
+                                </p>
+                            </div>
+                            <span id="mailerState" class="shrink-0 text-xs font-bold rounded-full px-2.5 py-1"></span>
+                        </div>
+
+                        <ol class="space-y-3 text-sm text-slate-700">
+                            <li class="bg-white border border-slate-200 rounded-lg p-3">
+                                <p class="font-bold mb-1"><span class="text-rose-500">1</span> <b>urteamcorp@gmail.com</b> 계정으로 로그인한 상태에서
+                                    <a href="https://script.google.com/home/projects/create" target="_blank" class="text-blue-600 underline">여기를 눌러 새 앱스 스크립트</a>를 엽니다.</p>
+                                <p class="text-xs text-slate-500">처음 보이는 <code>function myFunction() {}</code> 글자는 모두 지워주세요.
+                                    메일은 이 계정에 등록된 <b>jiwon@ur-team.com</b> 주소로 보내집니다.</p>
+                            </li>
+                            <li class="bg-white border border-slate-200 rounded-lg p-3">
+                                <div class="flex items-center justify-between gap-2 mb-1">
+                                    <p class="font-bold"><span class="text-rose-500">2</span> 아래 [코드 복사]를 눌러 그 자리에 붙여넣고, 맨 위 <code>SECRET</code>의 비밀번호를 원하는 값으로 바꾼 뒤 저장(Ctrl+S)합니다.</p>
+                                    <button id="gsCopyBtn" class="shrink-0 text-xs font-medium text-white bg-slate-800 hover:bg-slate-700 rounded-lg px-3 py-1.5">
+                                        <i class="fas fa-copy mr-1"></i>코드 복사
+                                    </button>
+                                </div>
+                                <p class="text-xs text-slate-500">예: <code>const SECRET = 'urteam-2026-정산';</code> (따옴표는 그대로 두고 안의 글자만 바꾸기)</p>
+                            </li>
+                            <li class="bg-white border border-slate-200 rounded-lg p-3">
+                                <p class="font-bold mb-1"><span class="text-rose-500">3</span> 오른쪽 위 <b>[배포] → [새 배포]</b> → 톱니바퀴에서 <b>웹 앱</b> 선택</p>
+                                <p class="text-xs text-slate-500">· 다음 사용자 인증 정보로 실행: <b>나</b> &nbsp;· 액세스 권한이 있는 사용자: <b>모든 사용자</b> → [배포]<br>
+                                    · "액세스 승인" 창이 뜨면 계정 선택 → (경고가 나오면) 고급 → 이동 → 허용<br>
+                                    · 마지막에 나오는 <b>웹 앱 URL</b>(https://script.google.com/macros/s/…/exec)을 복사합니다.</p>
+                            </li>
+                            <li class="bg-white border border-slate-200 rounded-lg p-3">
+                                <p class="font-bold mb-2"><span class="text-rose-500">4</span> 복사한 주소와 2번에서 정한 비밀번호를 넣고 [연결 확인]을 누릅니다.</p>
+                                <div class="flex flex-wrap items-center gap-2">
+                                    <input id="mailerUrl" type="text" placeholder="https://script.google.com/macros/s/…/exec"
+                                           class="flex-1 min-w-[16rem] border border-slate-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-400">
+                                    <input id="mailerSecret" type="password" placeholder="비밀번호"
+                                           class="w-40 border border-slate-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-400">
+                                    <button id="mailerTest" class="bg-blue-600 hover:bg-blue-700 text-white text-sm font-bold rounded-lg px-4 py-2">연결 확인</button>
+                                    <button id="mailerOff" class="text-xs text-slate-400 hover:text-red-500 underline">연결 끊기</button>
+                                </div>
+                                <p id="mailerMsg" class="text-sm mt-2"></p>
+                            </li>
+                        </ol>
                     </div>
 
                     <div id="tplPanel" class="hidden bg-slate-50 border border-slate-200 rounded-xl p-4 mb-6">
@@ -273,6 +357,68 @@
         <option value="매니저님"></option>
         <option value="담당자님"></option>
     </datalist>
+
+    <script type="text/plain" id="gsCode">// ===== 마케팅 정산 계산기 · 메일 자동 발송 + 세금계산서 확인 =====
+// 아래 따옴표 안의 비밀번호를 원하는 값으로 바꾸세요. (정산 사이트에도 똑같이 입력)
+const SECRET = '여기에-비밀번호-입력';
+// 보내는 사람 주소 (지메일에 '다른 주소로 보내기'로 등록된 주소면 이 주소로 발송됩니다)
+const FROM = 'jiwon@ur-team.com';
+
+function doPost(e) {
+  let req = {};
+  try { req = JSON.parse(e.postData.contents); } catch (err) { return out({ ok: false, error: '요청 형식 오류' }); }
+  if (SECRET.indexOf('여기에') === 0) return out({ ok: false, error: '앱스 스크립트 맨 위 SECRET 비밀번호를 먼저 바꿔주세요' });
+  if (req.secret !== SECRET) return out({ ok: false, error: '비밀번호가 맞지 않습니다' });
+  try {
+    if (req.action === 'ping') {
+      const from = (FROM && GmailApp.getAliases().indexOf(FROM) >= 0) ? FROM : Session.getEffectiveUser().getEmail();
+      return out({ ok: true, email: from });
+    }
+    if (req.action === 'send') return out(sendMail(req));
+    if (req.action === 'saveInvoices') return out(saveInvoices(req));
+    if (req.action === 'getInvoices') return out({ ok: true, invoices: loadInvoices() });
+    return out({ ok: false, error: '알 수 없는 요청' });
+  } catch (err) {
+    return out({ ok: false, error: String(err) });
+  }
+}
+
+function out(obj) {
+  return ContentService.createTextOutput(JSON.stringify(obj)).setMimeType(ContentService.MimeType.JSON);
+}
+
+// 정산 안내 메일 발송 (상세 내역 이미지 첨부)
+function sendMail(req) {
+  const opts = {};
+  if (FROM && GmailApp.getAliases().indexOf(FROM) >= 0) opts.from = FROM;
+  if (req.image) {
+    opts.attachments = [Utilities.newBlob(Utilities.base64Decode(req.image), 'image/png', req.imageName || '광고비내역.png')];
+  }
+  GmailApp.sendEmail(req.to, req.subject, req.body, opts);
+  return { ok: true, from: opts.from || Session.getEffectiveUser().getEmail() };
+}
+
+// 세금계산서 목록 보관 (GitHub 자동 실행이 다음 메일 청구서를 읽어서 보내줌, 최근 120일만 보관)
+function loadInvoices() {
+  try { return JSON.parse(PropertiesService.getScriptProperties().getProperty('invoices') || '[]'); }
+  catch (e) { return []; }
+}
+
+function saveInvoices(req) {
+  const list = loadInvoices();
+  const seen = {};
+  list.forEach(function (v) { seen[v.issuer + '|' + v.date] = true; });
+  let added = 0;
+  (req.invoices || []).forEach(function (v) {
+    const k = v.issuer + '|' + v.date;
+    if (!seen[k]) { seen[k] = true; list.push({ issuer: v.issuer, date: v.date }); added++; }
+  });
+  const limit = Utilities.formatDate(new Date(Date.now() - 120 * 864e5), 'Asia/Seoul', 'yyyy/MM/dd');
+  const kept = list.filter(function (v) { return v.date >= limit; });
+  PropertiesService.getScriptProperties().setProperty('invoices', JSON.stringify(kept));
+  return { ok: true, added: added, total: kept.length };
+}
+</script>
 
     <script>
         const fileInput  = document.getElementById('fileInput');
@@ -1220,6 +1366,7 @@
             if (data.accounts.length > 0) showDetails(data.accounts[0]);
             lastResults = data;
             updateSentCount();
+            setTimeout(() => autoInvoiceCheck(true), 300);
             if (!tplPanel.classList.contains('hidden')) renderTplPreview();
         }
 
@@ -1470,25 +1617,276 @@
                 : 'text-blue-600 bg-blue-50 hover:bg-blue-100 border border-blue-200');
         }
 
-        function sendNoticeMail(acc, btn) {
+        // ----- 메일 자동 발송 (구글 앱스 스크립트 연결) -----
+        const MAILER_KEY = 'mailerConfig';
+        function getMailer() { const m = loadJSON(MAILER_KEY); return m.url && m.secret ? m : null; }
+
+        async function callMailer(payload, cfg) {
+            cfg = cfg || getMailer();
+            if (!cfg) throw new Error('메일 자동 발송이 연결되지 않았습니다.');
+            // text/plain 으로 보내야 브라우저 사전 확인(CORS) 없이 앱스 스크립트로 전달됨
+            const res = await fetch(cfg.url, {
+                method: 'POST',
+                headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+                body: JSON.stringify(Object.assign({ secret: cfg.secret }, payload))
+            });
+            let data;
+            try { data = await res.json(); }
+            catch (e) { throw new Error('앱스 스크립트 응답을 읽지 못했습니다. 배포 설정(액세스: 모든 사용자)과 주소를 확인해주세요.'); }
+            if (!data.ok) throw new Error(data.error || '알 수 없는 오류');
+            return data;
+        }
+
+        function mailSubject(acc) {
+            const month = document.getElementById('settleMonth').value;
+            const monthLabel = month ? parseInt(month.split('-')[1], 10) + '월 ' : '';
+            return `[${acc.accountName}] ${monthLabel}정산 안내`;
+        }
+
+        // 상세 내역을 그림으로 (base64) — 실패하면 그림 없이 보냄
+        async function detailImageBase64(acc) {
+            if (typeof html2canvas === 'undefined') return null;
+            try {
+                showDetails(acc);
+                const canvas = await renderCaptureCanvas();
+                return canvas.toDataURL('image/png').split(',')[1];
+            } catch (e) { return null; }
+        }
+
+        async function sendNoticeMail(acc, btn) {
             const to = getEmail(acc.accountName);
             if (!to) { alert('메일 주소를 먼저 입력해주세요.'); return; }
-            const month = document.getElementById('settleMonth').value;
-            const monthLabel = month ? parseInt(month.split('-')[1], 10) + '월' : '';
-            const subject = `[${acc.accountName}] ${monthLabel} 정산 안내`.replace('  ', ' ');
-            const url = 'https://mail.google.com/mail/?view=cm&fs=1' +
-                        '&to=' + encodeURIComponent(to) +
-                        '&su=' + encodeURIComponent(subject) +
-                        '&body=' + encodeURIComponent(buildNotice(acc));
-            window.open(url, '_blank');
-            if (getStatus(acc.accountName) === 'none') setStatus(acc.accountName, 'sent');
-            refreshSentUI(acc.accountName);
-            if (btn) {
-                const orig = btn.innerHTML;
-                btn.innerHTML = '<i class="fas fa-check mr-1"></i>메일 창 열림';
-                setTimeout(() => { btn.innerHTML = orig; }, 1500);
+            const subject = mailSubject(acc);
+            const body = buildNotice(acc);
+
+            // 자동 발송이 연결 안 돼 있으면 예전처럼 지메일 창 열기
+            if (!getMailer()) {
+                window.open('https://mail.google.com/mail/?view=cm&fs=1' +
+                            '&to=' + encodeURIComponent(to) +
+                            '&su=' + encodeURIComponent(subject) +
+                            '&body=' + encodeURIComponent(body), '_blank');
+                if (getStatus(acc.accountName) === 'none') setStatus(acc.accountName, 'sent');
+                refreshSentUI(acc.accountName);
+                flashBtn(btn, '<i class="fas fa-check mr-1"></i>메일 창 열림');
+                return;
+            }
+
+            const payout = Math.floor(acc.totalSettlement) + Math.floor(acc.totalSettlement * 0.1);
+            if (!confirm(`${acc.accountName} (${to})에게\n지급액 ${payout.toLocaleString('ko-KR')}원 정산 안내 메일을 바로 보낼까요?\n\n제목: ${subject}\n(상세 내역 이미지 첨부)`)) return;
+
+            const orig = btn ? btn.innerHTML : '';
+            if (btn) { btn.disabled = true; btn.innerHTML = '<i class="fas fa-spinner fa-spin mr-1"></i>보내는 중'; }
+            try {
+                const image = await detailImageBase64(acc);
+                const month = document.getElementById('settleMonth').value || '';
+                const r = await callMailer({ action: 'send', to, subject, body, image,
+                                             imageName: '광고비내역_' + acc.accountName + (month ? '_' + month : '') + '.png' });
+                if (getStatus(acc.accountName) === 'none') setStatus(acc.accountName, 'sent');
+                refreshSentUI(acc.accountName);
+                if (btn) { btn.innerHTML = '<i class="fas fa-check mr-1"></i>발송 완료'; }
+                showToast(`✅ ${acc.accountName}에 메일을 보냈습니다. (보낸 계정: ${r.from || '연결된 계정'})`, 'ok');
+                setTimeout(() => { if (btn) { btn.innerHTML = orig; btn.disabled = false; } }, 2500);
+            } catch (e) {
+                if (btn) { btn.innerHTML = orig; btn.disabled = false; }
+                showToast('❌ 메일 발송 실패: ' + e.message, 'err');
             }
         }
+
+        function flashBtn(btn, html) {
+            if (!btn) return;
+            const orig = btn.innerHTML;
+            btn.innerHTML = html;
+            setTimeout(() => { btn.innerHTML = orig; }, 1500);
+        }
+
+        function showToast(msg, kind) {
+            const t = document.createElement('div');
+            t.className = 'fixed bottom-6 left-1/2 -translate-x-1/2 z-50 px-5 py-3 rounded-xl shadow-lg text-sm font-medium text-white max-w-[90vw] ' +
+                          (kind === 'err' ? 'bg-red-600' : 'bg-slate-900');
+            t.textContent = msg;
+            document.body.appendChild(t);
+            setTimeout(() => t.remove(), kind === 'err' ? 7000 : 4000);
+        }
+
+        // ----- 설정 패널 -----
+        const mailerPanel = document.getElementById('mailerPanel');
+        function renderMailerState() {
+            const st = document.getElementById('mailerState');
+            const cfg = getMailer();
+            st.textContent = cfg ? '● 연결됨' + (cfg.email ? ' · ' + cfg.email : '') : '○ 연결 안 됨';
+            st.className = 'shrink-0 text-xs font-bold rounded-full px-2.5 py-1 ' +
+                           (cfg ? 'bg-green-100 text-green-700' : 'bg-slate-200 text-slate-500');
+            const btn = document.getElementById('mailerBtn');
+            btn.innerHTML = '<i class="fas fa-envelope mr-1"></i>메일 자동 발송' +
+                            (cfg ? ' <span class="text-green-600">●</span>' : '');
+        }
+        document.getElementById('mailerBtn').addEventListener('click', () => {
+            mailerPanel.classList.toggle('hidden');
+            const m = loadJSON(MAILER_KEY);
+            document.getElementById('mailerUrl').value = m.url || '';
+            document.getElementById('mailerSecret').value = m.secret || '';
+            document.getElementById('mailerMsg').textContent = '';
+            renderMailerState();
+        });
+        document.getElementById('gsCopyBtn').addEventListener('click', async e => {
+            const code = document.getElementById('gsCode').textContent;
+            try { await navigator.clipboard.writeText(code); flashBtn(e.currentTarget, '<i class="fas fa-check mr-1"></i>복사됨'); }
+            catch (err) { prompt('아래 코드를 모두 복사하세요 (Ctrl+A, Ctrl+C)', code); }
+        });
+        document.getElementById('mailerTest').addEventListener('click', async () => {
+            const url = document.getElementById('mailerUrl').value.trim();
+            const secret = document.getElementById('mailerSecret').value.trim();
+            const msg = document.getElementById('mailerMsg');
+            if (!/^https:\/\/script\.google\.com\/macros\/s\/.+\/exec$/.test(url)) {
+                msg.className = 'text-sm mt-2 text-red-600';
+                msg.textContent = '주소가 올바르지 않습니다. https://script.google.com/macros/s/…/exec 형태의 웹 앱 URL을 넣어주세요.';
+                return;
+            }
+            if (!secret) { msg.className = 'text-sm mt-2 text-red-600'; msg.textContent = '비밀번호를 입력해주세요.'; return; }
+            msg.className = 'text-sm mt-2 text-slate-500';
+            msg.textContent = '확인 중…';
+            try {
+                const r = await callMailer({ action: 'ping' }, { url, secret });
+                localStorage.setItem(MAILER_KEY, JSON.stringify({ url, secret, email: r.email || '' }));
+                msg.className = 'text-sm mt-2 text-green-700 font-medium';
+                msg.textContent = '✅ 연결됐습니다! 이제 [메일] 버튼을 누르면 ' + (r.email || '연결한 계정') + ' 으로 바로 발송됩니다.';
+            } catch (e) {
+                msg.className = 'text-sm mt-2 text-red-600';
+                msg.textContent = '❌ 연결 실패: ' + e.message;
+            }
+            renderMailerState();
+        });
+        document.getElementById('mailerOff').addEventListener('click', () => {
+            if (!confirm('메일 자동 발송 연결을 끊을까요? (다시 지메일 창으로 보내는 방식이 됩니다)')) return;
+            localStorage.removeItem(MAILER_KEY);
+            document.getElementById('mailerUrl').value = '';
+            document.getElementById('mailerSecret').value = '';
+            renderMailerState();
+        });
+        renderMailerState();
+
+        // ----- 세금계산서 확인: 다음 메일 '청구서' 함 목록을 붙여넣으면 발행 회사를 찾아 '계산서 수령' 표시 -----
+        // 국세청 메일 제목 형태: "리스터코퍼레이션 (호자 인터내셔널->리스터코퍼레이션)"  → 괄호 안 화살표 앞이 발행 회사
+        const invoicePanel = document.getElementById('invoicePanel');
+        document.getElementById('invoiceCheckBtn').addEventListener('click', async e => {
+            // 자동 확인이 연결돼 있으면 바로 가져오기, 아니면 붙여넣기 화면
+            if (getMailer() && invoicePanel.classList.contains('hidden')) {
+                const btn = e.currentTarget, orig = btn.innerHTML;
+                btn.disabled = true;
+                btn.innerHTML = '<i class="fas fa-spinner fa-spin mr-1"></i>확인 중';
+                const res = await autoInvoiceCheck(false);
+                btn.disabled = false;
+                btn.innerHTML = orig;
+                if (res) return;
+            }
+            invoicePanel.classList.toggle('hidden');
+            if (!invoicePanel.classList.contains('hidden')) {
+                document.getElementById('invoiceResult').innerHTML = '';
+                document.getElementById('invoicePaste').focus();
+            }
+        });
+        document.getElementById('invoiceClose').addEventListener('click', () => invoicePanel.classList.add('hidden'));
+
+        function normCompany(n) {
+            return String(n || '').replace(/\(주\)|（주）|㈜|주식회사|\(유\)|유한회사|\s/g, '').toLowerCase();
+        }
+
+        // 붙여넣은 목록에서 발행 회사 이름 뽑기
+        //  - 국세청: "리스터코퍼레이션 (호자 인터내셔널->리스터코퍼레이션)"
+        //  - 팝빌 등: "[애드서포터]에서 전자세금계산서가 발행 되었습니다."
+        // 메일 아래 줄의 날짜(26.09.30 형식)가 cutoff 이전이면 지난 달 계산서로 보고 제외 (시간만 있으면 오늘 메일)
+        function parseInvoiceIssuers(text, cutoff) {
+            const found = new Map();   // 발행회사 → 날짜
+            let pending = [];
+            const flush = date => {
+                pending.forEach(n => { if (!date || !cutoff || date >= cutoff) found.set(n, date); });
+                pending = [];
+            };
+            text.split('\n').forEach(raw => {
+                const line = raw.trim();
+                const d = line.match(/^(\d{2})\.(\d{2})\.(\d{2})(\s|$)/);
+                if (d) { flush('20' + d[1] + '/' + d[2] + '/' + d[3]); return; }
+                if (/^\d{1,2}:\d{2}$/.test(line)) { flush(null); return; }
+                const names = [];
+                let m;
+                const re1 = /\s\((.+?)\s*->/g;
+                while ((m = re1.exec(' ' + line)) !== null) names.push(m[1].trim());
+                const re2 = /\[([^\[\]]+)\]\s*에서\s*전자\s*\(?세금\)?\s*계산서/g;
+                while ((m = re2.exec(line)) !== null) names.push(m[1].trim());
+                if (names.length) { flush(null); pending = names; }
+            });
+            flush(null);
+            return [...found.keys()];
+        }
+
+        function invoiceCutoff() {
+            const month = document.getElementById('settleMonth').value;
+            if (!month) return null;
+            let [y, mo] = month.split('-').map(Number);
+            mo += 1; if (mo === 13) { mo = 1; y += 1; }
+            return y + '/' + String(mo).padStart(2, '0') + '/01';
+        }
+
+        // 발행 회사 이름들을 정산 결과 회사와 맞춰서 '계산서 수령' 표시 → [맞은 것, 못 찾은 것]
+        function applyInvoiceIssuers(issuers) {
+            const groups = mergeGroups();
+            const matched = [], unmatched = [];
+            issuers.forEach(iss => {
+                const k = normCompany(iss);
+                if (k.length < 2) return;
+                const acc = lastResults.accounts.find(a =>
+                    [a.accountName, getAgency(a.accountName), ...(groups[a.accountName] || [])]
+                        .filter(Boolean).map(normCompany)
+                        .some(n => n.length >= 2 && (n === k || n.includes(k) || k.includes(n))));
+                if (acc) matched.push([iss, acc.accountName]); else unmatched.push(iss);
+            });
+            const done = [...new Set(matched.map(x => x[1]))];
+            const newly = done.filter(n => getStatus(n) !== 'invoiced');
+            done.forEach(n => { setStatus(n, 'invoiced'); refreshSentUI(n); });
+            return { matched, unmatched, done, newly };
+        }
+
+        // 자동: GitHub이 모아 둔 계산서 목록을 앱스 스크립트에서 가져와 표시
+        async function autoInvoiceCheck(silent) {
+            if (!lastResults || !getMailer()) return null;
+            const cutoff = invoiceCutoff();
+            try {
+                const r = await callMailer({ action: 'getInvoices' });
+                const issuers = [...new Set((r.invoices || [])
+                    .filter(v => !cutoff || v.date >= cutoff).map(v => v.issuer))];
+                const res = applyInvoiceIssuers(issuers);
+                if (!silent || res.newly.length)
+                    showToast(res.newly.length
+                        ? `✅ 새로 확인된 계산서 ${res.newly.length}곳: ${res.newly.join(', ')}`
+                        : `새로 확인된 계산서가 없습니다. (계산서 수령 ${res.done.length}곳)`, 'ok');
+                return res;
+            } catch (e) {
+                if (!silent) showToast('❌ 계산서 자동 확인 실패: ' + e.message, 'err');
+                return null;
+            }
+        }
+
+        document.getElementById('invoiceApply').addEventListener('click', () => {
+            if (!lastResults) return;
+            // 정산 월 다음 달 1일 이전 날짜의 메일은 지난 계산서로 보고 제외
+            const issuers = parseInvoiceIssuers(document.getElementById('invoicePaste').value, invoiceCutoff());
+            const out = document.getElementById('invoiceResult');
+            if (issuers.length === 0) {
+                out.innerHTML = '<p class="text-red-600">국세청 계산서 제목을 찾지 못했습니다. 청구서 함의 목록을 그대로 복사해서 붙여넣어 주세요.</p>';
+                return;
+            }
+            const { matched, unmatched, done } = applyInvoiceIssuers(issuers);
+
+            out.innerHTML =
+                (matched.length
+                    ? `<p class="font-bold text-emerald-700 mb-1">✅ 계산서 수령으로 표시: ${done.length}곳</p>
+                       <p class="text-slate-600 mb-2">${matched.map(([iss, acc]) => escapeHtml(iss) + (normCompany(iss) === normCompany(acc) ? '' : ' → ' + escapeHtml(acc))).join(', ')}</p>`
+                    : '<p class="text-slate-600 mb-2">이번 정산 결과에 있는 회사와 맞는 계산서가 없습니다.</p>') +
+                (unmatched.length
+                    ? `<p class="text-amber-700">⚠️ 정산 결과에서 못 찾은 발행 회사 ${unmatched.length}곳: ${unmatched.map(escapeHtml).join(', ')}<br>
+                       <span class="text-xs text-slate-500">이름이 다르게 등록된 회사면 진행 상태 버튼을 직접 눌러 표시하세요.</span></p>`
+                    : '');
+        });
 
         // ===== 대행사 이름 (묶음 대표 회사별, 브라우저 저장) =====
         const AGENCY_KEY = 'agencyNames';
@@ -1627,8 +2025,22 @@
             const orig = btn.innerHTML;
             btn.innerHTML = '<i class="fas fa-spinner fa-spin mr-1"></i>저장 중';
             try {
+                const canvas = await renderCaptureCanvas();
+                const month = document.getElementById('settleMonth').value || '';
+                const blob = await new Promise(r => canvas.toBlob(r, 'image/png'));
+                saveFile('ad-cost' + (month ? '-' + month : '') + '.png', blob);
+                btn.innerHTML = '<i class="fas fa-check mr-1"></i>저장됨';
+            } catch (err) {
+                alert('이미지 저장 중 오류: ' + err.message);
+                btn.innerHTML = orig;
+                return;
+            }
+            setTimeout(() => { btn.innerHTML = orig; }, 1200);
+        }
+
+        function renderCaptureCanvas() {
                 const area = document.getElementById('captureArea');
-                const canvas = await html2canvas(area, {
+                return html2canvas(area, {
                     scale: 2, backgroundColor: '#ffffff',
                     // 그림 변환 도구가 '말줄임' 글자와 배지를 어긋나게 그리는 문제 보정
                     onclone: doc => {
@@ -1641,16 +2053,6 @@
                         });
                     }
                 });
-                const month = document.getElementById('settleMonth').value || '';
-                const blob = await new Promise(r => canvas.toBlob(r, 'image/png'));
-                saveFile('ad-cost' + (month ? '-' + month : '') + '.png', blob);
-                btn.innerHTML = '<i class="fas fa-check mr-1"></i>저장됨';
-            } catch (err) {
-                alert('이미지 저장 중 오류: ' + err.message);
-                btn.innerHTML = orig;
-                return;
-            }
-            setTimeout(() => { btn.innerHTML = orig; }, 1200);
         }
 
         // ===== 저장된 정산 내역 (파일 없이 다시 보기) =====
@@ -1693,7 +2095,7 @@
         });
 
         // ===== 백업 저장 / 불러오기 =====
-        const BACKUP_KEYS = ['settlementHistory', 'settleRateOverridesV2', 'recipientTitles', 'sentStatus', 'companyAliases', 'unnamedAccounts', 'noticeLines', 'agencyNames', 'contactEmails'];
+        const BACKUP_KEYS = ['settlementHistory', 'settleRateOverridesV2', 'recipientTitles', 'sentStatus', 'companyAliases', 'unnamedAccounts', 'noticeLines', 'agencyNames', 'contactEmails', 'mailerConfig'];
 
         const LAST_BACKUP_KEY = 'lastBackupDate';
 
