@@ -200,6 +200,8 @@ def positive_candidates(terms: list[dict], items: list[dict], group_names: dict[
     """잘 되는(증액·유지) 광고그룹에서 클릭률이 그룹 평균 이상인데 아직 키워드로 등록하지 않은 검색어.
     (네이버는 검색어별 구매 수를 주지 않아 클릭 기준이며, 등록 후 성과를 따로 보게 됩니다.)"""
     registered = {i["name"].replace(" ", "") for i in items if i["level"] == "keyword"}
+    kw_text = " ".join(i["name"].lower() for i in items if i["level"] == "keyword")
+    junk_words = [w for w in JUNK_WORDS if w.lower() not in kw_text]     # 업체가 일부러 사는 말은 빼지 않음
     good_groups = {i.get("adgroupId") or i["adgroup"] for i in items if i["verdict"] in ("증액", "유지")}
     acc: dict[tuple[str, str], list[float]] = {}
     grp: dict[str, list[float]] = {}
@@ -212,7 +214,7 @@ def positive_candidates(terms: list[dict], items: list[dict], group_names: dict[
     for (gid, term), (imp, clk, cost) in acc.items():
         camp, gname = group_names.get(gid, ("", ""))
         if gid not in good_groups or term.replace(" ", "") in registered or clk < 5 \
-                or any(w.lower() in term.lower() for w in JUNK_WORDS):      # '무료'·'알바' 같은 말은 키워드로 사지 않음
+                or any(w.lower() in term.lower() for w in junk_words):      # '무료'·'알바' 같은 말은 키워드로 사지 않음
             continue
         g_imp, g_clk = grp[gid]
         if imp and g_imp and clk / imp >= g_clk / g_imp:
