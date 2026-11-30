@@ -1,0 +1,75 @@
+"""기준값 자동 조정 — 실제로 실행한 조치가 이익을 냈는지 보고 판정 기준을 고객사별로 다듬습니다.
+
+조치 하나의 '성공' = 조치 뒤 하루 평균 이익이 조치 전보다 줄지 않았음
+  (감액·끄기: 광고비를 아꼈는데 이익이 그대로거나 늘었으면 성공)
+  (증액: 광고비를 더 썼는데 이익이 늘었으면 성공)
+
+조정 규칙 (한 번에 조금씩, 정해진 범위 안에서만)
+  감액·끄기 성공률 70%↑ → 더 과감하게: 감액 기준 +0.05 (더 많은 키워드를 감액 추천), 조정폭 +0.05
+  감액·끄기 성공률 40%↓ → 더 신중하게: 감액 기준 −0.05, 조정폭 −0.05
+  증액 성공률 70%↑     → 증액 기준 −0.1 (조금 덜 좋아도 증액 추천)
+  증액 성공률 40%↓     → 증액 기준 +0.1
+범위: 증액 1.1~1.6배 · 감액 0.5~0.85배 · 조정폭 10~30%
+고객사 조치가 5건 미만이면 전체 고객사 합계로 판단하고, 전체도 5건 미만이면 그대로 둡니다.
+"""
+
+from __future__ import annotations
+
+DEFAULT = {"upRatio": 1.3, "downRatio": 0.7, "step": 0.2}
+BOUNDS = {"upRatio": (1.1, 1.6), "downRatio": (0.5, 0.85), "step": (0.1, 0.3)}
+MIN_N = 5
+CUT_ACTIONS = ("bid_down", "off", "negative")
+UP_ACTIONS = ("bid_up",)
+
+
+def _measured(actions: list[dict]) -> list[dict]:
+    return [a for a in actions if a.get("after") and a.get("before")
+            and a.get("action") in CUT_ACTIONS + UP_ACTIONS]
+
+
+def _success(a: dict) -> bool:
+    b, f = a["before"], a["after"]
+    return float(f.get("profitPerDay", 0)) >= float(b.get("profitPerDay", 0))
+
+
+def _rate(actions: list[dict], kinds: tuple[str, ...]) -> tuple[int, float]:
+    xs = [a for a in actions if a["action"] in kinds]
+    return len(xs), (sum(_success(a) for a in xs) / len(xs) if xs else 0.0)
+
+
+def _clamp(key: str, v: float) -> float:
+    lo, hi = BOUNDS[key]
+    return round(min(hi, max(lo, v)), 2)
+
+
+def tune(current: dict | None, actions: list[dict], pooled: list[dict]) -> dict | None:
+    """새 기준 dict (바뀌지 않으면 None). current 는 지금 기준(없으면 기본값)."""
+    cur = {**DEFAULT, **{k: v for k, v in (current or {}).items() if k in DEFAULT}}
+    mine = _measured(actions)
+    src, scope = (mine, "이 고객사") if len(mine) >= MIN_N else (_measured(pooled), "전체 고객사")
+    if len(src) < MIN_N:
+        return None
+    # 같은 근거로 매일 또 조정하지 않도록: 지난 조정 뒤 측정된 조치가 5건 더 쌓였을 때만
+    prev_n = int(((current or {}).get("basis") or {}).get("n", 0) or 0)
+    if prev_n and len(src) < prev_n + MIN_N:
+        return None
+    new = dict(cur)
+    n_cut, r_cut = _rate(src, CUT_ACTIONS)
+    n_up, r_up = _rate(src, UP_ACTIONS)
+    if n_cut >= MIN_N:
+        if r_cut >= 0.7:
+            new["downRatio"] = _clamp("downRatio", cur["downRatio"] + 0.05)
+            new["step"] = _clamp("step", cur["step"] + 0.05)
+        elif r_cut <= 0.4:
+            new["downRatio"] = _clamp("downRatio", cur["downRatio"] - 0.05)
+            new["step"] = _clamp("step", cur["step"] - 0.05)
+    if n_up >= MIN_N:
+        if r_up >= 0.7:
+            new["upRatio"] = _clamp("upRatio", cur["upRatio"] - 0.1)
+        elif r_up <= 0.4:
+            new["upRatio"] = _clamp("upRatio", cur["upRatio"] + 0.1)
+    if all(abs(new[k] - cur[k]) < 1e-9 for k in DEFAULT):
+        return None
+    new["basis"] = {"scope": scope, "n": len(src), "cutCount": n_cut, "cutSuccess": round(r_cut, 2),
+                    "upCount": n_up, "upSuccess": round(r_up, 2)}
+    return new

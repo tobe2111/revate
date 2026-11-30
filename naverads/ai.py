@@ -51,6 +51,9 @@ def _payload(report: dict) -> dict:
         "일별": report.get("daily", []),
         "추천신규키워드": report.get("suggestions", []),
         "더아낄곳": report.get("insights", []),
+        "전환추적점검": {k: (report.get("tracking") or {}).get(k) for k in ("status", "summary")},
+        "서비스전_하루평균": (report.get("baseline") or {}).get("perDay"),
+        "최근_하루평균": report.get("recentPerDay"),
         "다른매체": {k: {"합계": v["totals"], "캠페인": v["campaigns"][:5]} for k, v in (report.get("channels") or {}).items()},
         "스마트스토어실제매출": (report.get("store") or {}).get("totals"),
     }

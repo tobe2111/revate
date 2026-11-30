@@ -25,6 +25,9 @@ from mailer import build_html, build_text                             # noqa: E4
 from naver_api import NaverAds, signature, to_num                     # noqa: E402
 from numcheck import unknown_numbers                                  # noqa: E402
 from insights import parse_search_terms                               # noqa: E402
+from calibrate import tune                                            # noqa: E402
+from tracking import assess                                           # noqa: E402
+import urllib.error                                                   # noqa: E402
 
 
 class FakeAPI(NaverAds):
@@ -134,6 +137,62 @@ class SignatureTest(unittest.TestCase):
         self.assertEqual(to_num("< 10"), 5.0)
         self.assertEqual(to_num("1,200"), 1200.0)
         self.assertEqual(to_num(None), 0.0)
+
+
+class OfficialSampleTest(unittest.TestCase):
+    """네이버 공식 예제(naver/searchad-apidoc)와 맞춘 부분."""
+
+    def opener_seq(self, handler):
+        class Resp(io.BytesIO):
+            def __enter__(self): return self
+            def __exit__(self, *a): pass
+        seen = self.seen = []
+
+        def op(req, timeout):
+            seen.append(req)
+            out = handler(req, len(seen))
+            if isinstance(out, Exception):
+                raise out
+            return Resp(out if isinstance(out, bytes) else json.dumps(out).encode())
+        return op
+
+    def test_stat_report_flow(self):
+        def h(req, n):
+            u = req.full_url
+            if req.get_method() == "POST":
+                return {"reportJobId": 7, "status": "REGIST"}
+            if u.endswith("/stat-reports/7") and req.get_method() == "GET":
+                return {"status": "WAITING"} if n == 2 else {"status": "BUILT", "downloadUrl": "https://api.searchad.naver.com/report-download?authtoken=x"}
+            if "report-download" in u:
+                return "20261129\t1\tcmp-1\tgrp-1\t검색어\t1\tM\t10\t2\t300\n".encode()
+            if req.get_method() == "DELETE":
+                return b""
+            raise AssertionError(u)
+        api = NaverAds("K", "SEC", "9", min_interval=0, opener=self.opener_seq(h))
+        from unittest import mock
+        with mock.patch("naver_api.time.sleep"):
+            rows = api.stat_report("123", "EXPKEYWORD", "2026-11-29")
+        self.assertEqual(json.loads(self.seen[0].data), {"reportTp": "EXPKEYWORD", "statDt": "20261129"})
+        dl = next(r for r in self.seen if "report-download" in r.full_url)
+        hd = dict(dl.header_items())
+        self.assertEqual(hd["X-signature"], signature("SEC", hd["X-timestamp"], "GET", "/report-download"))
+        self.assertEqual(rows[0][4], "검색어")
+
+    def test_stats_sends_all_days_and_falls_back_without_conv_amt(self):
+        import urllib.error
+
+        def h(req, n):
+            q = urllib.parse.parse_qs(urllib.parse.urlparse(req.full_url).query)
+            self.assertEqual(q["timeIncrement"], ["allDays"])
+            if "convAmt" in q["fields"][0]:
+                return urllib.error.HTTPError(req.full_url, 400, "bad", {}, io.BytesIO(b'{"code":11001}'))
+            return {"data": [{"id": "a", "salesAmt": 100}]}
+        api = NaverAds("K", "S", "9", min_interval=0, opener=self.opener_seq(h))
+        res = api.stats("1", ["a"], "2026-11-01", "2026-11-02")
+        self.assertEqual(res["a"]["salesAmt"], 100)
+        self.assertTrue(api.no_conv_amt)
+        api.stats("1", ["a"], "2026-11-01", "2026-11-02")       # 다음부터는 처음부터 빼고 부름
+        self.assertEqual(len(self.seen), 3)
 
 
 class AnalyzeTest(unittest.TestCase):
@@ -616,6 +675,84 @@ class AlimtalkTest(unittest.TestCase):
         self.assertTrue(lines[0].startswith("⚠️"))
         self.assertLessEqual(len(lines), 5)
         self.assertTrue(all(len(l) <= 120 for l in lines))
+
+
+class EffectivenessTest(unittest.TestCase):
+    """승인형 적용에 필요한 번호, 전환 추적 점검, 성과 증명, 기준값 자동 조정."""
+
+    def test_items_carry_ids_for_apply(self):
+        rep = build_report(FakeAPI(), {"id": "1", "name": "샵"}, Settings(), dt.date(2026, 11, 30))
+        kw = next(i for i in rep["items"] if i["id"] == "kw-bad")
+        self.assertEqual((kw["campaignId"], kw["adgroupId"], kw["useGroupBid"]), ("cmp-1", "grp-1", True))
+        prod = next(p for p in rep["shoppingProducts"] if p["id"] == "nad-p2")
+        self.assertEqual(prod["adgroupId"], "grp-2")
+
+    def test_tuned_settings_change_verdicts(self):
+        s = Settings.from_dict({"tuning": {"upRatio": 1.1, "downRatio": 0.8, "step": 0.25}})
+        self.assertEqual((s.up_ratio, s.down_ratio, s.step), (1.1, 0.8, 0.25))
+        it = evaluate(Item(id="x", name="x", level="keyword", clk=100, cost=10000, sales=46000), s)   # 460% ≥ 400%×1.1
+        self.assertEqual(it.verdict, "증액")
+        self.assertEqual(it.action, "입찰가·예산 +25% 올리기")
+        bad = Settings.from_dict({"tuning": {"upRatio": 9, "downRatio": "x"}})
+        self.assertEqual((bad.up_ratio, bad.down_ratio), (1.3, 0.7))
+
+    def act(self, action, before, after):
+        return {"action": action, "before": {"profitPerDay": before}, "after": {"profitPerDay": after}}
+
+    def test_tune_rules(self):
+        good_cuts = [self.act("bid_down", -1000, 0)] * 5
+        t = tune(None, good_cuts, [])
+        self.assertEqual((t["downRatio"], t["step"], t["upRatio"]), (0.75, 0.25, 1.3))
+        self.assertEqual(t["basis"]["scope"], "이 고객사")
+        bad_ups = [self.act("bid_up", 1000, 500)] * 5
+        self.assertEqual(tune(None, bad_ups, [])["upRatio"], 1.4)
+        self.assertIsNone(tune(None, good_cuts[:3], []))                       # 근거 부족
+        self.assertEqual(tune(None, good_cuts[:3], good_cuts)["basis"]["scope"], "전체 고객사")
+        self.assertIsNone(tune(t, good_cuts, []))                              # 같은 근거로 또 조정 안 함
+        self.assertIsNone(tune(None, [{"action": "bid_down", "before": {}, "after": None}] * 9, []))
+        edge = tune({"downRatio": 0.85, "step": 0.3, "upRatio": 1.3}, good_cuts, [])
+        self.assertIsNone(edge)                                                # 범위 끝이면 그대로
+
+    def test_tracking_pages(self):
+        class Resp(io.BytesIO):
+            status = 200
+            def __enter__(self): return self
+            def __exit__(self, *a): pass
+        pages = {"https://shop.example.com/a": b'<meta name="viewport"><script src="//wcs.naver.net/wcslog.js"></script>',
+                 "http://old.example.com/": b"<html>no script</html>"}
+
+        def opener(req, timeout):
+            if req.full_url in pages:
+                return Resp(pages[req.full_url])
+            raise urllib.error.HTTPError(req.full_url, 404, "nf", {}, None)
+        urls = ["https://shop.example.com/a", "https://shop.example.com/a/", "http://old.example.com/",
+                "https://gone.example.com/", "https://smartstore.naver.com/x", "javascript:void(0)"]
+        r = assess(urls, has_conversion=False, opener=opener)
+        self.assertEqual(len(r["pages"]), 4)                                   # 같은 주소·이상한 주소 제외
+        self.assertEqual(r["status"], "broken")                               # 공통 스크립트 있는 페이지가 있음
+        by = {p["url"]: p for p in r["pages"]}
+        self.assertTrue(by["https://shop.example.com/a"]["ok"])
+        self.assertTrue(any("https 가 아님" in n for n in by["http://old.example.com/"]["notes"]))
+        self.assertEqual(by["https://gone.example.com/"]["status"], 404)
+        self.assertTrue(by["https://smartstore.naver.com/x"]["smartstore"])
+        self.assertIn("오류가 나는 광고 페이지가 1곳", r["summary"])
+        self.assertEqual(assess(["http://old.example.com/"], False, opener)["status"], "missing")
+        self.assertEqual(assess(["http://old.example.com/"], True, opener)["status"], "ok")
+        self.assertEqual(assess([], True)["status"], "unknown")
+
+    def test_baseline(self):
+        from collect import add_baseline
+        api = FakeAPI()
+        rep = build_report(api, {"id": "1", "name": "샵"}, Settings(), dt.date(2026, 11, 30))
+        add_baseline(api, rep, "2026-11-01", Settings())
+        self.assertEqual(rep["baseline"]["since"], "2026-10-02")
+        self.assertEqual(rep["baseline"]["until"], "2026-10-31")
+        self.assertEqual(rep["baseline"]["perDay"]["cost"], round(421500 / 30))
+        self.assertEqual(rep["recentPerDay"]["cost"], round(421500 / 14))
+        fresh = build_report(api, {"id": "1", "name": "샵"}, Settings(), dt.date(2026, 11, 30))
+        add_baseline(api, fresh, "2026-11-25", Settings())                      # 시작 14일 전이면 비교 안 함
+        self.assertNotIn("baseline", fresh)
+        add_baseline(api, fresh, "엉망", Settings())
 
 
 if __name__ == "__main__":

@@ -112,14 +112,31 @@ class NaverAds:
               fields: list[str] = STAT_FIELDS, chunk: int = 100) -> dict[str, dict]:
         """여러 대상(id)의 기간 성과. 날짜는 YYYY-MM-DD. {id: {impCnt:..}} 로 돌려줍니다."""
         out: dict[str, dict] = {}
+        fields = self._fields(fields)
         for i in range(0, len(ids), chunk):
             part = ids[i:i + chunk]
-            res = self.get("/stats", cid, ids=",".join(part), fields=fields,
-                           timeRange={"since": since, "until": until}) or {}
+            res = self._stats_call(cid, ids=",".join(part), fields=fields,
+                                   timeRange={"since": since, "until": until}, timeIncrement="allDays") or {}
             for row in res.get("data", []) if isinstance(res, dict) else res:
                 if row.get("id"):
                     out[row["id"]] = row
         return out
+
+    # 전환매출(convAmt)은 공식 예제(2019)의 필드 목록에 없어, 거절되면 빼고 다시 부릅니다.
+    no_conv_amt = False
+
+    def _fields(self, fields: list[str]) -> list[str]:
+        return [f for f in fields if f != "convAmt"] if self.no_conv_amt else list(fields)
+
+    def _stats_call(self, cid: str, **params):
+        try:
+            return self.get("/stats", cid, **params)
+        except NaverAdsError as e:
+            if e.status == 400 and "convAmt" in params.get("fields", []) and not self.no_conv_amt:
+                self.no_conv_amt = True
+                params["fields"] = self._fields(params["fields"])
+                return self.get("/stats", cid, **params)
+            raise
 
     def ads(self, cid: str, adgroup_id: str) -> list[dict]:
         """광고그룹의 소재(문구 광고·쇼핑 상품 광고)."""
@@ -141,9 +158,11 @@ class NaverAds:
             for f in acc:
                 acc[f] += to_num(row.get(f))
 
+        fields = self._fields(fields)
         for i in range(0, len(ids), chunk):
-            res = self.get("/stats", cid, ids=",".join(ids[i:i + chunk]), fields=fields,
-                           timeRange={"since": since, "until": until}, breakdown=breakdown) or {}
+            res = self._stats_call(cid, ids=",".join(ids[i:i + chunk]), fields=fields,
+                                   timeRange={"since": since, "until": until}, timeIncrement="allDays",
+                                   breakdown=breakdown) or {}
             for row in res.get("data", []) if isinstance(res, dict) else res:
                 subs = row.get("breakdowns") or row.get("breakdown")
                 if isinstance(subs, list):
@@ -156,7 +175,8 @@ class NaverAds:
     def stat_report(self, cid: str, report_tp: str, day: str, wait: float = 60.0) -> list[list[str]]:
         """비동기 대용량 보고서(StatReport)를 만들고 받아 TSV 줄 목록으로 돌려줍니다.
         예) EXPKEYWORD = 실제 검색어별 성과. day 는 YYYY-MM-DD. 실패하면 []."""
-        job = self.request("POST", "/stat-reports", cid, body={"reportTp": report_tp, "statDt": f"{day}T00:00:00Z"})
+        # 공식 예제(naver/searchad-apidoc php-sample/stat_report_sample.php): statDt 는 'YYYYMMDD'
+        job = self.request("POST", "/stat-reports", cid, body={"reportTp": report_tp, "statDt": day.replace("-", "")})
         job_id = (job or {}).get("reportJobId")
         if not job_id:
             return []
@@ -168,16 +188,15 @@ class NaverAds:
             if status == "BUILT":
                 url = info.get("downloadUrl", "")
                 break
-            if status in ("NONE", "ERROR", "AGGREGATING_FAILED"):
+            if status not in ("REGIST", "RUNNING", "WAITING"):   # NONE(데이터 없음)·ERROR·AGGREGATING(집계 전)
                 break
-            time.sleep(3)
+            time.sleep(5)
         rows: list[list[str]] = []
         if url:
-            parsed = urllib.parse.urlparse(url)
             ts = str(int(time.time() * 1000))
-            req = urllib.request.Request(url, headers={
+            req = urllib.request.Request(url, headers={   # 다운로드 서명 경로는 항상 /report-download (공식 예제)
                 "X-Timestamp": ts, "X-API-KEY": self.api_key, "X-Customer": str(cid),
-                "X-Signature": signature(self.secret, ts, "GET", parsed.path),
+                "X-Signature": signature(self.secret, ts, "GET", "/report-download"),
             })
             with self._open(req, timeout=120) as resp:
                 text = resp.read().decode("utf-8", "replace")

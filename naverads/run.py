@@ -36,9 +36,10 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from ai import write_comment                      # noqa: E402
+from calibrate import tune                         # noqa: E402
 from channels import attach as attach_channels     # noqa: E402
 from analyze import Settings, rule_summary         # noqa: E402
-from collect import build_monthly, build_report, previous_month   # noqa: E402
+from collect import add_baseline, build_monthly, build_report, previous_month   # noqa: E402
 from mailer import (Mailer, build_html, build_monthly_html, build_monthly_text,  # noqa: E402
                     build_text, message)
 from naver_api import NaverAds, NaverAdsError      # noqa: E402
@@ -96,6 +97,12 @@ class Dashboard:
         """알림톡 (홈페이지의 알림톡 기능으로 발송). 템플릿 승인 전이면 {ok: False, reason}."""
         return self.call("POST", f"/ads/api/notify/{cid}", payload) or {}
 
+    def actions(self, since: str) -> list[dict]:
+        return (self.call("GET", f"/ads/api/actions?since={since}") or {}).get("actions", [])
+
+    def put_tuning(self, cid: str, tuning: dict) -> None:
+        self.call("PUT", f"/ads/api/clients/{cid}/tuning", tuning)
+
     def put_monthly(self, cid: str, month: str, report: dict) -> None:
         self.call("PUT", f"/ads/api/reports/{cid}/monthly/{month}", report)
 
@@ -151,6 +158,9 @@ def main() -> None:
     else:
         targets = clients[:3]   # 미리보기: 앞의 3곳만 분석
 
+    if dash:
+        auto_tune(dash, configs, today)
+
     only = {x.strip() for x in os.environ.get("ONLY", "").split(",") if x.strip()}
     if only:
         targets = [c for c in targets if c["id"] in only]
@@ -172,6 +182,12 @@ def main() -> None:
             before = api.calls
             report = build_report(api, client, s, today, use_ai=mode != "dry-run")
             attach_channels(report, conf, s)      # 메타·구글·스마트스토어 (설정된 것만)
+            if conf.get("startedAt"):
+                try:
+                    add_baseline(api, report, conf["startedAt"], s)
+                except NaverAdsError:
+                    report.setdefault("diagnostics", []).append("서비스 전 기준값 조회 실패")
+            report.pop("_campaign_ids", None)
             report["summary"] = rule_summary({**report, "items": _items(report)}, s, "키워드")
             comment = write_comment(report) if mode != "dry-run" else None
             report["aiComment"] = comment or ""
@@ -245,6 +261,31 @@ def main() -> None:
         mailer.close()
     if targets and all("실패" in r for r in results):
         sys.exit(1)
+
+
+def auto_tune(dash, configs: dict, today: dt.date) -> None:
+    """실행한 조치의 결과로 고객사별 판정 기준을 다듬습니다. 실패해도 리포트는 계속."""
+    try:
+        acts = dash.actions((today - dt.timedelta(days=120)).isoformat())
+    except Exception as e:  # noqa: BLE001
+        log(f"기준값 자동 조정 건너뜀 ({type(e).__name__})")
+        return
+    by_client: dict[str, list[dict]] = {}
+    for a in acts:
+        by_client.setdefault(str(a.get("customerId")), []).append(a)
+    changed = 0
+    for cid, conf in configs.items():
+        if not conf.get("enabled"):
+            continue
+        new = tune(conf.get("tuning"), by_client.get(cid, []), acts)
+        if new:
+            try:
+                dash.put_tuning(cid, new)
+                conf["tuning"] = new
+                changed += 1
+            except Exception as e:  # noqa: BLE001
+                log(f"기준값 저장 실패 ({type(e).__name__})")
+    log(f"기준값 자동 조정: 측정된 조치 {sum(1 for a in acts if a.get('after'))}건, 조정된 고객 {changed}곳")
 
 
 def alimtalk_lines(report: dict, lines: list[str]) -> list[str]:

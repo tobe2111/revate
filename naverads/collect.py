@@ -10,6 +10,7 @@ from analyze import Item, Settings, analyze, evaluate, judge_efficiency, won
 from insights import (breakdown_rows, low_ctr_ads, negative_candidates, parse_search_terms,
                       segment_insights, weekday_rows)
 from naver_api import NaverAds, NaverAdsError, to_num
+from tracking import assess
 
 KEYWORD_CAMPAIGN_TYPES = {"WEB_SITE", "POWER_CONTENTS", "BRAND_SEARCH", "PLACE"}
 PERIOD_DAYS = 14          # 판정에 쓰는 기간 (어제까지 14일)
@@ -54,6 +55,34 @@ def month_range(year: int, month: int) -> tuple[dt.date, dt.date]:
 def previous_month(today: dt.date) -> tuple[int, int]:
     last = today.replace(day=1) - dt.timedelta(days=1)
     return last.year, last.month
+
+
+def add_baseline(api: NaverAds, report: dict, started_at: str, s: Settings) -> None:
+    """성과 증명: 서비스 시작 전 30일 하루 평균 vs 최근 기간 하루 평균."""
+    try:
+        start = dt.date.fromisoformat(str(started_at)[:10])
+    except ValueError:
+        return
+    ids = report.get("_campaign_ids") or []
+    p = report["period"]
+    t = report["totals"]
+    days = max(1, p["days"])
+    report["recentPerDay"] = {k: round(t[k] / days) for k in ("cost", "sales", "clk")}
+    report["recentPerDay"]["profit"] = 0 if report.get("mode") == "efficiency" else round(t["profit"] / days)
+    if not ids or start > dt.date.fromisoformat(p["since"]):
+        # 시작한 지 아직 14일이 안 됐으면 비교하지 않음 (같은 기간이 섞임)
+        return
+    until = start - dt.timedelta(days=1)
+    since = until - dt.timedelta(days=29)
+    st = api.stats(report["client"]["id"], ids, since.isoformat(), until.isoformat())
+    cost = sum(to_num(v.get("salesAmt")) for v in st.values())
+    sales = sum(to_num(v.get("convAmt")) for v in st.values())
+    clk = sum(to_num(v.get("clkCnt")) for v in st.values())
+    report["baseline"] = {
+        "since": since.isoformat(), "until": until.isoformat(), "days": 30,
+        "perDay": {"cost": round(cost * (1.1 if s.vat else 1) / 30), "sales": round(sales / 30), "clk": round(clk / 30),
+                   "profit": 0 if report.get("mode") == "efficiency" else round(daily_profit(cost, sales, s) / 30)},
+    }
 
 
 def build_monthly(api: NaverAds, client: dict, s: Settings, year: int, month: int) -> dict:
@@ -181,6 +210,7 @@ def build_report(api: NaverAds, client: dict, s: Settings, today: dt.date, *,
     group_names: dict[str, tuple[str, str]] = {}
     product_items: list[Item] = []
     text_ads: list[dict] = []
+    landing_urls: list[str] = []
     ads_failed = False
     diagnostics: list[str] = []
     for c in campaigns:
@@ -196,10 +226,14 @@ def build_report(api: NaverAds, client: dict, s: Settings, today: dt.date, *,
                         if not _active(a):
                             continue
                         ad, ref = a.get("ad") or {}, a.get("referenceData") or {}
+                        for dev in ("pc", "mobile"):          # 광고가 연결된 페이지 (전환 추적 점검용)
+                            if isinstance(ad.get(dev), dict) and ad[dev].get("final"):
+                                landing_urls.append(ad[dev]["final"])
                         if "SHOPPING" in str(a.get("type", "")).upper():
                             product_items.append(Item(
                                 id=a["nccAdId"], name=ref.get("productName") or ad.get("productName") or a["nccAdId"],
-                                level="product", campaign=camp_name[c["nccCampaignId"]], adgroup=gname))
+                                level="product", campaign=camp_name[c["nccCampaignId"]], adgroup=gname,
+                                campaign_id=c["nccCampaignId"], adgroup_id=g["nccAdgroupId"]))
                         elif ad.get("headline"):
                             text_ads.append({"adId": a["nccAdId"], "campaign": camp_name[c["nccCampaignId"]],
                                              "adgroup": gname, "headline": ad.get("headline", ""),
@@ -214,11 +248,14 @@ def build_report(api: NaverAds, client: dict, s: Settings, today: dt.date, *,
                         id=k["nccKeywordId"], name=k.get("keyword", ""), level="keyword",
                         campaign=camp_name[c["nccCampaignId"]], adgroup=gname,
                         bid=to_num(g.get("bidAmt") if k.get("useGroupBidAmt") else k.get("bidAmt")),
+                        campaign_id=c["nccCampaignId"], adgroup_id=g["nccAdgroupId"],
+                        use_group_bid=bool(k.get("useGroupBidAmt")),
                     ))
             else:   # 쇼핑검색 등 키워드가 없는 광고그룹은 그룹 단위로 판단
                 group_items.append(Item(id=g["nccAdgroupId"], name=gname, level="adgroup",
                                         campaign=camp_name[c["nccCampaignId"]], adgroup=gname,
-                                        bid=to_num(g.get("bidAmt"))))
+                                        bid=to_num(g.get("bidAmt")), campaign_id=c["nccCampaignId"],
+                                        adgroup_id=g["nccAdgroupId"]))
 
     # 기간 성과
     targets = kw_items + group_items
@@ -277,7 +314,18 @@ def build_report(api: NaverAds, client: dict, s: Settings, today: dt.date, *,
             diagnostics.append("소재 목록 일부를 못 가져옴")
         extra = _extras(api, cid, s, result, daily, camp_name, group_names, product_items, text_ads,
                         d(since), d(until), until, use_ai, diagnostics)
+        try:
+            extra["tracking"] = assess(landing_urls, result["mode"] == "profit")
+        except Exception as e:  # noqa: BLE001
+            diagnostics.append(f"전환 추적 점검 실패: {type(e).__name__}")
+        tr = extra.get("tracking") or {}
+        if tr.get("status") in ("missing", "broken"):
+            extra.setdefault("insights", []).insert(0, {
+                "type": "tracking", "title": "전환 추적 " + ("미설치" if tr["status"] == "missing" else "점검 필요"),
+                "detail": tr["summary"]})
 
+    if getattr(api, "no_conv_amt", False):
+        diagnostics.append("네이버가 전환매출(convAmt)을 주지 않아 매출 기준 판단이 제한됨 — API 필드 확인 필요")
     all_items: list[Item] = result.pop("items")
     return {
         **extra,
@@ -286,7 +334,8 @@ def build_report(api: NaverAds, client: dict, s: Settings, today: dt.date, *,
         "generatedAt": dt.datetime.now(dt.timezone(dt.timedelta(hours=9))).isoformat(timespec="minutes"),
         "kind": kind,
         "period": {"since": d(since), "until": d(until), "days": days},
-        "settings": {"margin": s.margin, "organic": s.organic, "minClicks": s.min_clicks, "vat": s.vat},
+        "settings": {"margin": s.margin, "organic": s.organic, "minClicks": s.min_clicks, "vat": s.vat,
+                     "upRatio": s.up_ratio, "downRatio": s.down_ratio, "step": s.step},
         **result,
         "itemCount": len(all_items),
         "items": [it.to_dict() for it in all_items[:TABLE_LIMIT]],
@@ -297,5 +346,5 @@ def build_report(api: NaverAds, client: dict, s: Settings, today: dt.date, *,
         "alerts": alerts,
         "hints": hints,
         "weekly": weekly,
-        **({"_campaign_ids": list(camp_name)} if kind == "monthly" else {}),
+        "_campaign_ids": list(camp_name),      # 내부용 (업로드 전에 뺌)
     }

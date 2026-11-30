@@ -27,21 +27,40 @@ class Settings:
     organic: float = 0.0       # 광고가 없어도 샀을 구매 비율 %
     min_clicks: int = 30       # 판단에 필요한 최소 클릭
     vat: bool = False          # 광고비에 부가세 10% 더하기
+    # 판정 기준 (실행 결과를 보고 고객사별로 자동 조정됨 — calibrate.py)
+    up_ratio: float = 1.3      # 실제 ROAS 가 손익분기의 이 배수 이상이면 증액
+    down_ratio: float = 0.7    # 이 배수 미만이면 중단 검토 (그 사이 1 미만은 감액)
+    step: float = 0.2          # 증액·감액 추천 폭
+
+    def action_text(self, verdict: str) -> str:
+        p = round(self.step * 100)
+        return {"증액": f"입찰가·예산 +{p}% 올리기", "감액": f"입찰가 −{p}% 낮추기"}.get(verdict, VERDICT_ACTION[verdict])
 
     @classmethod
     def from_dict(cls, d: dict | None) -> "Settings":
         d = d or {}
+        def f2(src, key, default, lo, hi):
+            try:
+                v = float(src.get(key, default))
+                return v if lo <= v <= hi else default
+            except (TypeError, ValueError, AttributeError):
+                return default
+
         def f(key, default, conv, lo, hi):
             try:
                 v = conv(d.get(key, default))
                 return v if lo <= v <= hi else default
             except (TypeError, ValueError):
                 return default
+        t = d.get("tuning") if isinstance(d.get("tuning"), dict) else {}
         return cls(
             margin=f("margin", 25.0, float, 1, 100),
             organic=f("organic", 0.0, float, 0, 90),
             min_clicks=f("minClicks", 30, int, 1, 100000),
             vat=bool(d.get("vat", False)),
+            up_ratio=f2(t, "upRatio", 1.3, 1.05, 2.0),
+            down_ratio=f2(t, "downRatio", 0.7, 0.4, 0.95),
+            step=f2(t, "step", 0.2, 0.05, 0.3),
         )
 
 
@@ -60,6 +79,9 @@ class Item:
     sales: float = 0
     rank: float = 0
     bid: float = 0
+    campaign_id: str = ""
+    adgroup_id: str = ""
+    use_group_bid: bool = False
     # 계산 결과
     real: float = 0
     gross: float = 0
@@ -79,6 +101,7 @@ class Item:
             "conv": round(self.conv, 1), "sales": round(self.sales), "real": round(self.real),
             "profit": round(self.profit), "realRoas": round(self.real_roas, 3), "be": round(self.be, 3),
             "rank": round(self.rank, 1), "bid": round(self.bid),
+            "campaignId": self.campaign_id, "adgroupId": self.adgroup_id, "useGroupBid": self.use_group_bid,
             "verdict": self.verdict, "action": self.action, "note": self.note,
         }
 
@@ -94,7 +117,7 @@ def evaluate(item: Item, s: Settings) -> Item:
     item.be = 1 / m
     item.real_roas = item.real / item.cost if item.cost > 0 else 0
     item.verdict = judge(item, s)
-    item.action = VERDICT_ACTION[item.verdict]
+    item.action = s.action_text(item.verdict)
 
     notes = []
     if item.level == "keyword" and item.rank:
@@ -117,11 +140,11 @@ def judge(item: Item, s: Settings) -> str:
     ratio = item.real_roas / item.be
     if not enough and ratio < 1:
         return "판단 보류"
-    if ratio >= 1.3:
+    if ratio >= s.up_ratio:
         return "증액"
     if ratio >= 1.0:
         return "유지"
-    if ratio >= 0.7:
+    if ratio >= s.down_ratio:
         return "감액"
     return "중단 검토" if enough else "감액"
 
@@ -189,7 +212,7 @@ def judge_efficiency(items: list[Item], s: Settings) -> None:
                 notes.append("클릭 효율 좋음")
         notes.append("전환 추적이 없어 효율로만 판단")
         it.note = " · ".join(notes)
-        it.action = VERDICT_ACTION[it.verdict]
+        it.action = s.action_text(it.verdict)
 
 
 def analyze(items: list[Item], s: Settings) -> dict:
