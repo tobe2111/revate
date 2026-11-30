@@ -36,6 +36,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from ai import write_comment                      # noqa: E402
+from channels import attach as attach_channels     # noqa: E402
 from analyze import Settings, rule_summary         # noqa: E402
 from collect import build_monthly, build_report, previous_month   # noqa: E402
 from mailer import (Mailer, build_html, build_monthly_html, build_monthly_text,  # noqa: E402
@@ -165,7 +166,8 @@ def main() -> None:
         client = {**client, "name": conf.get("name") or client["name"]}
         try:
             before = api.calls
-            report = build_report(api, client, s, today)
+            report = build_report(api, client, s, today, use_ai=mode != "dry-run")
+            attach_channels(report, conf, s)      # 메타·구글·스마트스토어 (설정된 것만)
             report["summary"] = rule_summary({**report, "items": _items(report)}, s, "키워드")
             comment = write_comment(report) if mode != "dry-run" else None
             report["aiComment"] = comment or ""

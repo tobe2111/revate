@@ -84,6 +84,19 @@ GitHub → **Actions → 네이버 광고 AI 리포트 → Run workflow**에서 
 
 ---
 
+## 다른 매체 연결 (선택, 나중에)
+
+키가 없으면 그 매체는 건너뜁니다. 넣는 순간 다음 날 아침부터 대시보드에 탭이 생깁니다.
+
+| 매체 | GitHub Secrets | 고객사별로 넣을 것 (홈페이지 광고 자동화 화면) |
+|---|---|---|
+| 메타(인스타·페이스북) | `META_ACCESS_TOKEN` (비즈니스 관리자 → 시스템 사용자 토큰, ads_read 권한) | 메타 광고 계정 ID |
+| 구글 광고 | `GOOGLE_ADS_DEVELOPER_TOKEN`, `GOOGLE_ADS_CLIENT_ID`, `GOOGLE_ADS_CLIENT_SECRET`, `GOOGLE_ADS_REFRESH_TOKEN`, `GOOGLE_ADS_LOGIN_CUSTOMER_ID` (관리자 계정 번호) | 구글 고객 ID |
+| 스마트스토어 실제 매출 | `SMARTSTORE_APPS` = `{"네이버고객번호": {"clientId": "...", "clientSecret": "..."}}` | 없음 (고객사가 커머스API센터에서 앱을 만들어 줘야 함) |
+
+- 구글 광고 API는 **개발자 토큰 승인**에 며칠~몇 주가 걸립니다.
+- 스마트스토어는 고객사 스토어마다 [커머스API센터](https://apicenter.commerce.naver.com)에서 애플리케이션을 등록해 받은 ID·시크릿이 필요합니다.
+
 ## 자주 하는 일
 
 - **고객사 추가**: 네이버 광고시스템에서 관리 권한을 연결하면, 다음 날 아침 홈페이지 광고 자동화 화면에 자동으로 생깁니다. 처음엔 발송이 꺼져 있으니 켜주세요.

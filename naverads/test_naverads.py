@@ -482,5 +482,116 @@ class InsightsTest(unittest.TestCase):
         self.assertEqual(res, {"nad-a2": [{"headline": "스텐 텀블러 판매", "description": "각인 가능한 스텐 텀블러"}]})
 
 
+class ChannelsTest(unittest.TestCase):
+    """메타·구글·스마트스토어 — 가짜 서버 응답으로 (실제 키 없이)."""
+
+    def opener(self, routes):
+        seen = self.seen = []
+
+        class Resp(io.BytesIO):
+            def __enter__(self): return self
+            def __exit__(self, *a): pass
+
+        def op(req, timeout):
+            seen.append((req.get_method(), req.full_url, dict(req.header_items()), req.data))
+            for prefix, body in routes:
+                if req.full_url.startswith(prefix):
+                    return Resp(json.dumps(body(req) if callable(body) else body).encode())
+            raise AssertionError(req.full_url)
+        return op
+
+    def base_report(self):
+        return {"client": {"id": "111", "name": "샵"}, "period": {"since": "2026-11-16", "until": "2026-11-17"},
+                "totals": {"cost": 100000, "sales": 900000}}
+
+    def test_nothing_configured(self):
+        from unittest import mock
+        import channels
+        rep = self.base_report()
+        with mock.patch.dict("os.environ", {"META_ACCESS_TOKEN": "", "SMARTSTORE_APPS": ""}):
+            channels.attach(rep, {"metaAccountId": "123"}, Settings(), self.opener([]))
+        self.assertNotIn("channels", rep)
+        self.assertNotIn("store", rep)
+
+    def test_meta(self):
+        from unittest import mock
+        import channels
+        page2 = "https://graph.facebook.com/next-page"
+        routes = [(page2, {"data": [{"date_start": "2026-11-17", "campaign_name": "리타겟", "spend": "50000",
+                                     "clicks": "100", "impressions": "9000",
+                                     "actions": [{"action_type": "omni_purchase", "value": "2"},
+                                                 {"action_type": "purchase", "value": "2"}],
+                                     "action_values": [{"action_type": "omni_purchase", "value": "60000"}]}]}),
+                  ("https://graph.facebook.com/", {"data": [{"date_start": "2026-11-16", "campaign_name": "리타겟",
+                                                             "spend": "50000", "clicks": "100", "impressions": "9000"}],
+                                                   "paging": {"next": page2}})]
+        rep = self.base_report()
+        with mock.patch.dict("os.environ", {"META_ACCESS_TOKEN": "tok", "SMARTSTORE_APPS": ""}):
+            channels.attach(rep, {"metaAccountId": "123"}, Settings(margin=25), self.opener(routes))
+        m = rep["channels"]["meta"]
+        self.assertEqual(m["totals"]["cost"], 100000)
+        self.assertEqual(m["totals"]["conv"], 2)          # omni_purchase 와 purchase 를 두 번 세지 않음
+        self.assertEqual(m["totals"]["sales"], 60000)
+        self.assertEqual(len(m["daily"]), 2)
+        self.assertIn("act_123/insights", self.seen[0][1])
+        self.assertTrue(any(i["title"] == "메타 광고가 손해 구간" for i in rep["insights"]))
+
+    def test_google(self):
+        from unittest import mock
+        import channels
+        routes = [("https://oauth2.googleapis.com/token", {"access_token": "at"}),
+                  ("https://googleads.googleapis.com/", [{"results": [
+                      {"campaign": {"name": "검색"}, "segments": {"date": "2026-11-16"},
+                       "metrics": {"costMicros": "30000000000", "clicks": "50", "impressions": "1000",
+                                   "conversions": 3.0, "conversionsValue": 300000.0}}]}])]
+        env = {"GOOGLE_ADS_DEVELOPER_TOKEN": "dev", "GOOGLE_ADS_CLIENT_ID": "c", "GOOGLE_ADS_CLIENT_SECRET": "s",
+               "GOOGLE_ADS_REFRESH_TOKEN": "r", "GOOGLE_ADS_LOGIN_CUSTOMER_ID": "123-456-7890",
+               "META_ACCESS_TOKEN": "", "SMARTSTORE_APPS": ""}
+        rep = self.base_report()
+        with mock.patch.dict("os.environ", env):
+            channels.attach(rep, {"googleCustomerId": "111-222-3333"}, Settings(), self.opener(routes))
+        g = rep["channels"]["google"]
+        self.assertEqual(g["totals"]["cost"], 30000)
+        self.assertEqual(g["campaigns"][0]["verdict"], "증액")   # ROAS 1000% (손익분기 400%)
+        method, url, headers, body = self.seen[1]
+        self.assertIn("/customers/1112223333/googleAds:searchStream", url)
+        self.assertEqual(headers["Login-customer-id"], "1234567890")
+        self.assertIn("BETWEEN '2026-11-16' AND '2026-11-17'", json.loads(body)["query"])
+
+    def test_store(self):
+        from unittest import mock
+        import channels
+        calls = {"n": 0}
+
+        def statuses(req):
+            calls["n"] += 1
+            return {"data": {"lastChangeStatuses": [{"productOrderId": f"po{calls['n']}"}]}}
+        routes = [("https://api.commerce.naver.com/external/v1/oauth2/token", {"access_token": "at"}),
+                  ("https://api.commerce.naver.com/external/v1/pay-order/seller/product-orders/last-changed", statuses),
+                  ("https://api.commerce.naver.com/external/v1/pay-order/seller/product-orders/query",
+                   {"data": [{"productOrder": {"totalPaymentAmount": 300000}, "order": {"paymentDate": "2026-11-16T10:00:00.0+09:00"}},
+                             {"productOrder": {"totalPaymentAmount": 200000}, "order": {"paymentDate": "2026-11-17T10:00:00.0+09:00"}}]})]
+        rep = self.base_report()
+        apps = json.dumps({"111": {"clientId": "cid", "clientSecret": "$2a$04$abcdefghijklmnopqrstuu"}})
+        with mock.patch.dict("os.environ", {"SMARTSTORE_APPS": apps, "META_ACCESS_TOKEN": ""}):
+            channels.attach(rep, {}, Settings(), self.opener(routes))
+        st = rep["store"]
+        self.assertEqual(st["totals"], {"orders": 2, "sales": 500000})
+        self.assertEqual(st["adShare"], 0.2)
+        titles = [i["title"] for i in rep["insights"]]
+        self.assertIn("네이버 광고 전환매출이 실제 스토어 매출보다 큼", titles)
+        token_req = self.seen[0]
+        self.assertIn(b"client_secret_sign=", token_req[3])
+
+    def test_failure_is_soft(self):
+        from unittest import mock
+        import channels
+        rep = self.base_report()
+        with mock.patch.dict("os.environ", {"META_ACCESS_TOKEN": "tok", "SMARTSTORE_APPS": "{깨짐"}):
+            channels.attach(rep, {"metaAccountId": "1"}, Settings(), self.opener([]))
+        self.assertIn("메타 수집 실패: AssertionError", rep["diagnostics"])
+        self.assertIn("SMARTSTORE_APPS 형식 오류", rep["diagnostics"])
+
+
 if __name__ == "__main__":
     unittest.main()

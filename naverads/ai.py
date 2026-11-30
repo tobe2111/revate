@@ -50,6 +50,9 @@ def _payload(report: dict) -> dict:
         "증액_상위": by("증액", 8),
         "일별": report.get("daily", []),
         "추천신규키워드": report.get("suggestions", []),
+        "더아낄곳": report.get("insights", []),
+        "다른매체": {k: {"합계": v["totals"], "캠페인": v["campaigns"][:5]} for k, v in (report.get("channels") or {}).items()},
+        "스마트스토어실제매출": (report.get("store") or {}).get("totals"),
     }
 
 
