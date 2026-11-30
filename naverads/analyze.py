@@ -82,6 +82,7 @@ class Item:
     campaign_id: str = ""
     adgroup_id: str = ""
     use_group_bid: bool = False
+    suggested_bid: float = 0      # 추천 입찰가 (0 이면 없음)
     # 계산 결과
     real: float = 0
     gross: float = 0
@@ -102,6 +103,7 @@ class Item:
             "profit": round(self.profit), "realRoas": round(self.real_roas, 3), "be": round(self.be, 3),
             "rank": round(self.rank, 1), "bid": round(self.bid),
             "campaignId": self.campaign_id, "adgroupId": self.adgroup_id, "useGroupBid": self.use_group_bid,
+            "suggestedBid": round(self.suggested_bid),
             "verdict": self.verdict, "action": self.action, "note": self.note,
         }
 

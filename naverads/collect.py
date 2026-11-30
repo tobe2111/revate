@@ -106,6 +106,46 @@ def build_monthly(api: NaverAds, client: dict, s: Settings, year: int, month: in
     return rep
 
 
+def _round10(v: float) -> float:
+    return max(70.0, round(v / 10) * 10)          # 네이버 최소 입찰가 70원, 10원 단위
+
+
+def suggest_bids(api: NaverAds, cid: str, items: list[Item], s: Settings) -> None:
+    """감액·증액 키워드에 구체적인 추천 입찰가를 붙입니다 (한 번에 ±30% 를 넘지 않음).
+    1~2위인데 감액 → 3위에 필요한 예상 입찰가, 4위 아래인데 증액 → 2칸 위 순위의 예상 입찰가.
+    예상치를 못 받으면 지금 입찰가 ± 조정폭."""
+    cands = [it for it in items if it.level == "keyword" and it.bid > 0 and it.verdict in ("감액", "증액")]
+    targets = {}
+    for it in cands:
+        if it.verdict == "감액" and it.rank and it.rank <= 2:
+            targets[it.id] = 3
+        elif it.verdict == "증액" and it.rank and it.rank > 3:
+            targets[it.id] = max(1, round(it.rank) - 2)
+    est = {}
+    if targets:
+        try:
+            est = api.position_bids(cid, targets)
+        except NaverAdsError:
+            est = {}
+    for it in cands:
+        lo, hi = it.bid * 0.7, it.bid * 1.3
+        if it.id in est:
+            target = est[it.id]
+            if it.verdict == "감액" and target < it.bid:
+                it.suggested_bid = _round10(max(lo, target))
+                it.note = (it.note + " · " if it.note else "") + f"3위 예상 입찰가 {round(target):,}원 (지금 {round(it.bid):,}원)"
+                continue
+            if it.verdict == "증액" and target > it.bid:
+                it.suggested_bid = _round10(min(hi, target))
+                it.note = (it.note + " · " if it.note else "") + f"{targets[it.id]}위 예상 입찰가 {round(target):,}원"
+                continue
+        step = s.step if it.verdict == "증액" else -s.step
+        it.suggested_bid = _round10(it.bid * (1 + step))
+    for it in cands:
+        if it.suggested_bid:
+            it.action = f"입찰가 {round(it.bid):,}원 → {round(it.suggested_bid):,}원"
+
+
 def _extras(api, cid, s, result, daily, camp_name, group_names, product_items, text_ads,
             since: str, until: str, until_date: dt.date, use_ai: bool, diagnostics: list[str]) -> dict:
     """요일·시간대·기기 / 쇼핑 상품 / 광고 문구 / 제외 키워드. 하나가 실패해도 나머지는 계속."""
@@ -134,6 +174,9 @@ def _extras(api, cid, s, result, daily, camp_name, group_names, product_items, t
         for k in ("device", "weekday", "hour"):
             if breakdown.get(k):
                 insights += segment_insights(breakdown[k], k, s)
+
+    # 추천 입찰가: 감액·증액 키워드마다 구체적인 금액
+    soft("추천 입찰가", lambda: suggest_bids(api, cid, result["items"], s))
 
     # 쇼핑 상품별
     if product_items:

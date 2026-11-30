@@ -106,6 +106,8 @@ def _fake_stat_report(self, cid, report_tp, day, wait=60.0):
 
 
 FakeAPI.stat_report = _fake_stat_report
+FakeAPI.position_bids = lambda self, cid, targets, device="MOBILE", chunk=50: (
+    setattr(self, "pos_targets", targets) or {k: 900 for k in targets})
 
 
 class SignatureTest(unittest.TestCase):
@@ -675,6 +677,34 @@ class AlimtalkTest(unittest.TestCase):
         self.assertTrue(lines[0].startswith("⚠️"))
         self.assertLessEqual(len(lines), 5)
         self.assertTrue(all(len(l) <= 120 for l in lines))
+
+
+class BidSuggestionTest(unittest.TestCase):
+    def test_suggested_bids(self):
+        api = FakeAPI()
+        rep = build_report(api, {"id": "1", "name": "샵"}, Settings(), dt.date(2026, 11, 30))
+        good = next(i for i in rep["items"] if i["id"] == "kw-good")       # 증액, 평균 4.2위, 입찰가 700
+        self.assertEqual(api.pos_targets, {"kw-good": 2})
+        self.assertEqual(good["suggestedBid"], 900)                        # 2위 예상 900원 (+30% 이내 910)
+        self.assertIn("2위 예상 입찰가 900원", good["note"])
+        self.assertEqual(good["action"], "입찰가 700원 → 900원")
+        bad = next(i for i in rep["items"] if i["id"] == "kw-bad")         # 중단 검토 → 입찰가 추천 없음
+        self.assertEqual(bad["suggestedBid"], 0)
+
+    def test_caps_and_fallback(self):
+        from collect import suggest_bids
+
+        class Api:
+            def position_bids(self, cid, targets, device="MOBILE"):
+                return {"a": 100, "b": 5000}
+        s = Settings()
+        a = Item(id="a", name="a", level="keyword", bid=1000, rank=1.2, verdict="감액")
+        b = Item(id="b", name="b", level="keyword", bid=1000, rank=6, verdict="증액")
+        c = Item(id="c", name="c", level="keyword", bid=1000, rank=3, verdict="감액")
+        suggest_bids(Api(), "1", [a, b, c], s)
+        self.assertEqual(a.suggested_bid, 700)      # 예상 100원이지만 한 번에 −30% 까지만
+        self.assertEqual(b.suggested_bid, 1300)     # 예상 5000원이지만 +30% 까지만
+        self.assertEqual(c.suggested_bid, 800)      # 예상치 없음 → 조정폭 20%
 
 
 class EffectivenessTest(unittest.TestCase):

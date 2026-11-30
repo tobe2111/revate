@@ -138,6 +138,21 @@ class NaverAds:
                 return self.get("/stats", cid, **params)
             raise
 
+    def position_bids(self, cid: str, targets: dict[str, int], device: str = "MOBILE",
+                      chunk: int = 50) -> dict[str, float]:
+        """키워드를 원하는 순위에 올리려면 필요한 예상 입찰가. {키워드ID: 순위} → {키워드ID: 입찰가}.
+        공식 예제: POST /estimate/average-position-bid/id  body {device, items:[{key, position}]}"""
+        out: dict[str, float] = {}
+        items = [{"key": k, "position": int(p)} for k, p in targets.items()]
+        for i in range(0, len(items), chunk):
+            res = self.request("POST", "/estimate/average-position-bid/id", cid,
+                               body={"device": device, "items": items[i:i + chunk]}) or {}
+            for e in res.get("estimate", []):
+                kid = e.get("nccKeywordId") or e.get("key")
+                if kid and to_num(e.get("bid")) > 0:
+                    out[kid] = to_num(e.get("bid"))
+        return out
+
     def ads(self, cid: str, adgroup_id: str) -> list[dict]:
         """광고그룹의 소재(문구 광고·쇼핑 상품 광고)."""
         return self.get("/ncc/ads", cid, nccAdgroupId=adgroup_id) or []
