@@ -226,6 +226,38 @@ class OfficialSampleTest(unittest.TestCase):
         self.assertEqual(hd["X-signature"], signature("SEC", hd["X-timestamp"], "GET", "/report-download"))
         self.assertEqual(rows[0][4], "검색어")
 
+    def test_prefetch_registers_all_report_types_at_once_and_reuses(self):
+        ids = {}
+
+        def h(req, n):
+            u, m = req.full_url, req.get_method()
+            if m == "POST":
+                body = json.loads(req.data)
+                jid = len(ids) + 1
+                ids[jid] = body["reportTp"]
+                return {"reportJobId": jid, "status": "REGIST"}
+            if m == "GET" and "/stat-reports/" in u:
+                return {"status": "BUILT", "downloadUrl": f"https://api.searchad.naver.com/report-download?j={u.rsplit('/', 1)[1]}"}
+            if "report-download" in u:
+                return f"{ids[int(u.rsplit('=', 1)[1])]}\tx\n".encode()
+            if m == "DELETE":
+                return b""
+            raise AssertionError(u)
+        api = NaverAds("K", "SEC", "9", min_interval=0, opener=self.opener_seq(h))
+        from unittest import mock
+        with mock.patch("naver_api.time.sleep"):
+            api.prefetch_reports("1", {"EXPKEYWORD": ["2026-11-28", "2026-11-29"], "AD_CONVERSION_DETAIL": ["2026-11-29"]})
+            posts_before = sum(1 for r in self.seen if r.get_method() == "POST")
+            got = api.stat_reports("1", "EXPKEYWORD", ["2026-11-28", "2026-11-29"])
+            conv = api.stat_reports("1", "AD_CONVERSION_DETAIL", ["2026-11-29"])
+        self.assertEqual(posts_before, 3)                                       # 세 보고서를 한꺼번에 등록
+        self.assertEqual(sum(1 for r in self.seen if r.get_method() == "POST"), 3)   # 뒤에서 다시 등록하지 않음
+        self.assertEqual(got["2026-11-29"][0][0], "EXPKEYWORD")
+        self.assertEqual(conv["2026-11-29"][0][0], "AD_CONVERSION_DETAIL")
+        with mock.patch("naver_api.time.sleep"):
+            api.stat_reports("1", "EXPKEYWORD", ["2026-11-27"])                # 미리 안 받은 날은 그대로 받음
+        self.assertEqual(sum(1 for r in self.seen if r.get_method() == "POST"), 4)
+
     def test_stats_sends_all_days_and_falls_back_without_conv_amt(self):
         import urllib.error
 
@@ -2268,3 +2300,34 @@ class AiMarketingOpsTest(unittest.TestCase):
                              Settings(margin=25, vat=False), use_ai=False)
         self.assertIn("'침대' 어제 90,000원 (평소 하루 10,000원)", alerts[0]["detail"])
         self.assertEqual(alerts[0]["campaigns"][0]["캠페인"], "침대")
+
+
+class ShardTest(unittest.TestCase):
+    def test_shards_cover_everyone_once_and_stay_stable(self):
+        from run import pick_shard, shard_of
+        clients = [{"id": str(i)} for i in (5, 100, 12, 7, 3001, 44, 9)]
+        parts = [pick_shard(clients, i, 3) for i in range(3)]
+        ids = sorted(c["id"] for p in parts for c in p)
+        self.assertEqual(ids, sorted(c["id"] for c in clients))          # 빠짐도 겹침도 없음
+        self.assertLessEqual(max(map(len, parts)) - min(map(len, parts)), 1)   # 고르게
+        self.assertEqual(pick_shard(list(reversed(clients)), 1, 3), parts[1])  # 순서가 바뀌어도 같은 묶음
+        self.assertEqual(shard_of({"SHARD": "2", "SHARDS": "4"}), (2, 4))
+        self.assertEqual(shard_of({"SHARD": "9", "SHARDS": "4"}), (0, 1))   # 잘못된 값 → 나누지 않음
+        self.assertEqual(shard_of({}), (0, 1))
+        self.assertEqual(pick_shard(clients, 0, 1), clients)
+
+    def test_summarize_joins_shard_results(self):
+        import tempfile
+        from contextlib import redirect_stdout
+        from io import StringIO
+        from unittest import mock
+        from run import summarize
+        with tempfile.TemporaryDirectory() as d:
+            Path(d, "a").mkdir(); Path(d, "b").mkdir()
+            Path(d, "a", "ads-summary-0.txt").write_text("묶음 1/2 — 3곳")
+            Path(d, "b", "ads-summary-1.txt").write_text("묶음 2/2 — 2곳")
+            buf = StringIO()
+            with redirect_stdout(buf), mock.patch.dict(os.environ, {"MODE": "test", "REPORT_TO": ""}):
+                summarize(d)
+        self.assertIn("묶음 1/2", buf.getvalue())
+        self.assertIn("묶음 2/2", buf.getvalue())

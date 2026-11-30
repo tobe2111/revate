@@ -705,6 +705,16 @@ def build_report(api: NaverAds, client: dict, s: Settings, today: dt.date, *,
     # 기간 내내 한 번도 노출되지 않은 키워드 (기간 시작 전에 등록됐고, 켜져 있는데도)
     silent = [it for it in filled if it.level == "keyword" and not _has_activity(it) and not it.extra.get("off")
               and (not it.extra.get("regTm") or it.extra["regTm"] < d(since))]
+    # 전환 상세 · 검색어 보고서를 한꺼번에 등록해 한 번에 기다림 (종류마다 따로 기다리던 시간 절약).
+    # 진짜 네이버 연결에서만 (시뮬레이션 · 테스트용 가짜는 stat_reports 를 직접 흉내 냄)
+    if kind == "daily" and type(api).stat_reports is NaverAds.stat_reports:
+        specs = {"EXPKEYWORD": [(last_day - dt.timedelta(days=b)).isoformat() for b in range(SEARCH_TERM_DAYS)]}
+        if s.conv_basis != "all":
+            specs["AD_CONVERSION_DETAIL"] = [(since + dt.timedelta(days=i)).isoformat() for i in range((last_day - since).days + 1)]
+        try:
+            api.prefetch_reports(cid, specs)
+        except Exception as e:  # noqa: BLE001 — 미리 받기가 실패하면 원래대로 하나씩 받음
+            diagnostics.append(f"보고서 미리 받기 실패: {type(e).__name__}")
     conv = ConvBasis(api, cid, s, since, until, last_day, kind, diagnostics)
     conv.apply_items(items)
     lag_info = None
