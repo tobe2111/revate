@@ -105,6 +105,9 @@ class Dashboard:
     def put_tuning(self, cid: str, tuning: dict) -> None:
         self.call("PUT", f"/ads/api/clients/{cid}/tuning", tuning)
 
+    def mark_sent(self, cid: str, day: str) -> None:
+        self.call("PUT", f"/ads/api/clients/{cid}/sent", {"date": day})
+
     def put_monthly(self, cid: str, month: str, report: dict) -> None:
         self.call("PUT", f"/ads/api/reports/{cid}/monthly/{month}", report)
 
@@ -188,8 +191,12 @@ def main() -> None:
         log(f"월말 보고서도 만듭니다: {month[0]}-{month[1]:02d}")
     results = []
     failed = 0
+    force = os.environ.get("FORCE_RESEND", "").strip() in ("1", "true")    # 사람이 손으로 돌린 send — 다시 보내려는 것
     for n, client in enumerate(targets, 1):
         conf = configs.get(client["id"], {})
+        if mode == "send" and not force and conf.get("sentOn") == today.isoformat():
+            results.append(f"{n}번째: 오늘 이미 보냄 — 건너뜀")     # 앞 실행이 도중에 멈춰 예비 실행이 다시 돌 때 두 번 안 가게
+            continue
         s = Settings.from_dict(conf)
         client = {**client, "name": conf.get("name") or client["name"]}
         try:
@@ -278,6 +285,11 @@ def main() -> None:
                     time.sleep(3)
                 else:
                     note += " · 월간 보고서 저장"
+            if mode == "send" and dash:
+                try:
+                    dash.mark_sent(client["id"], today.isoformat())
+                except Exception as e:  # noqa: BLE001 — 기록 실패가 다른 고객을 막지 않게
+                    log(f"{n}번째: 보냄 기록 실패 {type(e).__name__}")
             results.append(f"{n}번째: 대시보드 갱신 · {note}" + (" · 자동 운영" if auto_line else "")
                            + (f" · 이상 신호 {alert_n}건" if alert_n else "")
                            + (" · 전환 추적 없음" if report.get("mode") == "efficiency" else ""))

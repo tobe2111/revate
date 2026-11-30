@@ -116,6 +116,8 @@ jobs:
         if: steps.done.outputs.cache-hit != 'true'
         env:
           ONLY: ${{ inputs.only }}
+          # 손으로 돌린 send 는 '오늘 이미 보낸 고객'도 다시 보냄 (예약 실행은 고객별 기록을 보고 건너뜀)
+          FORCE_RESEND: ${{ github.event_name == 'workflow_dispatch' && '1' || '' }}
           MONTH: ${{ inputs.month }}
           NAVER_API_KEY: ${{ secrets.NAVER_API_KEY }}
           NAVER_SECRET_KEY: ${{ secrets.NAVER_SECRET_KEY }}

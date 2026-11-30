@@ -277,7 +277,8 @@ def assign_experiment(items: list[Item], client_id: str) -> dict | None:
     if len(cands) < 10:
         return None
     n = {"test": 0, "control": 0}
-    for it in cands:
+    # 표시는 판정과 상관없이 모든 키워드에 (ID 로 정해져 매일 같음) — 대조군이 '중단 검토'로 바뀌어도 표시가 남아 자동 운영이 손대지 않게
+    for it in [i for i in items if i.level == "keyword"]:
         h = int(hashlib.sha256(f"{client_id}:{it.id}".encode()).hexdigest(), 16)
         g = "test" if h % 2 == 0 else "control"
         it.extra["experiment"] = g
