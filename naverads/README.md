@@ -129,3 +129,15 @@ GitHub → **Actions → 네이버 광고 AI 리포트 → Run workflow**에서 
 python -m unittest naverads/test_naverads.py     # 네이버 접속 없이 가짜 데이터로 테스트
 ```
 홈페이지 쪽 코드(대시보드·관리 화면·연동 API)는 `tobe2111/website` 저장소에 있습니다.
+
+## 무료 광고 컨설팅 (API 연결 전에도 가능)
+
+업체가 보낸 네이버 광고 **다차원 보고서(키워드 단위, 일자별)** 엑셀/CSV 로 같은 분석 엔진의 진단 보고서를 만듭니다.
+
+```bash
+python naverads/consult.py --report 키워드보고서.xlsx --margin 25 --name "업체명" --out 결과
+#   선택: --terms 검색어보고서.xlsx (제외 키워드 후보)  --sales 주문엑셀.xlsx (반품률·허수 확인)  --organic 10
+```
+
+결과: `결과/report.md` (업체에 보여줄 보고서), `결과/analysis.json` (숫자 전체).
+업체 파일은 저장소에 올리지 마세요.

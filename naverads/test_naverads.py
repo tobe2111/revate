@@ -1264,5 +1264,75 @@ class EffectivenessTest(unittest.TestCase):
         add_baseline(api, fresh, "엉망", Settings())
 
 
+class ConsultTest(unittest.TestCase):
+    """업체가 보낸 엑셀·CSV 보고서로 컨설팅 보고서 만들기."""
+
+    def _csv(self, tmp, name, rows, enc="cp949"):
+        import csv as _csv
+        path = Path(tmp) / name
+        with open(path, "w", encoding=enc, newline="") as f:
+            _csv.writer(f).writerows(rows)
+        return str(path)
+
+    def _report_rows(self):
+        rows = [["키워드 보고서(2026.11.01.~2026.11.14.)"], [],
+                ["캠페인", "광고그룹", "키워드", "일별", "PC/모바일 매체", "노출수", "클릭수", "클릭률(%)",
+                 "총비용(VAT포함,원)", "전환수", "전환율(%)", "전환매출액(원)", "평균노출순위"]]
+        for d in range(14):
+            day = f"2026.11.{d + 1:02d}."
+            rows.append(["파워링크", "침대", "원목침대", day, "모바일", 500, 20, 4, 22000, 1, 5, 60000, 2.0])
+            rows.append(["파워링크", "침대", "침대 공짜", day, "PC", 300, 15, 5, 16500, 0, 0, 0, 3.0])
+            rows.append(["브랜드", "브랜드", "우리가구", day, "모바일", 100, 10, 10, 1100, 1, 10, 70000, 1.0])
+        rows.append(["합계", "", "", "", "", 0, 999, 0, 99999999, 0, 0, 0, 0])
+        return rows
+
+    def test_reads_naver_csv_and_judges(self):
+        import tempfile
+        from consult import consult, to_markdown
+        with tempfile.TemporaryDirectory() as tmp:
+            rep = self._csv(tmp, "r.csv", self._report_rows())
+            terms = self._csv(tmp, "t.csv", [["검색어", "캠페인", "광고그룹", "클릭수", "총비용(VAT포함,원)"],
+                                             ["침대 중고", "파워링크", "침대", 7, 7700],
+                                             ["원목침대 퀸", "파워링크", "침대", 9, 9900]])
+            res = consult(rep, 25, name="테스트", terms_path=terms)
+        self.assertEqual(res["period"]["days"], 14)
+        self.assertFalse(res["settings"]["vatAdded"])                       # 'VAT포함' 열이면 부가세를 또 붙이지 않음
+        self.assertEqual(res["totals"]["cost"], 14 * (22000 + 16500 + 1100))  # 합계 줄은 빠짐
+        by = {i["name"]: i for i in res["items"]}
+        self.assertIn(by["침대 공짜"]["verdict"], ("중단 검토", "감액"))
+        self.assertEqual(by["우리가구"]["verdict"], "증액")
+        self.assertEqual([n["term"] for n in res["negatives"]], ["침대 중고"])   # 잘 되는 긴 검색어는 제외하지 않음
+        md = to_markdown(res)
+        self.assertIn("테스트 님", md)
+        self.assertIn("손익분기 ROAS", md)
+
+    def test_no_conversion_is_efficiency_mode(self):
+        import tempfile
+        from consult import consult, to_markdown
+        rows = [r[:9] for r in self._report_rows()]       # 전환 열 없음
+        with tempfile.TemporaryDirectory() as tmp:
+            res = consult(self._csv(tmp, "r.csv", rows, enc="utf-8-sig"), 30)
+        self.assertEqual(res["mode"], "efficiency")
+        self.assertIn("전환 추적", to_markdown(res))
+
+    def test_store_sales_sets_refund(self):
+        import tempfile
+        from consult import consult
+        with tempfile.TemporaryDirectory() as tmp:
+            sales = self._csv(tmp, "s.csv", [["주문번호", "주문상태", "최종 상품별 총 주문금액"],
+                                             ["1", "구매확정", 90000], ["2", "취소완료", 10000]])
+            res = consult(self._csv(tmp, "r.csv", self._report_rows()), 25, sales_path=sales)
+        self.assertEqual(res["settings"]["refund"], 10.0)
+        self.assertEqual(res["storeSales"]["total"], 100000)
+
+    def test_missing_columns_explains(self):
+        import tempfile
+        from consult import consult
+        with tempfile.TemporaryDirectory() as tmp:
+            with self.assertRaises(SystemExit) as e:
+                consult(self._csv(tmp, "r.csv", [["이름", "값"], ["a", 1]]), 25)
+        self.assertIn("열", str(e.exception))
+
+
 if __name__ == "__main__":
     unittest.main()
