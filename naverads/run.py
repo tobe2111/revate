@@ -360,20 +360,32 @@ AUTOPILOT_TASKS = (("undo", "역효과 난 조치 되돌림"), ("bids", "입찰�
                    ("copy", "AI 새 문구 추가"), ("expand", "새 키워드 시험 등록·정리"), ("budget", "잘 되는 캠페인 예산 올림"))
 
 
+BIDS_ROUNDS = 6           # 입찰가 조정을 하루에 몇 번까지 이어서 부를지 (15개 × 6 = 90개)
+
+
 def run_autopilot(dash, cid: str) -> str:
     """홈페이지의 자동 운영을 일마다 한 번씩 부름 (네이버 호출 한도 때문에 나눔). 한 일을 한 줄로 돌려줌.
     무엇을 할지·안전장치(±30%·7일·대조군·이상 신호 날 쉼)는 홈페이지가 판단. 로그에는 개수만."""
     done, rest = [], []
     for task, label in AUTOPILOT_TASKS:
-        try:
-            r = dash.call("POST", f"/ads/api/autopilot/{cid}/{task}") or {}
-        except Exception as e:  # noqa: BLE001 — 한 가지가 실패해도 나머지는 계속
-            log(f"  자동 운영 {task} 실패 {type(e).__name__}")
-            continue
-        if r.get("skipped") and "이상 신호" in str(r["skipped"]):
-            return "자동 운영: 오늘은 이상 신호가 있어 아무것도 바꾸지 않았습니다."
-        if r.get("done"):
-            done.append(f"{label} {len(r['done'])}개")
+        # 입찰가는 홈페이지가 한 번에 15개까지만 바꿈(네이버 호출 한도) — 남은 게 있고 진척이 있으면 몇 번 더 부름.
+        # 키워드마다 7일 잠금이 있어 여러 번 불러도 한 키워드는 주 1회만 바뀜.
+        rounds = BIDS_ROUNDS if task == "bids" else 1
+        n, r = 0, {}
+        for _ in range(rounds):
+            try:
+                r = dash.call("POST", f"/ads/api/autopilot/{cid}/{task}") or {}
+            except Exception as e:  # noqa: BLE001 — 한 가지가 실패해도 나머지는 계속
+                log(f"  자동 운영 {task} 실패 {type(e).__name__}")
+                r = {}
+                break
+            if r.get("skipped") and "이상 신호" in str(r["skipped"]):
+                return "자동 운영: 오늘은 이상 신호가 있어 아무것도 바꾸지 않았습니다."
+            n += len(r.get("done") or [])
+            if not (r.get("remaining") and r.get("done")):
+                break
+        if n:
+            done.append(f"{label} {n}개")
         if r.get("remaining"):
             rest.append(f"입찰가 {r['remaining']}개는 다음 실행 때")
     log(f"  자동 운영: {', '.join(done) or '바꿀 것 없음'}")
