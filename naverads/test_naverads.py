@@ -1357,6 +1357,24 @@ class ConsultTest(unittest.TestCase):
         self.assertEqual(split["totals"], whole["totals"])
         self.assertEqual(split["period"], whole["period"])
 
+    def test_rank_premium_first_actions_and_total_row(self):
+        import tempfile
+        from consult import consult, is_total_row, to_markdown
+        self.assertTrue(is_total_row(["합계", "", ""]))
+        self.assertTrue(is_total_row(["총계: 30일"]))
+        self.assertFalse(is_total_row(["파워링크", "계산기", "합계 계산기"]))
+        rows = self._report_rows()[:-1]
+        for d in range(14):     # 평균 1위, 클릭 단가 비싸고 손해
+            rows.append(["파워링크", "침대", "킹사이즈침대", f"2026.11.{d + 1:02d}.", "모바일", 400, 10, 2, 30000, 1, 10, 50000, 1.0])
+        with tempfile.TemporaryDirectory() as tmp:
+            res = consult(self._csv(tmp, "r.csv", rows), 25, name="우리가구")
+        self.assertIn("킹사이즈침대", [r["name"] for r in res["rankPremium"]])
+        self.assertNotIn("우리가구", [r["name"] for r in res["rankPremium"]])   # 브랜드는 1위가 정상
+        self.assertTrue(1 <= len(res["firstActions"]) <= 3)
+        md = to_markdown(res)
+        self.assertIn("가장 먼저 할 일", md)
+        self.assertIn("1위를 지키느라", md)
+
     def test_missing_columns_explains(self):
         import tempfile
         from consult import consult
@@ -1364,6 +1382,13 @@ class ConsultTest(unittest.TestCase):
             with self.assertRaises(SystemExit) as e:
                 consult(self._csv(tmp, "r.csv", [["이름", "값"], ["a", 1]]), 25)
         self.assertIn("열", str(e.exception))
+        with tempfile.TemporaryDirectory() as tmp:
+            for bad in (0, -5, 100):
+                with self.assertRaises(SystemExit):
+                    consult(self._csv(tmp, "r.csv", self._report_rows()), bad)
+            with self.assertRaises(SystemExit) as e:
+                consult(self._csv(tmp, "h.csv", self._report_rows()[:3]), 25)
+            self.assertIn("숫자가 있는 줄", str(e.exception))
 
 
 if __name__ == "__main__":

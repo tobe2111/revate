@@ -117,7 +117,8 @@ def to_date(v) -> str:
 
 
 def is_total_row(row: list) -> bool:
-    return any(re.search(r"합계|총계|^전체$", str(c or "").strip()) for c in row[:4])
+    """맨 아래 '합계' 줄. 키워드 이름에 '합계'가 들어간 줄(예: '합계 계산기')은 빼지 않음."""
+    return any(re.fullmatch(r"(합계|총계|전체|총합계|total|sum)(\s*[:：].*)?", str(c or "").strip(), re.I) for c in row[:5])
 
 
 def load_report(path) -> dict:
@@ -248,9 +249,57 @@ def long_tail(items) -> dict | None:
     return {"count": len(tail), "cost": round(cost), "share": round(cost / total, 3)}
 
 
+def rank_premium(items, words: list[str]) -> list[dict]:
+    """평균 1~1.5위를 지키느라 비싸게 사는 키워드. 2~3위로 내려도 클릭은 조금 줄고 단가는 크게 줄어드는 경우가 많음."""
+    out = []
+    for it in items:
+        if 0 < it.rank <= 1.5 and it.clk >= 30 and it.profit < 0 and not is_brand(it, words):
+            out.append({"name": it.name, "rank": round(it.rank, 1), "cpc": round(it.cost / it.clk), "cost": round(it.cost),
+                        "profit": round(it.profit)})
+    return sorted(out, key=lambda x: x["profit"])[:5]
+
+
+def concentration(items) -> dict | None:
+    total = sum(it.cost for it in items)
+    if len(items) < 10 or not total:
+        return None
+    top = sorted(items, key=lambda it: -it.cost)[:5]
+    return {"top5Share": round(sum(it.cost for it in top) / total, 3), "count": len(items)}
+
+
+def first_actions(a: dict) -> list[str]:
+    """보고서 맨 위 '가장 먼저 할 일' — 돈이 큰 순서로 최대 3개."""
+    acts = []   # (금액, 문장)
+    if a["mode"] == "efficiency":
+        acts.append((10**12, "네이버 전환 추적(프리미엄 로그분석)부터 설치 — 이게 없으면 어떤 키워드가 돈을 버는지 알 수 없습니다"))
+    stops = [i for i in a["items"] if i["verdict"] == "중단 검토"]
+    if stops:
+        acts.append((sum(-i["profit"] for i in stops),
+                     f"끄기 검토 키워드 {len(stops)}개 정리 — 같은 기간 손해 약 {won(sum(-i['profit'] for i in stops))}이 사라집니다"))
+    downs = [i for i in a["items"] if i["verdict"] == "감액"]
+    if downs:
+        top = max(downs, key=lambda i: i["cost"])
+        acts.append((sum(i["cost"] for i in downs) * 0.2,
+                     f"입찰가 낮출 키워드 {len(downs)}개 조정 — 가장 큰 것은 '{top['name']}' (광고비 {won(top['cost'])})"))
+    if a.get("negatives"):
+        acts.append((sum(n["cost"] for n in a["negatives"]),
+                     f"제외 키워드 {len(a['negatives'])}개 등록 — 사지 않을 검색어에 쓴 {won(sum(n['cost'] for n in a['negatives']))}"))
+    if a.get("rankPremium"):
+        acts.append((sum(-r["profit"] for r in a["rankPremium"]) * 0.5,
+                     f"1위를 고집하는 키워드 {len(a['rankPremium'])}개를 2~3위로 — 1위 프리미엄이 이익을 깎고 있습니다"))
+    acts.sort(key=lambda x: -x[0])
+    return [t for _, t in acts[:3]]
+
+
 def consult(report_path, margin: float, *, organic: float = 0, name: str = "", terms_path: str = "",
             sales_path: str = "", brand_words: list[str] | None = None) -> dict:
+    if not 0 < margin < 100:
+        raise SystemExit("순마진율은 0보다 크고 100보다 작은 % 로 넣어주세요 (예: 25).")
+    if not 0 <= organic < 100:
+        raise SystemExit("광고 없이도 샀을 구매 비율은 0~99 % 로 넣어주세요.")
     rep = load_report(report_path)
+    if not rep["items"]:
+        raise SystemExit("보고서에 숫자가 있는 줄이 없습니다. 기간을 넓히거나 '키워드' 단위로 다시 받아주세요.")
     sales_info = load_sales(sales_path) if sales_path else None
     refund = round(sales_info["canceled"] / sales_info["total"] * 100, 1) if sales_info and sales_info["total"] else 0
     s = Settings(margin=margin, organic=organic, refund=refund, vat=not rep["vatIncluded"])
@@ -302,7 +351,11 @@ def consult(report_path, margin: float, *, organic: float = 0, name: str = "", t
     for it in result["items"]:      # 브랜드 검색은 '많이 올리기'가 아니라 '맨 위 지키기'
         if is_brand(it, words) and it.verdict == "증액":
             it.note = (it.note + " · " if it.note else "") + "브랜드 검색 — 1~2위만 지키면 충분, 크게 올려도 새 손님은 거의 안 늘어남"
-    return {"brand": brand_split(result["items"], words), "trend": trend(daily, s), "tail": long_tail(result["items"]),"name": name, "settings": {"margin": margin, "organic": organic, "refund": refund, "vatAdded": s.vat,
+    stops = [it for it in result["items"] if it.verdict == "중단 검토"]
+    out = {"brand": brand_split(result["items"], words), "trend": trend(daily, s), "tail": long_tail(result["items"]),
+            "rankPremium": rank_premium(result["items"], words) if result["mode"] == "profit" else [],
+            "concentration": concentration(result["items"]),
+            "stopGain": round(sum(-it.profit for it in stops if it.profit < 0)), "name": name, "settings": {"margin": margin, "organic": organic, "refund": refund, "vatAdded": s.vat,
                                         "directOnly": rep["directOnly"]},
             "period": {"since": daily[0]["date"], "until": daily[-1]["date"], "days": len(daily)} if daily else None,
             "mode": result["mode"], "totals": t, "byVerdict": result["byVerdict"], "lossCost": result["lossCost"],
@@ -311,6 +364,8 @@ def consult(report_path, margin: float, *, organic: float = 0, name: str = "", t
             "storeSales": sales_info, "columns": rep["columns"],
             "items": [{**it.to_dict(), **({"targetCpc": it.extra["targetCpc"]} if "targetCpc" in it.extra else {})}
                       for it in result["items"]]}
+    out["firstActions"] = first_actions(out)
+    return out
 
 
 def to_markdown(a: dict) -> str:
@@ -329,11 +384,19 @@ def to_markdown(a: dict) -> str:
         L += [f"- 광고비 **{won(t['cost'])}** → 네이버 표시 전환매출 {won(t['sales'])} (ROAS {pct(t['roas'])})",
               f"- 손익분기 ROAS는 **{pct(a['breakEvenRoas'])}** (순마진 {a['settings']['margin']:g}% 기준)",
               f"- 광고로 실제 {'남은' if t['profit'] >= 0 else '손해 본'} 돈 **{won(abs(t['profit']))}**",
-              f"- 손해 중인 키워드에 쓴 광고비 **{won(a['lossCost'])}**, 추천대로 조정하면 같은 기간 약 **{won(a['saving'])}** 절약", ""]
+              f"- 손해 중인 키워드에 쓴 광고비 **{won(a['lossCost'])}**, 추천대로 조정하면 같은 기간 광고비 약 **{won(a['saving'])}** 절약"
+              + (f" (그중 끄기 검토만으로 이익 약 {won(a['stopGain'])} 개선)" if a.get("stopGain") else "")]
+        if a.get("concentration"):
+            c = a["concentration"]
+            L.append(f"- 키워드 {c['count']}개 중 **상위 5개가 광고비의 {pct(c['top5Share'])}** — 이 5개만 바로잡아도 결과가 크게 바뀝니다"
+                     if c["top5Share"] >= 0.5 else f"- 광고비가 키워드 {c['count']}개에 고르게 퍼져 있습니다 (상위 5개 {pct(c['top5Share'])})")
+        L.append("")
         if a.get("storeSales") and a["storeSales"]["total"]:
             ss = a["storeSales"]["total"]
             L += [f"- 같은 기간 실제 결제 {won(ss)} — 네이버 표시 전환매출은 실제 매출의 {pct(t['sales'] / ss)}"
                   + (" (광고 전환매출이 실제보다 큼 → 허수 의심)" if t["sales"] > ss else ""), ""]
+    if a.get("firstActions"):
+        L += ["## 가장 먼저 할 일", ""] + [f"{n}. **{t}**" for n, t in enumerate(a["firstActions"], 1)] + [""]
     if a.get("brand"):
         b = a["brand"]
         L += ["## 브랜드 키워드를 빼고 보면", "",
@@ -372,6 +435,11 @@ def to_markdown(a: dict) -> str:
     table("① 새는 돈 — 끄기 검토", [i for i in items if i["verdict"] == "중단 검토"], 15)
     table("② 입찰가를 낮출 키워드", [i for i in items if i["verdict"] == "감액"], 15)
     table("③ 더 키울 키워드", sorted([i for i in items if i["verdict"] == "증액"], key=lambda i: -i["profit"]), 10)
+    if a.get("rankPremium"):
+        L += ["## 1위를 지키느라 비싸게 사는 키워드", "",
+              "평균 1위 근처인데 손해인 키워드입니다. 2~3위로 내리면 클릭은 조금 줄지만 클릭 단가는 크게 내려가는 경우가 많습니다.", "",
+              "| 키워드 | 평균 순위 | 클릭 단가 | 광고비 | 실제 이익 |", "|---|---:|---:|---:|---:|"]
+        L += [f"| {r['name']} | {r['rank']}위 | {won(r['cpc'])} | {won(r['cost'])} | {won(r['profit'])} |" for r in a["rankPremium"]] + [""]
     if a["insights"]:
         L += ["## 요일·기기", ""] + [f"- **{x['title']}** — {x['detail']}" for x in a["insights"]] + [""]
     if a["negatives"]:
