@@ -13,7 +13,7 @@ from insights import (winning_ads, breakdown_rows, low_ctr_ads, negative_candida
 from conversions import BASIS_NAMES, aggregate, parse_rows as parse_conv, trustworthy
 from conversions import apply as apply_conv
 from naver_api import NaverAds, NaverAdsError, to_num
-from optimize import (structure_audit, ab_tests, assign_experiment, backtest, budget_exhaustion, low_quality, optimize_bids,
+from optimize import (extension_audit, brand_audit, structure_audit, ab_tests, assign_experiment, backtest, budget_exhaustion, low_quality, optimize_bids,
                       positive_candidates)
 from tracking import assess
 
@@ -255,7 +255,7 @@ def suggest_bids(api: NaverAds, cid: str, items: list[Item], s: Settings) -> Non
 def _extras(api, cid, s, result, daily, camp_name, group_names, product_items, text_ads,
             since: str, until: str, until_date: dt.date, use_ai: bool, diagnostics: list[str],
             campaigns: list[dict] | None = None, conv=None, camp_items=None, do_backtest: bool = False,
-            today: dt.date | None = None, lag_info: dict | None = None) -> dict:
+            today: dt.date | None = None, lag_info: dict | None = None, brand: str = "") -> dict:
     """요일·시간대·기기 / 쇼핑 상품 / 광고 문구 / 제외 키워드. 하나가 실패해도 나머지는 계속."""
     profit_mode = result["mode"] == "profit"
     insights: list[dict] = []
@@ -412,6 +412,8 @@ def _extras(api, cid, s, result, daily, camp_name, group_names, product_items, t
 
     # 계정 구조 (중복 키워드 · 문구 하나뿐 · 예산 없음 · 너무 큰 광고그룹)
     struct = soft("계정 구조 점검", lambda: structure_audit(result["items"], text_ads, campaigns or [])) or []
+    struct += soft("확장소재 점검", lambda: extension_audit(api, cid, result["items"])) or []
+    struct += soft("업체명 키워드 점검", lambda: brand_audit(result["items"], brand)) or []
     if struct:
         out["structure"] = struct
         insights += struct
@@ -617,7 +619,8 @@ def build_report(api: NaverAds, client: dict, s: Settings, today: dt.date, *,
             diagnostics.append("소재 목록 일부를 못 가져옴")
         extra = _extras(api, cid, s, result, daily, camp_name, group_names, product_items, text_ads,
                         d(since), d(until), last_day, use_ai, diagnostics, campaigns=campaigns, conv=conv,
-                        camp_items=camp_items, do_backtest=backtest_today, today=today, lag_info=lag_info)
+                        camp_items=camp_items, do_backtest=backtest_today, today=today, lag_info=lag_info,
+                        brand=client.get("name", ""))
         try:
             extra["tracking"] = assess(landing_urls, result["mode"] == "profit")
         except Exception as e:  # noqa: BLE001

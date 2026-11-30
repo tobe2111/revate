@@ -88,6 +88,8 @@ class FakeAPI(NaverAds):
                     }[params["nccAdgroupId"]]
         if path == "/billing/bizmoney":
             return {"bizmoney": 15000}
+        if path == "/ncc/ad-extensions":
+            return {"grp-1": [{"type": "POWER_LINK_IMAGE"}]}.get(params.get("ownerId"), [])
         if path == "/keywordstool":
             return {"keywordList": [
                 {"relKeyword": "유어팀텀블러", "monthlyPcQcCnt": 100, "monthlyMobileQcCnt": 900},
@@ -1968,6 +1970,35 @@ class DashboardKeysTest(unittest.TestCase):
         finally:
             A.urllib.request.urlopen = old
         self.assertEqual(A.dashboard_accounts({}), ([], ""))
+
+
+class NaverAuditTest(unittest.TestCase):
+    def test_extension_audit(self):
+        from optimize import extension_audit
+        items = [Item(id="k1", name="a", level="keyword", adgroup="그룹A", adgroup_id="g-none", cost=50000),
+                 Item(id="k2", name="b", level="keyword", adgroup="그룹B", adgroup_id="g-one", cost=40000),
+                 Item(id="k3", name="c", level="keyword", adgroup="그룹C", adgroup_id="g-full", cost=30000),
+                 Item(id="k4", name="d", level="keyword", adgroup="작은그룹", adgroup_id="g-tiny", cost=100)]
+
+        class Api:
+            calls = []
+            def ad_extensions(self, cid, gid):
+                self.calls.append(gid)
+                return {"g-one": [{"type": "SUB_LINKS"}], "g-full": [{"type": "SUB_LINKS"}, {"type": "POWER_LINK_IMAGE"}],
+                        "g-none": [{"type": "PHONE", "status": "DELETED"}]}.get(gid, [])
+        api = Api()
+        out = extension_audit(api, "1", items)
+        titles = " / ".join(x["title"] for x in out)
+        self.assertIn("하나도 없는 광고그룹 1개", titles)          # 지운 것만 있으면 없는 것
+        self.assertIn("한 종류뿐인 광고그룹 1개", titles)
+        self.assertNotIn("g-tiny", api.calls)                       # 광고비 적은 그룹은 확인 안 함
+
+    def test_brand_audit(self):
+        from optimize import brand_audit
+        kws = [Item(id="1", name="원목 침대", level="keyword"), Item(id="2", name="매트리스", level="keyword")]
+        self.assertIn("업체명 키워드", brand_audit(kws, "우리가구")[0]["title"])
+        self.assertEqual(brand_audit(kws + [Item(id="3", name="우리 가구", level="keyword")], "우리가구"), [])
+        self.assertEqual(brand_audit(kws, "1234567"), [])         # 이름 대신 번호뿐이면 판단 안 함
 
 
 if __name__ == "__main__":
