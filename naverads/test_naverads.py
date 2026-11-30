@@ -1888,16 +1888,40 @@ class AutopilotCallTest(unittest.TestCase):
 
         class Dash:
             def call(self, method, path, body=None):
-                calls.append(path)
                 task = path.rsplit("/", 1)[1]
-                return {"ok": True, "done": [{"name": "x"}] * {"undo": 0, "bids": 3, "abtest": 1, "negatives": 2}.get(task, 0),
+                again = task == "bids" and path in calls          # 두 번째 부름: 남은 4개는 7일 잠금 등으로 오늘 못 바꿈
+                calls.append(path)
+                return {"ok": True, "done": [] if again else [{"name": "x"}] * {"undo": 0, "bids": 3, "abtest": 1, "negatives": 2}.get(task, 0),
                         **({"remaining": 4} if task == "bids" else {})}
         line = run_autopilot(Dash(), "111")
-        self.assertEqual(calls, [f"/ads/api/autopilot/111/{t}" for t in ("undo", "bids", "abtest", "negatives", "copy", "expand", "budget")])
+        self.assertEqual(calls, [f"/ads/api/autopilot/111/{t}" for t in ("undo", "bids", "bids", "abtest", "negatives", "copy", "expand", "budget")])
         self.assertIn("입찰가 조정 3개", line)
         self.assertIn("제외 키워드 등록 2개", line)
         self.assertIn("4개는 다음 실행", line)
         self.assertNotIn("되돌림", line.split("(")[0].replace("되돌릴", ""))
+
+    def test_bids_called_again_while_work_remains(self):
+        from run import run_autopilot
+        left = [40]
+
+        class Dash:
+            def call(self, method, path, body=None):
+                if not path.endswith("/bids"):
+                    return {"ok": True, "done": []}
+                n = min(15, left[0]); left[0] -= n
+                return {"ok": True, "done": [{"name": "x"}] * n, "remaining": left[0]}
+        line = run_autopilot(Dash(), "1")
+        self.assertIn("입찰가 조정 40개", line)          # 15 + 15 + 10
+        self.assertEqual(left[0], 0)
+
+        class Stuck:                                      # 남았다는데 아무것도 못 바꾸면 더 부르지 않음
+            def __init__(self): self.n = 0
+            def call(self, method, path, body=None):
+                if path.endswith("/bids"):
+                    self.n += 1
+                return {"ok": True, "done": [], "remaining": 9}
+        s = Stuck(); run_autopilot(s, "1")
+        self.assertEqual(s.n, 1)
 
     def test_hot_day_stops_everything(self):
         from run import run_autopilot
