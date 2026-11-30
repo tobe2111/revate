@@ -95,10 +95,17 @@ def load_accounts(env=os.environ, make=NaverAds, extra: list[dict] | None = None
         key, sec, mid = str(ag["apiKey"]).strip(), str(ag["secret"]).strip(), str(ag["customerId"]).strip()
     if key and sec and mid:
         default = make(key, sec, mid)
-        linked = default.clients()        # 실패하면 NaverAdsError 를 그대로 올림 (키가 틀린 것)
+        try:
+            linked = default.clients()
+        except NaverAdsError as e:
+            # 대행사 키가 막혀도 고객별 키가 있는 곳은 계속 돌게 — 고객별 키도 없으면 아래에서 그대로 멈춤
+            if not (extra or env.get("NAVER_ACCOUNTS", "").strip()):
+                raise
+            notes.append(f"대행사 키로 광고주 목록을 못 받음 (HTTP {e.status}) — 고객별 키가 있는 곳만 진행")
+            default, linked = None, None
         if linked:
             clients += linked
-        else:
+        elif default is not None:
             clients.append({"id": "".join(ch for ch in mid if ch.isdigit()), "name": "", "loginId": ""})
             notes.append("관리 중인 광고주 목록이 비어 있어 이 키의 광고 계정 하나만 봅니다")
 

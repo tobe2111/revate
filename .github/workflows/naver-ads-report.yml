@@ -79,9 +79,10 @@ jobs:
         id: day
         run: echo "date=$(TZ=Asia/Seoul date +%F)" >> "$GITHUB_OUTPUT"
 
+      # 예약 실행만 '오늘 이미 보냄'을 봄 — 사람이 손으로 돌린 send 는 언제나 실행 (다시 보내려고 누른 것)
       - name: 이 묶음은 오늘 이미 보냈는지 확인
         id: done
-        if: env.MODE == 'send'
+        if: env.MODE == 'send' && github.event_name == 'schedule'
         uses: actions/cache/restore@v4
         with:
           path: .ads-sent-marker
@@ -146,12 +147,13 @@ jobs:
           if-no-files-found: ignore
           retention-days: 3
 
+      # '특정 고객만' 손으로 돌린 send 는 표시를 남기지 않음 (안 그러면 그날 예약 실행이 나머지 고객을 모두 건너뜀)
       - name: 이 묶음 오늘 보냄 표시
-        if: env.MODE == 'send' && steps.run.outcome == 'success'
+        if: env.MODE == 'send' && steps.run.outcome == 'success' && (github.event_name == 'schedule' || inputs.only == '')
         run: echo "${{ steps.day.outputs.date }}" > .ads-sent-marker
 
       - name: 이 묶음 오늘 보냄 표시 저장
-        if: env.MODE == 'send' && steps.run.outcome == 'success'
+        if: env.MODE == 'send' && steps.run.outcome == 'success' && (github.event_name == 'schedule' || inputs.only == '')
         uses: actions/cache/save@v4
         with:
           path: .ads-sent-marker
