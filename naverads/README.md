@@ -136,8 +136,9 @@ python -m unittest naverads/test_naverads.py     # 네이버 접속 없이 가�
 
 ```bash
 python naverads/consult.py --report 키워드보고서.xlsx --margin 25 --name "업체명" --out 결과
-#   선택: --terms 검색어보고서.xlsx (제외 키워드 후보)  --sales 주문엑셀.xlsx (반품률·허수 확인)  --organic 10
+#   선택: --terms 검색어보고서.xlsx (제외 키워드 후보)  --sales 주문엑셀.xlsx (반품률·허수 확인)  --organic 10  --brand "업체명,상품명"
+#   보고서를 여러 개로 받았으면 --report a.xlsx b.xlsx 처럼 나열
 ```
 
-결과: `결과/report.md` (업체에 보여줄 보고서), `결과/analysis.json` (숫자 전체).
+결과: `결과/report.html` (업체에 보낼 웹페이지 — 브라우저에서 인쇄하면 PDF), `결과/report.md`, `결과/analysis.json` (숫자 전체).
 업체 파일은 저장소에 올리지 마세요.

@@ -1325,6 +1325,38 @@ class ConsultTest(unittest.TestCase):
         self.assertEqual(res["settings"]["refund"], 10.0)
         self.assertEqual(res["storeSales"]["total"], 100000)
 
+    def test_brand_trend_html_and_messy_numbers(self):
+        import tempfile
+        from consult import consult, md_to_html, num, to_markdown
+        self.assertEqual(num("₩3,000"), 3000)
+        self.assertEqual(num("1,234원"), 1234)
+        self.assertEqual(num("-"), 0)
+        rows = self._report_rows()
+        rows = rows[:3] + [[*r[:8], f"{r[8]:,}원", *r[9:]] if len(r) > 8 else r for r in rows[3:]]   # '22,000원' 표기
+        with tempfile.TemporaryDirectory() as tmp:
+            res = consult(self._csv(tmp, "r.csv", rows), 25, name="우리가구")
+        self.assertEqual(res["totals"]["cost"], 14 * (22000 + 16500 + 1100))
+        self.assertEqual(res["brand"]["keywords"], 1)                 # 캠페인 이름 '브랜드' + 업체명 키워드
+        self.assertLess(res["brand"]["restRoas"], res["totals"]["realRoas"])
+        self.assertIsNotNone(res["trend"])
+        page = md_to_html(to_markdown(res), "진단 <테스트>")
+        self.assertIn("<table>", page)
+        self.assertIn("진단 &lt;테스트&gt;", page)
+        self.assertNotIn("**", page)
+
+    def test_multiple_reports_are_merged(self):
+        import tempfile
+        from consult import consult
+        rows = self._report_rows()
+        head, body = rows[:3], rows[3:-1]
+        with tempfile.TemporaryDirectory() as tmp:
+            a = self._csv(tmp, "a.csv", head + body[:21])
+            b = self._csv(tmp, "b.csv", head + body[21:])
+            whole = consult(self._csv(tmp, "w.csv", rows), 25)
+            split = consult([a, b], 25)
+        self.assertEqual(split["totals"], whole["totals"])
+        self.assertEqual(split["period"], whole["period"])
+
     def test_missing_columns_explains(self):
         import tempfile
         from consult import consult

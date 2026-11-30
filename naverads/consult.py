@@ -9,7 +9,7 @@ API 연결 없이, 매일 리포트와 같은 분석 엔진(실제 이익·통�
 읽는 보고서: 네이버 광고 '다차원 보고서'(키워드 단위, 일자별이면 더 좋음). 열 이름은 조금 달라도 찾아 읽습니다.
   필수: 키워드(또는 광고그룹), 클릭수, 총비용 / 있으면: 캠페인, 광고그룹, 노출수, 전환수, 전환매출액,
         평균노출순위, 일자, PC/모바일, 직접전환매출액
-결과: <out>/report.md (업체에 보여줄 보고서), <out>/analysis.json (숫자 전체)
+결과: <out>/report.html (업체에 보낼 웹페이지, 인쇄→PDF), <out>/report.md, <out>/analysis.json (숫자 전체)
 """
 
 from __future__ import annotations
@@ -48,6 +48,15 @@ TERM_COLS = {"term": [(["검색어"], [])], "adgroup": [(["광고그룹"], ["id"
              "clk": [(["클릭수"], [])], "imp": [(["노출수"], [])], "cost": [(["총비용"], []), (["광고비"], [])]}
 SALES_COLS = {"amount": [(["최종", "결제"], []), (["결제금액"], []), (["상품주문금액"], []), (["주문금액"], []), (["매출"], [])],
               "status": [(["주문상태"], []), (["클레임"], [])]}
+
+
+def num(v) -> float:
+    """엑셀 칸의 숫자. '1,234원'·'₩3,000'·'-' 같은 표기도 읽음."""
+    if isinstance(v, str):
+        v = re.sub(r"[^0-9.eE+\-]", "", v.replace(",", "")) or "0"
+        if v in ("-", "+", "."):
+            v = "0"
+    return to_num(v)
 
 
 def norm(h) -> str:
@@ -111,7 +120,22 @@ def is_total_row(row: list) -> bool:
     return any(re.search(r"합계|총계|^전체$", str(c or "").strip()) for c in row[:4])
 
 
-def load_report(path: str) -> dict:
+def load_report(path) -> dict:
+    """보고서 하나 또는 여러 개(기간·기기별로 나눠 받은 경우)를 합쳐 읽음."""
+    if isinstance(path, (list, tuple)):
+        parts = [load_report(p) for p in path]
+        out = parts[0]
+        for p in parts[1:]:
+            for key, src, in (("items", p["items"]), ("daily", p["daily"]), ("device", p["device"])):
+                for k, v in src.items():
+                    dst = out[key].setdefault(k, {kk: 0.0 for kk in v})
+                    for kk, vv in v.items():
+                        dst[kk] = dst.get(kk, 0.0) + vv
+            if p["vatIncluded"] != out["vatIncluded"]:
+                raise SystemExit("보고서마다 비용 열의 부가세 포함 여부가 다릅니다. 같은 형식으로 받아주세요.")
+            out["columns"] = sorted(set(out["columns"]) | set(p["columns"]))
+            out["level"] = "keyword" if "keyword" in out["columns"] else out["level"]
+        return out
     rows = read_rows(path)
     hi, col = find_header(rows, COLS, ("clk", "cost"))
     if "keyword" not in col and "adgroup" not in col and "campaign" not in col:
@@ -124,14 +148,14 @@ def load_report(path: str) -> dict:
     for r in rows[hi + 1:]:
         if not r or is_total_row(r):
             continue
-        clk, cost = to_num(g(r, "clk")), to_num(g(r, "cost"))
-        imp = to_num(g(r, "imp"))
+        clk, cost = num(g(r, "clk")), num(g(r, "cost"))
+        imp = num(g(r, "imp"))
         if not (clk or cost or imp):
             continue
-        sales = to_num(g(r, "sales")) if "sales" in col else to_num(g(r, "allSales"))
-        rec = {"imp": imp, "clk": clk, "cost": cost, "conv": to_num(g(r, "conv")), "sales": sales,
-               "allSales": to_num(g(r, "allSales")) if "allSales" in col else sales,
-               "rankW": to_num(g(r, "rank")) * imp}
+        sales = num(g(r, "sales")) if "sales" in col else num(g(r, "allSales"))
+        rec = {"imp": imp, "clk": clk, "cost": cost, "conv": num(g(r, "conv")), "sales": sales,
+               "allSales": num(g(r, "allSales")) if "allSales" in col else sales,
+               "rankW": num(g(r, "rank")) * imp}
         camp = str(g(r, "campaign") or "").strip() or "(캠페인 없음)"
         grp = str(g(r, "adgroup") or "").strip() or "(광고그룹 없음)"
         kw = str(g(r, "keyword") or "").strip()
@@ -164,7 +188,7 @@ def load_terms(path: str) -> list[dict]:
         term = str(g("term") or "").strip()
         if term:
             out.append({"term": term, "adgroup": str(g("adgroup") or "").strip(), "campaign": str(g("campaign") or "").strip(),
-                        "clk": to_num(g("clk")), "imp": to_num(g("imp")), "cost": to_num(g("cost"))})
+                        "clk": num(g("clk")), "imp": num(g("imp")), "cost": num(g("cost"))})
     return out
 
 
@@ -175,7 +199,7 @@ def load_sales(path: str) -> dict:
     for r in rows[hi + 1:]:
         if not r or is_total_row(r):
             continue
-        amt = to_num(r[col["amount"]]) if col["amount"] < len(r) else 0
+        amt = num(r[col["amount"]]) if col["amount"] < len(r) else 0
         total += amt
         st = str(r[col["status"]]) if "status" in col and col["status"] < len(r) else ""
         if re.search(r"취소|반품|환불", st):
@@ -183,8 +207,49 @@ def load_sales(path: str) -> dict:
     return {"total": total, "canceled": canceled}
 
 
-def consult(report_path: str, margin: float, *, organic: float = 0, name: str = "", terms_path: str = "",
-            sales_path: str = "") -> dict:
+def is_brand(it, words: list[str]) -> bool:
+    text = f"{it.campaign} {it.adgroup}".replace(" ", "")
+    kw = it.name.replace(" ", "").lower()
+    return "브랜드" in text or any(w and w in kw for w in words)
+
+
+def brand_split(items, words: list[str]) -> dict | None:
+    """브랜드 키워드(업체명 검색)는 광고가 없어도 대부분 샀을 손님이라 계정 ROAS 를 부풀림 — 따로 보여줌."""
+    b = [it for it in items if is_brand(it, words)]
+    if not b or len(b) == len(items):
+        return None
+    sum_ = lambda xs, f: sum(getattr(i, f) for i in xs)
+    rest = [it for it in items if it not in b]
+    rc, rr = sum_(rest, "cost"), sum_(rest, "real")
+    return {"keywords": len(b), "cost": round(sum_(b, "cost")), "sales": round(sum_(b, "sales")),
+            "restCost": round(rc), "restRoas": round(rr / rc, 3) if rc else 0,
+            "restProfit": round(sum_(rest, "profit"))}
+
+
+def trend(daily: list[dict], s: Settings) -> dict | None:
+    """기간 앞쪽 절반 vs 뒤쪽 절반 — 좋아지는 중인지 나빠지는 중인지."""
+    if len(daily) < 14:
+        return None
+    h = len(daily) // 2
+    def part(xs):
+        c, sa = sum(d["cost"] for d in xs), sum(d["sales"] for d in xs)
+        real = sa * (1 - s.organic / 100) * (1 - s.refund / 100)
+        return {"since": xs[0]["date"], "until": xs[-1]["date"], "cost": c, "roas": round(real / c, 3) if c else 0}
+    return {"first": part(daily[:h]), "second": part(daily[-h:])}
+
+
+def long_tail(items) -> dict | None:
+    """클릭 조금씩, 매출 0 인 키워드가 모여서 쓰는 돈."""
+    tail = [it for it in items if it.sales <= 0 and 0 < it.clk < 30]
+    cost = sum(it.cost for it in tail)
+    total = sum(it.cost for it in items)
+    if len(tail) < 5 or not total or cost / total < 0.05:
+        return None
+    return {"count": len(tail), "cost": round(cost), "share": round(cost / total, 3)}
+
+
+def consult(report_path, margin: float, *, organic: float = 0, name: str = "", terms_path: str = "",
+            sales_path: str = "", brand_words: list[str] | None = None) -> dict:
     rep = load_report(report_path)
     sales_info = load_sales(sales_path) if sales_path else None
     refund = round(sales_info["canceled"] / sales_info["total"] * 100, 1) if sales_info and sales_info["total"] else 0
@@ -233,7 +298,11 @@ def consult(report_path: str, margin: float, *, organic: float = 0, name: str = 
         negatives.sort(key=lambda x: x["cost"], reverse=True)
         negatives = negatives[:30]
     t = result["totals"]
-    return {"name": name, "settings": {"margin": margin, "organic": organic, "refund": refund, "vatAdded": s.vat,
+    words = [w.replace(" ", "").lower() for w in (brand_words or ([name] if name else []))]
+    for it in result["items"]:      # 브랜드 검색은 '많이 올리기'가 아니라 '맨 위 지키기'
+        if is_brand(it, words) and it.verdict == "증액":
+            it.note = (it.note + " · " if it.note else "") + "브랜드 검색 — 1~2위만 지키면 충분, 크게 올려도 새 손님은 거의 안 늘어남"
+    return {"brand": brand_split(result["items"], words), "trend": trend(daily, s), "tail": long_tail(result["items"]),"name": name, "settings": {"margin": margin, "organic": organic, "refund": refund, "vatAdded": s.vat,
                                         "directOnly": rep["directOnly"]},
             "period": {"since": daily[0]["date"], "until": daily[-1]["date"], "days": len(daily)} if daily else None,
             "mode": result["mode"], "totals": t, "byVerdict": result["byVerdict"], "lossCost": result["lossCost"],
@@ -265,6 +334,24 @@ def to_markdown(a: dict) -> str:
             ss = a["storeSales"]["total"]
             L += [f"- 같은 기간 실제 결제 {won(ss)} — 네이버 표시 전환매출은 실제 매출의 {pct(t['sales'] / ss)}"
                   + (" (광고 전환매출이 실제보다 큼 → 허수 의심)" if t["sales"] > ss else ""), ""]
+    if a.get("brand"):
+        b = a["brand"]
+        L += ["## 브랜드 키워드를 빼고 보면", "",
+              f"- 업체명 검색(브랜드 키워드) {b['keywords']}개: 광고비 {won(b['cost'])}, 전환매출 {won(b['sales'])}. "
+              "이 손님들은 이미 업체를 알고 찾아온 분들이라 광고가 없어도 상당수 구매했을 가능성이 큽니다.",
+              f"- 브랜드를 뺀 **나머지 광고의 실제 ROAS는 {pct(b['restRoas'])}**, 실제 이익 {won(b['restProfit'])} "
+              f"(손익분기 {pct(a['breakEvenRoas'])}). 새 손님을 데려오는 광고의 진짜 성적은 이쪽입니다.", ""]
+    if a.get("trend"):
+        f, sc = a["trend"]["first"], a["trend"]["second"]
+        arrow = "좋아지는 중" if sc["roas"] > f["roas"] * 1.1 else "나빠지는 중" if sc["roas"] < f["roas"] * 0.9 else "비슷함"
+        L += ["## 흐름", "",
+              f"- 앞쪽 {f['since']}~{f['until']}: 광고비 {won(f['cost'])}, 실제 ROAS {pct(f['roas'])}",
+              f"- 뒤쪽 {sc['since']}~{sc['until']}: 광고비 {won(sc['cost'])}, 실제 ROAS {pct(sc['roas'])} → **{arrow}**", ""]
+    if a.get("tail"):
+        tl = a["tail"]
+        L += ["## 자잘하게 새는 돈", "",
+              f"- 클릭은 조금씩 나는데 매출이 한 번도 없는 키워드 **{tl['count']}개**가 합쳐서 {won(tl['cost'])} "
+              f"(전체 광고비의 {pct(tl['share'])})를 쓰고 있습니다. 하나씩은 작아 보여도 묶으면 큽니다 — 정리 대상입니다.", ""]
     bv = a["byVerdict"]
     L += ["## 판정 요약", "", "| 판정 | 키워드 수 | 광고비 | 실제 이익 |", "|---|---:|---:|---:|"]
     for v in ("중단 검토", "감액", "유지", "증액", "판단 보류"):
@@ -280,7 +367,7 @@ def to_markdown(a: dict) -> str:
                   "|---|---|---:|---:|---:|---:|---:|---|"])
         for i in rows[:cols]:
             L.append(f"| {i['name']} | {i['campaign']} / {i['adgroup']} | {won(i['cost'])} | {i['clk']:,} | {won(i['sales'])} | "
-                     f"{pct(i['realRoas'])} | {won(i['profit'])} | {i['action']}{' — ' + i['note'] if i['note'] else ''} |")
+                     f"{pct(i.get('rawRoas', i['realRoas']))} | {won(i['profit'])} | {i['action']}{' — ' + i['note'] if i['note'] else ''} |")
         L.append("")
     table("① 새는 돈 — 끄기 검토", [i for i in items if i["verdict"] == "중단 검토"], 15)
     table("② 입찰가를 낮출 키워드", [i for i in items if i["verdict"] == "감액"], 15)
@@ -304,22 +391,73 @@ def to_markdown(a: dict) -> str:
     return "\n".join(L)
 
 
+def md_to_html(md: str, title: str) -> str:
+    """보고서 마크다운(제목·목록·표·굵게)을 업체에 보낼 한 장짜리 웹페이지로. 브라우저에서 인쇄 → PDF 저장 가능."""
+    import html as H
+    inline = lambda t: re.sub(r"_(.+)_$", r"<em>\1</em>", re.sub(r"\*\*(.+?)\*\*", r"<strong>\1</strong>", H.escape(t)))
+    out, rows, in_list = [], [], False
+    def flush():
+        nonlocal rows
+        if rows:
+            head, body = rows[0], rows[2:]
+            right = [c.strip().endswith(":") for c in rows[1]]
+            cell = lambda tag, c, i: f"<{tag}{' class=n' if i < len(right) and right[i] else ''}>{inline(c.strip())}</{tag}>"
+            out.append("<div class=t><table><thead><tr>" + "".join(cell("th", c, i) for i, c in enumerate(head))
+                       + "</tr></thead><tbody>" + "".join("<tr>" + "".join(cell("td", c, i) for i, c in enumerate(r))
+                                                       + "</tr>" for r in body) + "</tbody></table></div>")
+            rows = []
+    for line in md.splitlines():
+        if line.startswith("|"):
+            rows.append(line.strip("|").split("|"))
+            continue
+        flush()
+        is_item = bool(re.match(r"^(- |\d+\. )", line))
+        if in_list and not is_item:
+            out.append("</ul>"); in_list = False
+        if line.startswith("# "):
+            out.append(f"<h1>{inline(line[2:])}</h1>")
+        elif line.startswith("## "):
+            out.append(f"<h2>{inline(line[3:])}</h2>")
+        elif is_item:
+            if not in_list:
+                out.append("<ul>"); in_list = True
+            out.append(f"<li>{inline(re.sub(r'^(- |\d+\. )', '', line))}</li>")
+        elif line.strip():
+            out.append(f"<p>{inline(line)}</p>")
+    flush()
+    if in_list:
+        out.append("</ul>")
+    css = ("body{font-family:-apple-system,'Apple SD Gothic Neo','Malgun Gothic',sans-serif;max-width:960px;margin:0 auto;"
+           "padding:24px 16px;color:#1a1a1a;background:#fff;line-height:1.6;word-break:keep-all;overflow-wrap:anywhere}h1{font-size:1.6rem}h2{font-size:1.15rem;"
+           "margin-top:2rem;border-bottom:2px solid #03c75a;padding-bottom:4px}.t{overflow-x:auto}table{border-collapse:"
+           "collapse;width:100%;font-size:.88rem}th,td{border-bottom:1px solid #e5e5e5;padding:6px 8px;text-align:left;"
+           "vertical-align:top}th{background:#f6f7f8}.n{text-align:right;white-space:nowrap}strong{color:#0a7a3e}"
+           "@media print{body{max-width:none}h2{break-after:avoid}tr{break-inside:avoid}}")
+    return (f"<!doctype html><html lang=ko><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'>"
+            f"<title>{H.escape(title)}</title><style>{css}</style><body>{''.join(out)}</body></html>")
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description="네이버 광고 보고서로 무료 컨설팅 보고서 만들기")
-    ap.add_argument("--report", required=True, help="네이버 다차원 보고서 (키워드 단위) xlsx/csv")
+    ap.add_argument("--report", required=True, nargs="+", help="네이버 다차원 보고서 (키워드 단위) xlsx/csv, 여러 개 가능")
     ap.add_argument("--margin", type=float, required=True, help="순마진율 % (판매가에서 원가·수수료·배송비를 뺀 비율)")
     ap.add_argument("--organic", type=float, default=0, help="광고 없이도 샀을 구매 비율 %")
     ap.add_argument("--name", default="", help="업체명")
     ap.add_argument("--terms", default="", help="검색어 보고서 (선택)")
     ap.add_argument("--sales", default="", help="같은 기간 주문·정산 엑셀 (선택)")
+    ap.add_argument("--brand", default="", help="브랜드 키워드로 볼 말 (쉼표로 여러 개, 기본: 업체명)")
     ap.add_argument("--out", default="consult-out", help="결과 폴더")
     a = ap.parse_args()
-    res = consult(a.report, a.margin, organic=a.organic, name=a.name, terms_path=a.terms, sales_path=a.sales)
+    res = consult(a.report if len(a.report) > 1 else a.report[0], a.margin, organic=a.organic, name=a.name,
+                  terms_path=a.terms, sales_path=a.sales,
+                  brand_words=[w.strip() for w in a.brand.split(",") if w.strip()] or None)
     out = Path(a.out)
     out.mkdir(parents=True, exist_ok=True)
     (out / "analysis.json").write_text(json.dumps(res, ensure_ascii=False, indent=1))
-    (out / "report.md").write_text(to_markdown(res))
-    print(f"완료: {out / 'report.md'} (키워드 {len(res['items'])}개, 읽은 열: {', '.join(res['columns'])})")
+    md = to_markdown(res)
+    (out / "report.md").write_text(md)
+    (out / "report.html").write_text(md_to_html(md, f"{a.name or '광고주'} 네이버 광고 진단"))
+    print(f"완료: {out / 'report.html'} (키워드 {len(res['items'])}개, 읽은 열: {', '.join(res['columns'])})")
 
 
 if __name__ == "__main__":
