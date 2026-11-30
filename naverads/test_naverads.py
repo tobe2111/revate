@@ -1616,6 +1616,39 @@ class ConsultTest(unittest.TestCase):
                 consult(self._csv(tmp, "h.csv", self._report_rows()[:3]), 25)
             self.assertIn("숫자가 있는 줄", str(e.exception))
 
+class ReviewFix2Test(unittest.TestCase):
+    """매일 리포트 엔진 독립 검토에서 확인된 문제 — 다시 생기지 않게."""
+
+    def test_bid_never_exceeds_30_percent_after_rounding(self):
+        from analyze import bid_in_range
+        for bid in range(70, 3000, 10):
+            for f in (0.5, 0.7, 0.8, 0.95, 1.05, 1.2, 1.3, 1.6):
+                v = bid_in_range(bid, f)
+                self.assertEqual(v % 10, 0)
+                self.assertGreaterEqual(v, 70)
+                if bid * 0.7 >= 70:
+                    self.assertLessEqual(v, bid * 1.3 + 1e-9, (bid, f, v))
+                    self.assertGreaterEqual(v, bid * 0.7 - 1e-9, (bid, f, v))
+        self.assertEqual(bid_in_range(90, 1.3), 110)
+        self.assertEqual(bid_in_range(120, 0.7), 90)
+
+    def test_tune_keeps_learning_with_steady_volume(self):
+        def act(action, b, a, day):
+            return {"action": action, "before": {"profitPerDay": b}, "after": {"profitPerDay": a},
+                    "doneAt": f"2026-{day // 28 + 1:02d}-{day % 28 + 1:02d}"}
+        first = [act("bid_down", -1000, 0, d) for d in range(5)]
+        t = tune(None, first, [])
+        self.assertEqual(t["basis"]["lastDoneAt"], first[-1]["doneAt"])
+        self.assertIsNone(tune(t, first, []))                                   # 같은 근거로 또 조정 안 함
+        window = first[2:] + [act("bid_down", -1000, 0, d) for d in range(5, 10)]   # 창이 밀려 건수는 그대로
+        t2 = tune(t, window, [])
+        self.assertIsNotNone(t2)                                                 # 새 조치 5건 → 다시 배움
+        self.assertGreater(t2["downRatio"], t["downRatio"])
+        pooled = tune(None, [], [act("bid_down", -1000, 0, d) for d in range(60)])
+        mine = [act("bid_down", -1000, 0, d) for d in range(60, 80)]
+        self.assertIsNotNone(tune(pooled, mine, []))                              # 전체 기준 뒤에도 내 조치로 배움
+
+
 
 if __name__ == "__main__":
     unittest.main()

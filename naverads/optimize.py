@@ -8,7 +8,7 @@ import datetime as dt
 import hashlib
 import math
 
-from analyze import Item, Settings, evaluate, pct, set_verdict, won
+from analyze import Item, Settings, bid_in_range, evaluate, pct, set_verdict, won
 from naver_api import NaverAdsError, to_num
 
 BID_GRID = (0.7, 0.85, 1.0, 1.15, 1.3)
@@ -16,9 +16,6 @@ MAX_BID_OPT = 60          # 고객사당 입찰가 최적화할 키워드 수 (�
 LOW_QI = 3                # 품질지수(1~7 막대) 이 이하면 낮음
 BUDGET_STOP_HOUR = 21     # 이 시각 전에 광고가 멈췄으면 '예산 소진'
 
-
-def _r10(v: float) -> int:
-    return int(max(70, round(v / 10) * 10))
 
 
 # ───────── 1. 이익이 가장 큰 입찰가 ─────────
@@ -79,7 +76,7 @@ def optimize_bids(api, cid: str, items: list[Item], s: Settings, diagnostics: li
         vpc = value_per_click(it, s)
         if vpc <= 0:
             continue
-        bids = sorted({_r10(it.bid * g) for g in BID_GRID})
+        bids = sorted({int(bid_in_range(it.bid, g)) for g in BID_GRID})
         try:
             est = api.performance(cid, it.id, bids)
         except NaverAdsError:

@@ -335,6 +335,15 @@ def analyze(items: list[Item], s: Settings) -> dict:
     }
 
 
+def bid_in_range(bid: float, factor: float) -> float:
+    """지금 입찰가 × factor 를 10원 단위로. 반올림해도 ±30% 와 최소 70원을 넘지 않음
+    (예: 90원 × 1.3 = 117 → 120 은 +33% 라 110 으로)."""
+    import math
+    lo = max(70, math.ceil(bid * 0.7 / 10) * 10)
+    hi = max(lo, math.floor(bid * 1.3 / 10) * 10)
+    return float(min(hi, max(lo, round(bid * factor / 10) * 10)))
+
+
 def won(n: float) -> str:
     return f"{round(n):,}원"
 
