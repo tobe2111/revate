@@ -20,7 +20,7 @@
 
 ## 네이버 광고 AI 리포트 (매일 자동)
 대행사 계정의 모든 광고주 네이버 검색광고 성과를 매일 아침 가져와 분석하고, Claude AI 코멘트와 함께 **고객사 전용 대시보드**와 **아침 메일**로 보냅니다. 광고 설정은 바꾸지 않고 추천만 합니다.
-- 코드: `naverads/` (수집·분석·메일), `dashboard/` (Cloudflare 대시보드·관리자 페이지)
+- 코드: `naverads/` (수집·분석·메일). 고객사 대시보드·관리 화면은 유어팀 홈페이지(`tobe2111/website`)의 `/ads`·`/super/ads`
 - 설정 방법: [`naverads/README.md`](naverads/README.md)
 
 ## URLs

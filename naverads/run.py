@@ -9,8 +9,8 @@
 
 필요한 GitHub Secrets
   NAVER_API_KEY, NAVER_SECRET_KEY, NAVER_CUSTOMER_ID   네이버 광고시스템 → 도구 → API 사용 관리 (대행사 계정)
-  DASHBOARD_URL      예) https://ads-report.xxx.workers.dev
-  DASHBOARD_TOKEN    관리자 비밀번호 (대시보드 ADMIN_TOKEN 과 같은 값)
+  DASHBOARD_URL      유어팀 홈페이지 주소 (예: https://ur-team.com)
+  DASHBOARD_TOKEN    홈페이지 운영사 콘솔 → 광고 자동화(/super/ads) 에서 발급한 연동 키
   SMTP_USER, SMTP_PASS, REPORT_TO   (제휴 메일과 같은 값)
   ANTHROPIC_API_KEY  (없으면 AI 코멘트 없이 기본 요약만)
 선택
@@ -55,7 +55,7 @@ def env(name: str, required: bool = True) -> str:
 
 
 class Dashboard:
-    """대시보드(Cloudflare Worker)의 관리자 API."""
+    """유어팀 홈페이지의 광고 자동화 연동 API (/ads/api)."""
 
     def __init__(self, url: str, token: str):
         self.url, self.token = url.rstrip("/"), token
@@ -75,7 +75,8 @@ class Dashboard:
                 if e.code >= 500 and attempt < 2:
                     time.sleep(3)
                     continue
-                raise RuntimeError(f"대시보드 {method} {path.split('/')[2] if path.count('/') > 1 else path} → HTTP {e.code}") from None
+                raise RuntimeError(f"홈페이지 {method} {path.split('/')[3] if path.count('/') > 2 else path} → HTTP {e.code}"
+                                   + (" (연동 키를 확인하세요)" if e.code == 401 else "")) from None
             except urllib.error.URLError:
                 if attempt < 2:
                     time.sleep(3)
@@ -83,10 +84,10 @@ class Dashboard:
                 raise
 
     def sync_clients(self, clients: list[dict]) -> dict:
-        return self.call("POST", "/api/clients/sync", {"clients": clients})
+        return self.call("POST", "/ads/api/clients/sync", {"clients": clients})
 
     def put_report(self, cid: str, report: dict) -> None:
-        self.call("PUT", f"/api/reports/{cid}", report)
+        self.call("PUT", f"/ads/api/reports/{cid}", report)
 
 
 def main() -> None:
@@ -144,7 +145,7 @@ def main() -> None:
                 continue
 
             dash.put_report(client["id"], report)
-            link = f"{dash.url}/r/{conf.get('token', '')}"
+            link = f"{dash.url}/ads/r/{conf.get('token', '')}"
             emails = [e.strip() for e in str(conf.get("email", "")).replace(";", ",").split(",") if e.strip()]
             if mode == "test":
                 emails = [report_to] if report_to else []
@@ -168,7 +169,7 @@ def main() -> None:
             f.write("```\n" + summary + "\n```\n")
     if mailer and report_to and mode == "send":
         try:
-            body = summary + (f"\n\n관리자 페이지: {dash.url}/admin" if dash else "")
+            body = summary + (f"\n\n관리 화면: {dash.url}/super/ads" if dash else "")
             mailer.send(message(report_to, f"[광고 리포트 결과] {today}", f"<pre>{body}</pre>", body), [report_to])
         except Exception as e:
             log(f"보고 메일 실패 {type(e).__name__}")
