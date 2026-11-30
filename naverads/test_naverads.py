@@ -1536,6 +1536,50 @@ class ConsultTest(unittest.TestCase):
                 except SystemExit:
                     pass
 
+    def test_review_fixes(self):
+        """독립 검토에서 확인된 7가지 — 다시 생기지 않게."""
+        import tempfile
+        from consult import consult, find_header, COLS, GFA_COLS, to_markdown
+        # 2. 네이버: 장바구니 열을 구매로 잡지 않음
+        h = [["장바구니 전환수", "구매완료 전환수", "장바구니 전환매출액", "구매완료 전환매출액", "클릭수", "총비용"]]
+        _, col = find_header(h, COLS, ("clk", "cost"))
+        self.assertEqual((col["conv"], col["sales"]), (1, 3))
+        self.assertNotIn("allSales", col)
+        # 3. GFA: 평균클릭비용을 클릭으로 잡지 않음
+        _, col = find_header([["노출", "평균클릭비용(VAT포함,원)", "클릭", "총 비용"]], GFA_COLS, ("clk", "cost"))
+        self.assertEqual(col["clk"], 2)
+        with tempfile.TemporaryDirectory() as tmp:
+            # 4. 쿠팡 화면 ROAS 는 부가세 전 비용 기준 → 화면 420%(손익분기 400% 넘음)인데 실제 손해면 '숨은 손실'
+            cp = [["날짜", "캠페인명", "광고집행 상품명", "키워드", "노출수", "클릭수", "광고비",
+                   "총 전환매출액(14일)", "직접 전환매출액(14일)"]]
+            cp += [[f"202611{d + 1:02d}", "c", "상품", "kw", 1000, 50, 10000, 42000, 20000] for d in range(10)]
+            r = consult(self._csv(tmp, "c.csv", cp), 25)
+            self.assertIn("화면 ROAS 420%", to_markdown(r))
+            self.assertEqual([x["name"] for x in r["hiddenLoss"]], ["kw"])
+            # 5. 실제 결제와 비교는 화면 매출로
+            nav = [["캠페인", "키워드", "클릭수", "총비용(VAT포함,원)", "직접전환매출액", "총전환매출액"],
+                   ["c", "k", 100, 100000, 300000, 1000000]]
+            st = self._csv(tmp, "s.csv", [["주문상태", "결제금액"], ["구매확정", 800000]])
+            md = to_markdown(consult(self._csv(tmp, "n.csv", nav), 25, sales_path=st))
+            self.assertIn("실제 결제의 125%", md)
+            self.assertIn("허수 확실", md)
+            # 6. '기간' 이 범위면 1일로 보지 않음
+            rng = [["기간", "키워드", "클릭수", "총비용", "전환매출액"], ["2024.01.01 ~ 2024.01.31", "k", 100, 50000, 300000]]
+            r = consult(self._csv(tmp, "p.csv", rng), 25)
+            self.assertEqual(r["period"], {"since": "2024-01-01", "until": "2024-01-31", "days": 31})
+            self.assertIsNone(r["trend"])
+            # 7. 전환 추적이 없으면 '매체에서 매출 0' 경고를 내지 않음
+            ef = [["매체이름", "키워드", "클릭수", "총비용"], ["콘텐츠 매체 블로그", "k", 50, 30000], ["네이버 통합검색", "j", 50, 30000]]
+            r = consult(self._csv(tmp, "e.csv", ef), 25)
+            self.assertEqual(r["mode"], "efficiency")
+            self.assertFalse([x for x in r["insights"] if x["type"] == "media"])
+            # 1. 매출 열 구성이 다른 파일은 섞지 않음
+            a = self._csv(tmp, "a.csv", [["키워드", "클릭수", "총비용", "직접전환매출액", "총전환매출액"], ["k", 10, 1000, 100, 500]])
+            b = self._csv(tmp, "b.csv", [["키워드", "클릭수", "총비용", "전환매출액"], ["k", 10, 1000, 500]])
+            with self.assertRaises(SystemExit) as e:
+                consult([a, b], 25)
+            self.assertIn("매출 열 구성", str(e.exception))
+
     def test_missing_columns_explains(self):
         import tempfile
         from consult import consult
