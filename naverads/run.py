@@ -214,6 +214,11 @@ def main() -> None:
                 continue
 
             dash.put_report(client["id"], report)
+            auto_line = ""
+            if mode == "send" and conf.get("autopilot"):          # 자동 운영(마케터 모드) — 실제 발송 때만, test 는 계정을 안 바꿈
+                auto_line = run_autopilot(dash, client["id"])
+                if auto_line:
+                    lines = [auto_line] + list(lines)
             link = f"{dash.url}/ads/r/{conf.get('token', '')}"
             emails = [e.strip() for e in str(conf.get("email", "")).replace(";", ",").split(",") if e.strip()]
             if mode == "test":
@@ -252,7 +257,7 @@ def main() -> None:
                     time.sleep(3)
                 else:
                     note += " · 월간 보고서 저장"
-            results.append(f"{n}번째: 대시보드 갱신 · {note}"
+            results.append(f"{n}번째: 대시보드 갱신 · {note}" + (" · 자동 운영" if auto_line else "")
                            + (f" · 이상 신호 {alert_n}건" if alert_n else "")
                            + (" · 전환 추적 없음" if report.get("mode") == "efficiency" else ""))
         except Exception as e:  # 한 고객 실패가 전체를 멈추지 않게
@@ -301,6 +306,33 @@ def auto_tune(dash, configs: dict, today: dt.date) -> None:
             except Exception as e:  # noqa: BLE001
                 log(f"기준값 저장 실패 ({type(e).__name__})")
     log(f"기준값 자동 조정: 측정된 조치 {sum(1 for a in acts if a.get('after'))}건, 조정된 고객 {changed}곳")
+
+
+AUTOPILOT_TASKS = (("undo", "역효과 난 조치 되돌림"), ("bids", "입찰가 조정"), ("abtest", "진 광고 문구 끔"),
+                   ("negatives", "제외 키워드 등록"))
+
+
+def run_autopilot(dash, cid: str) -> str:
+    """홈페이지의 자동 운영을 일마다 한 번씩 부름 (네이버 호출 한도 때문에 나눔). 한 일을 한 줄로 돌려줌.
+    무엇을 할지·안전장치(±30%·7일·대조군·이상 신호 날 쉼)는 홈페이지가 판단. 로그에는 개수만."""
+    done, rest = [], []
+    for task, label in AUTOPILOT_TASKS:
+        try:
+            r = dash.call("POST", f"/ads/api/autopilot/{cid}/{task}") or {}
+        except Exception as e:  # noqa: BLE001 — 한 가지가 실패해도 나머지는 계속
+            log(f"  자동 운영 {task} 실패 {type(e).__name__}")
+            continue
+        if r.get("skipped") and "이상 신호" in str(r["skipped"]):
+            return "자동 운영: 오늘은 이상 신호가 있어 아무것도 바꾸지 않았습니다."
+        if r.get("done"):
+            done.append(f"{label} {len(r['done'])}개")
+        if r.get("remaining"):
+            rest.append(f"입찰가 {r['remaining']}개는 다음 실행 때")
+    log(f"  자동 운영: {', '.join(done) or '바꿀 것 없음'}")
+    if not done:
+        return ""
+    return "자동 운영이 오늘 한 일: " + ", ".join(done) + (f" ({', '.join(rest)})" if rest else "") \
+        + ". 대시보드의 조치 기록에서 확인하고 되돌릴 수 있습니다."
 
 
 def alimtalk_lines(report: dict, lines: list[str]) -> list[str]:
