@@ -951,6 +951,26 @@ class OptimizeTest(unittest.TestCase):
         self.assertIn("원목침대", out[0]["detail"])
         self.assertIn("소파", out[0]["detail"])
 
+    def test_negative_candidates_are_careful(self):
+        from insights import negative_candidates
+        s = Settings(margin=40, vat=False)
+        names = {"g1": ("c", "침대"), "g2": ("c", "중고침대")}
+        def kw(name, gid, verdict, cost):
+            return {"name": name, "level": "keyword", "adgroup": names[gid][1], "adgroupId": gid, "verdict": verdict, "cost": cost}
+        # g1: 광고비 대부분이 잘 되는 키워드 — 감액 키워드 하나 있다고 '나쁜 그룹'이 아님
+        items = [kw("원목침대", "g1", "증액", 90000), kw("철제침대", "g1", "감액", 10000),
+                 kw("중고침대", "g2", "감액", 50000), kw("침대매트", "g2", "중단 검토", 50000)]
+        terms = [{"adgroup": "g1", "term": "침대 프레임 추천", "imp": 100, "clk": 5, "cost": 3000},
+                 {"adgroup": "g2", "term": "원목침대 퀸", "imp": 100, "clk": 5, "cost": 3000},     # 잘 되는 키워드 포함
+                 {"adgroup": "g2", "term": "침대 쿠션", "imp": 100, "clk": 5, "cost": 3000},
+                 {"adgroup": "g2", "term": "중고 침대 매입", "imp": 100, "clk": 5, "cost": 3000},   # 업체가 '중고'를 삼
+                 {"adgroup": "g1", "term": "침대 무료 나눔", "imp": 100, "clk": 2, "cost": 1000}]
+        got = {n["term"]: n for n in negative_candidates(terms, items, names, s)}
+        self.assertEqual(set(got), {"침대 쿠션", "침대 무료 나눔", "중고 침대 매입"})
+        self.assertEqual(got["침대 무료 나눔"]["kind"], "junk")
+        self.assertEqual(got["침대 쿠션"]["kind"], "review")
+        self.assertEqual(got["중고 침대 매입"]["kind"], "review")      # '중고'는 업체가 사는 말 → 자동 등록 대상(junk)이 아님
+
     def test_ab_tests_do_not_mix_same_named_groups(self):
         from optimize import ab_tests
         ads = [{"adId": "a", "adgroup": "기본 그룹", "adgroupId": "grp-1", "campaign": "c1", "headline": "A", "imp": 5000, "clk": 300},

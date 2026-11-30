@@ -144,23 +144,39 @@ def negative_candidates(terms: list[dict], items: list[dict], group_names: dict[
         for f in ("imp", "clk", "cost"):
             a[f] += t[f]
     keywords = {i["name"].replace(" ", "") for i in items if i["level"] == "keyword"}
-    # 광고그룹은 이름이 아니라 ID 로 (다른 캠페인의 같은 이름 '기본 그룹'이 섞이지 않게)
-    bad_groups = {i.get("adgroupId") or i["adgroup"] for i in items if i["verdict"] in ("중단 검토", "감액")}
+    kw_text = " ".join(i["name"].lower() for i in items if i["level"] == "keyword")
+    # 업체가 일부러 사는 말은 '살 사람 아님'이 아님 — 중고 매장의 '중고', DIY 키트 판매처의 '만들기' 등
+    junk_words = [w for w in JUNK_WORDS if w.lower() not in kw_text]
+    # 광고그룹은 이름이 아니라 ID 로 (다른 캠페인의 같은 이름 '기본 그룹'이 섞이지 않게).
+    # '나쁜 그룹' = 그 그룹 광고비의 절반 넘게가 감액·중단 검토 키워드에서 나감 (키워드 하나만 감액이어도 나쁜 그룹으로 보던 것을 고침)
+    g_cost: dict[str, list[float]] = {}
+    for i in items:
+        if i["level"] != "keyword":
+            continue
+        g = g_cost.setdefault(i.get("adgroupId") or i["adgroup"], [0.0, 0.0])
+        g[0] += i.get("cost", 0)
+        if i["verdict"] in ("중단 검토", "감액"):
+            g[1] += i.get("cost", 0)
+    bad_groups = {gid for gid, (tot, bad) in g_cost.items() if tot > 0 and bad / tot > 0.5}
+    good_kw = [i["name"].replace(" ", "").lower() for i in items
+               if i["level"] == "keyword" and i["verdict"] in ("증액", "유지")]
     out = []
     for (gid, term), a in acc.items():
         if a["clk"] <= 0:
             continue
         camp, gname = group_names.get(gid, ("", ""))
-        junk = next((w for w in JUNK_WORDS if w in term), None)
-        reason = None
+        junk = next((w for w in junk_words if w.lower() in term.lower()), None)
+        reason, kind = None, ""
+        squashed = term.replace(" ", "").lower()
         if junk:
-            reason = f"'{junk}'(이)가 들어간 검색어 — 살 사람이 아닐 가능성이 큼"
-        elif gid in bad_groups and term.replace(" ", "") not in keywords and a["clk"] >= 3:
-            reason = "성과가 나쁜 광고그룹에서 등록하지 않은 검색어로 클릭이 남"
+            reason, kind = f"'{junk}'(이)가 들어간 검색어 — 살 사람이 아닐 가능성이 큼", "junk"
+        elif gid in bad_groups and squashed not in keywords and a["clk"] >= 3 \
+                and not any(k and k in squashed for k in good_kw):   # 잘 되는 키워드가 들어간 검색어는 막지 않음
+            reason, kind = "성과가 나쁜 광고그룹에서 등록하지 않은 검색어로 클릭이 남 (검색어별 구매 수는 네이버가 주지 않아 사람이 확인)", "review"
         if reason:
             cost = a["cost"] * (1.1 if s.vat else 1)
             out.append({"term": term, "campaign": camp, "adgroup": gname, "adgroupId": gid, "cost": round(cost),
-                        "clk": round(a["clk"]), "reason": reason})
+                        "clk": round(a["clk"]), "reason": reason, "kind": kind})
     out.sort(key=lambda x: x["cost"], reverse=True)
     return out[:30]
 
