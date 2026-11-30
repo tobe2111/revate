@@ -1,0 +1,193 @@
+#!/usr/bin/env python3
+"""네이버 광고 AI 리포트 — 매일 자동 실행 (GitHub Actions).
+
+  1) 대행사 API 키로 관리 중인 광고주 목록을 가져와 대시보드(관리자 페이지)에 등록
+  2) 관리자 페이지에서 '발송 켜짐'인 고객사마다 최근 14일 성과를 모아 분석
+  3) Claude 가 쉬운 말로 코멘트 작성 (분석·추천만, 광고는 바꾸지 않음)
+  4) 고객사 전용 대시보드에 올리고, 아침 메일 발송
+  5) 대표님께 결과 보고 메일
+
+필요한 GitHub Secrets
+  NAVER_API_KEY, NAVER_SECRET_KEY, NAVER_CUSTOMER_ID   네이버 광고시스템 → 도구 → API 사용 관리 (대행사 계정)
+  DASHBOARD_URL      예) https://ads-report.xxx.workers.dev
+  DASHBOARD_TOKEN    관리자 비밀번호 (대시보드 ADMIN_TOKEN 과 같은 값)
+  SMTP_USER, SMTP_PASS, REPORT_TO   (제휴 메일과 같은 값)
+  ANTHROPIC_API_KEY  (없으면 AI 코멘트 없이 기본 요약만)
+선택
+  MODE   send(기본) | dry-run(분석만, 업로드·메일 없음) | test(메일을 모두 REPORT_TO 로)
+  ONLY   특정 고객 번호만 실행 (쉼표로 여러 개)
+
+공개 저장소이므로 로그에는 고객사 이름·번호·금액을 남기지 않습니다(순번과 개수만).
+"""
+
+from __future__ import annotations
+
+import datetime as dt
+import json
+import os
+import sys
+import time
+import traceback
+import urllib.error
+import urllib.request
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from ai import write_comment                      # noqa: E402
+from analyze import Settings, rule_summary         # noqa: E402
+from collect import build_report                   # noqa: E402
+from mailer import Mailer, build_html, build_text, message   # noqa: E402
+from naver_api import NaverAds, NaverAdsError      # noqa: E402
+
+KST = dt.timezone(dt.timedelta(hours=9))
+
+
+def log(msg: str) -> None:
+    print(f"[{dt.datetime.now(KST):%H:%M:%S}] {msg}", flush=True)
+
+
+def env(name: str, required: bool = True) -> str:
+    v = os.environ.get(name, "").strip()
+    if required and not v:
+        sys.exit(f"환경변수 {name} 가 없습니다. GitHub → Settings → Secrets 에 넣어주세요.")
+    return v
+
+
+class Dashboard:
+    """대시보드(Cloudflare Worker)의 관리자 API."""
+
+    def __init__(self, url: str, token: str):
+        self.url, self.token = url.rstrip("/"), token
+
+    def call(self, method: str, path: str, body=None):
+        data = json.dumps(body, ensure_ascii=False).encode() if body is not None else None
+        req = urllib.request.Request(self.url + path, data=data, method=method, headers={
+            "Authorization": f"Bearer {self.token}", "Content-Type": "application/json",
+            "User-Agent": "ads-report-bot",
+        })
+        for attempt in range(3):
+            try:
+                with urllib.request.urlopen(req, timeout=60) as r:
+                    raw = r.read().decode()
+                    return json.loads(raw) if raw else None
+            except urllib.error.HTTPError as e:
+                if e.code >= 500 and attempt < 2:
+                    time.sleep(3)
+                    continue
+                raise RuntimeError(f"대시보드 {method} {path.split('/')[2] if path.count('/') > 1 else path} → HTTP {e.code}") from None
+            except urllib.error.URLError:
+                if attempt < 2:
+                    time.sleep(3)
+                    continue
+                raise
+
+    def sync_clients(self, clients: list[dict]) -> dict:
+        return self.call("POST", "/api/clients/sync", {"clients": clients})
+
+    def put_report(self, cid: str, report: dict) -> None:
+        self.call("PUT", f"/api/reports/{cid}", report)
+
+
+def main() -> None:
+    mode = os.environ.get("MODE", "send").strip() or "send"
+    if mode not in ("send", "dry-run", "test"):
+        sys.exit(f"MODE 는 send / dry-run / test 중 하나여야 합니다: {mode}")
+    today = dt.datetime.now(KST).date()
+    log(f"시작 — 모드 {mode}, 기준일 {today}")
+
+    api = NaverAds(env("NAVER_API_KEY"), env("NAVER_SECRET_KEY"), env("NAVER_CUSTOMER_ID"))
+    try:
+        clients = api.clients()
+    except NaverAdsError as e:
+        sys.exit(f"네이버 API 접속 실패 ({e.status}). API 키·비밀키·고객번호(대행사 계정)를 확인해주세요.")
+    log(f"관리 중인 광고주 {len(clients)}곳")
+
+    dash = None
+    configs: dict[str, dict] = {}
+    if mode != "dry-run":
+        dash = Dashboard(env("DASHBOARD_URL"), env("DASHBOARD_TOKEN"))
+        res = dash.sync_clients(clients) or {}
+        configs = res.get("clients", {})
+        log(f"대시보드 등록: 새 고객 {res.get('added', 0)}곳 · 발송 켜짐 {sum(1 for c in configs.values() if c.get('enabled'))}곳")
+        targets = [c for c in clients if configs.get(c["id"], {}).get("enabled")]
+    else:
+        targets = clients[:3]   # 미리보기: 앞의 3곳만 분석
+
+    only = {x.strip() for x in os.environ.get("ONLY", "").split(",") if x.strip()}
+    if only:
+        targets = [c for c in targets if c["id"] in only]
+
+    mailer = None
+    if mode != "dry-run":
+        mailer = Mailer(env("SMTP_USER"), env("SMTP_PASS"))
+    report_to = env("REPORT_TO", required=False)
+
+    results = []
+    for n, client in enumerate(targets, 1):
+        conf = configs.get(client["id"], {})
+        s = Settings.from_dict(conf)
+        client = {**client, "name": conf.get("name") or client["name"]}
+        try:
+            before = api.calls
+            report = build_report(api, client, s, today)
+            report["summary"] = rule_summary({**report, "items": _items(report)}, s, "키워드")
+            comment = write_comment(report) if mode != "dry-run" else None
+            report["aiComment"] = comment or ""
+            lines = comment.splitlines() if comment else report["summary"]
+            log(f"{n}번째: 분석 완료 (항목 {report['itemCount']}개, API {api.calls - before}회, AI {'O' if comment else 'X'})")
+
+            if mode == "dry-run":
+                results.append(f"{n}번째: 미리보기 OK — 항목 {report['itemCount']}개")
+                if n == 1:
+                    Path("dry-run-report.json").write_text(json.dumps(report, ensure_ascii=False, indent=1))
+                continue
+
+            dash.put_report(client["id"], report)
+            link = f"{dash.url}/r/{conf.get('token', '')}"
+            emails = [e.strip() for e in str(conf.get("email", "")).replace(";", ",").split(",") if e.strip()]
+            if mode == "test":
+                emails = [report_to] if report_to else []
+            if emails and report["totals"]["cost"] > 0:
+                subj = f"[광고 리포트] {client['name']} 님 · {today:%m월 %d일}"
+                mailer.send(message(", ".join(emails), subj, build_html(report, link, lines),
+                                    build_text(report, link, lines)), emails)
+                results.append(f"{n}번째: 대시보드 갱신 + 메일 {len(emails)}통")
+                time.sleep(3)
+            else:
+                results.append(f"{n}번째: 대시보드 갱신 (메일 생략: {'주소 없음' if not emails else '광고비 0'})")
+        except Exception as e:  # 한 고객 실패가 전체를 멈추지 않게
+            log(f"{n}번째: 실패 {type(e).__name__}")
+            traceback.print_exc(limit=2)
+            results.append(f"{n}번째: 실패 ({type(e).__name__}: {str(e)[:120]})")
+
+    summary = f"네이버 광고 리포트 {today} — 대상 {len(targets)}곳\n" + "\n".join(results)
+    print("\n" + summary)
+    if os.environ.get("GITHUB_STEP_SUMMARY"):
+        with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as f:
+            f.write("```\n" + summary + "\n```\n")
+    if mailer and report_to and mode == "send":
+        try:
+            body = summary + (f"\n\n관리자 페이지: {dash.url}/admin" if dash else "")
+            mailer.send(message(report_to, f"[광고 리포트 결과] {today}", f"<pre>{body}</pre>", body), [report_to])
+        except Exception as e:
+            log(f"보고 메일 실패 {type(e).__name__}")
+    if mailer:
+        mailer.close()
+    if targets and all("실패" in r for r in results):
+        sys.exit(1)
+
+
+def _items(report: dict):
+    """보고서 dict 의 items 를 rule_summary 가 쓰는 객체 형태로."""
+    from analyze import Item
+    out = []
+    for d in report["items"]:
+        it = Item(id=d["id"], name=d["name"], level=d["level"], campaign=d["campaign"])
+        it.cost, it.verdict = d["cost"], d["verdict"]
+        out.append(it)
+    return out
+
+
+if __name__ == "__main__":
+    main()

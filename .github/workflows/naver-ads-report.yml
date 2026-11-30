@@ -1,0 +1,105 @@
+name: 네이버 광고 AI 리포트
+
+on:
+  schedule:
+    # 매일 한국시간 07:20 (UTC 22:20 전날). GitHub 예약이 가끔 건너뛰어 08:20 에 예비 실행.
+    # 하루에 한 번만 실제로 보내고, 예비 실행은 "오늘 이미 보냄"이면 건너뜀.
+    - cron: "20 22 * * *"
+    - cron: "20 23 * * *"
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "dry-run = 앞의 3곳 분석만(업로드·메일 없음) / test = 모든 메일을 보고 주소로 / send = 실제 발송"
+        required: true
+        default: dry-run
+        type: choice
+        options: [dry-run, test, send]
+      only:
+        description: "특정 고객 번호만 (비워두면 전체, 쉼표로 여러 개)"
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+  actions: write   # 하루 1회 표시(캐시) + 60일 무활동 시 예약 꺼짐 방지
+
+concurrency:
+  group: naver-ads-report
+  cancel-in-progress: false
+
+jobs:
+  report:
+    if: github.repository == 'tobe2111/revate'
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    env:
+      MODE: ${{ github.event_name == 'schedule' && 'send' || inputs.mode }}
+    steps:
+      - name: 오늘 날짜(한국시간)
+        id: day
+        run: echo "date=$(TZ=Asia/Seoul date +%F)" >> "$GITHUB_OUTPUT"
+
+      - name: 오늘 이미 보냈는지 확인
+        id: done
+        if: env.MODE == 'send'
+        uses: actions/cache/restore@v4
+        with:
+          path: .ads-sent-marker
+          key: naver-ads-sent-${{ steps.day.outputs.date }}
+          lookup-only: true
+
+      - name: 오늘은 이미 보냄 → 건너뜀
+        if: env.MODE == 'send' && steps.done.outputs.cache-hit == 'true'
+        run: echo "오늘(${{ steps.day.outputs.date }})은 이미 보냈습니다." >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/checkout@v4
+        if: steps.done.outputs.cache-hit != 'true'
+        with:
+          sparse-checkout: naverads
+
+      - uses: actions/setup-python@v5
+        if: steps.done.outputs.cache-hit != 'true'
+        with:
+          python-version: "3.12"
+
+      - name: 준비
+        if: steps.done.outputs.cache-hit != 'true'
+        run: pip install --quiet -r naverads/requirements.txt
+
+      - name: 테스트
+        if: steps.done.outputs.cache-hit != 'true'
+        run: python -m unittest naverads/test_naverads.py
+
+      - name: 리포트 만들기·보내기
+        id: run
+        if: steps.done.outputs.cache-hit != 'true'
+        env:
+          ONLY: ${{ inputs.only }}
+          NAVER_API_KEY: ${{ secrets.NAVER_API_KEY }}
+          NAVER_SECRET_KEY: ${{ secrets.NAVER_SECRET_KEY }}
+          NAVER_CUSTOMER_ID: ${{ secrets.NAVER_CUSTOMER_ID }}
+          DASHBOARD_URL: ${{ secrets.DASHBOARD_URL }}
+          DASHBOARD_TOKEN: ${{ secrets.DASHBOARD_TOKEN }}
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          AI_MODEL: ${{ vars.AI_MODEL }}
+          SMTP_USER: ${{ secrets.SMTP_USER }}
+          SMTP_PASS: ${{ secrets.SMTP_PASS }}
+          REPORT_TO: ${{ secrets.REPORT_TO }}
+        run: python naverads/run.py
+
+      - name: 오늘 보냄 표시
+        if: env.MODE == 'send' && steps.run.outcome == 'success'
+        run: echo "${{ steps.day.outputs.date }}" > .ads-sent-marker
+
+      - name: 오늘 보냄 표시 저장
+        if: env.MODE == 'send' && steps.run.outcome == 'success'
+        uses: actions/cache/save@v4
+        with:
+          path: .ads-sent-marker
+          key: naver-ads-sent-${{ steps.day.outputs.date }}
+
+      - name: 예약 유지 (60일 무활동 꺼짐 방지)
+        if: always() && github.event_name == 'schedule'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh api -X PUT "repos/${{ github.repository }}/actions/workflows/naver-ads-report.yml/enable" || true

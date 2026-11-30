@@ -1,0 +1,71 @@
+name: 광고 리포트 대시보드 배포
+
+on:
+  push:
+    branches: [main]
+    paths: ["dashboard/**", ".github/workflows/dashboard-deploy.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: dashboard-deploy
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    if: github.repository == 'tobe2111/revate'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: dashboard
+    env:
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+      KV_NAMESPACE_ID: ${{ vars.KV_NAMESPACE_ID }}
+      DASHBOARD_TOKEN: ${{ secrets.DASHBOARD_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: dashboard
+
+      - name: 설정값 확인
+        id: check
+        run: |
+          missing=""
+          [ -z "$CLOUDFLARE_API_TOKEN" ] && missing="$missing CLOUDFLARE_API_TOKEN(secret)"
+          [ -z "$CLOUDFLARE_ACCOUNT_ID" ] && missing="$missing CLOUDFLARE_ACCOUNT_ID(secret)"
+          [ -z "$KV_NAMESPACE_ID" ] && missing="$missing KV_NAMESPACE_ID(variable)"
+          [ -z "$DASHBOARD_TOKEN" ] && missing="$missing DASHBOARD_TOKEN(secret)"
+          if [ -n "$missing" ]; then
+            echo "아직 설정이 없어 배포를 건너뜁니다: $missing" | tee -a "$GITHUB_STEP_SUMMARY"
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+          elif [ ${#DASHBOARD_TOKEN} -lt 12 ]; then
+            echo "DASHBOARD_TOKEN 은 12자 이상이어야 합니다." | tee -a "$GITHUB_STEP_SUMMARY"; exit 1
+          else
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: actions/setup-node@v4
+        if: steps.check.outputs.ready == 'true'
+        with:
+          node-version: 22
+
+      - name: 준비
+        if: steps.check.outputs.ready == 'true'
+        run: |
+          npm ci --no-audit --no-fund
+          npx tsc --noEmit
+          sed -i "s/KV_NAMESPACE_ID_PLACEHOLDER/${KV_NAMESPACE_ID}/" wrangler.toml
+
+      - name: 배포
+        if: steps.check.outputs.ready == 'true'
+        run: |
+          npx wrangler deploy -c wrangler.toml 2>&1 | tee deploy.log
+          printf '%s' "$DASHBOARD_TOKEN" | npx wrangler secret put ADMIN_TOKEN -c wrangler.toml
+          url=$(grep -oE 'https://[a-zA-Z0-9.-]+\.workers\.dev' deploy.log | head -1)
+          echo "### 배포 완료" >> "$GITHUB_STEP_SUMMARY"
+          echo "대시보드 주소: $url (이 주소를 DASHBOARD_URL secret 에 넣어주세요)" >> "$GITHUB_STEP_SUMMARY"
+          echo "관리자 페이지: $url/admin" >> "$GITHUB_STEP_SUMMARY"

@@ -1,0 +1,11 @@
+name = "ads-report"
+main = "src/worker.ts"
+compatibility_date = "2026-02-26"
+
+# 고객사 설정·리포트 저장소 (Cloudflare → Storage & Databases → KV 에서 만든 ID)
+# GitHub Actions 배포 시 KV_NAMESPACE_ID 변수로 자동 교체됩니다.
+[[kv_namespaces]]
+binding = "REPORTS"
+id = "KV_NAMESPACE_ID_PLACEHOLDER"
+
+# ADMIN_TOKEN 은 비밀값이라 여기 적지 않습니다 (배포 워크플로가 secret 으로 넣음)

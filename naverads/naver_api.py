@@ -1,0 +1,143 @@
+"""네이버 검색광고 API 접속 (표준 라이브러리만 사용).
+
+대행사(관리 권한) 계정의 API 키 하나로 관리 중인 모든 광고주 계정을 조회합니다.
+  - 내 고객 목록:  GET /customer-links?type=MYCLIENTS   (X-Customer = 대행사 고객번호)
+  - 고객 계정 조회: 같은 API 키 + X-Customer = 고객 계정 번호
+문서: https://naver.github.io/searchad-apidoc/
+"""
+
+from __future__ import annotations
+
+import base64
+import hashlib
+import hmac
+import json
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+
+BASE_URL = "https://api.searchad.naver.com"
+STAT_FIELDS = ["impCnt", "clkCnt", "salesAmt", "ccnt", "convAmt", "avgRnk"]
+
+
+class NaverAdsError(RuntimeError):
+    def __init__(self, status: int, message: str):
+        super().__init__(f"HTTP {status}: {message}")
+        self.status = status
+
+
+def signature(secret: str, timestamp: str, method: str, uri: str) -> str:
+    """X-Signature = base64(HMAC-SHA256(secret, "{timestamp}.{METHOD}.{uri}")) — uri 는 물음표 앞 경로만."""
+    msg = f"{timestamp}.{method}.{uri}".encode()
+    return base64.b64encode(hmac.new(secret.encode(), msg, hashlib.sha256).digest()).decode()
+
+
+class NaverAds:
+    def __init__(self, api_key: str, secret: str, manager_id: str, *, min_interval: float = 0.12,
+                 opener=None):
+        self.api_key = api_key
+        self.secret = secret
+        self.manager_id = str(manager_id)
+        self.min_interval = min_interval
+        self._last = 0.0
+        self._open = opener or urllib.request.urlopen
+        self.calls = 0
+
+    # ───────── 기본 요청 ─────────
+    def request(self, method: str, path: str, customer_id: str | None = None,
+                params: dict | None = None, body=None, retries: int = 4):
+        query = ""
+        if params:
+            query = "?" + urllib.parse.urlencode(
+                {k: (json.dumps(v, separators=(",", ":"), ensure_ascii=False) if isinstance(v, (dict, list)) else v)
+                 for k, v in params.items() if v is not None})
+        data = json.dumps(body).encode() if body is not None else None
+        for attempt in range(retries + 1):
+            wait = self.min_interval - (time.time() - self._last)
+            if wait > 0:
+                time.sleep(wait)
+            ts = str(int(time.time() * 1000))
+            req = urllib.request.Request(BASE_URL + path + query, data=data, method=method, headers={
+                "Content-Type": "application/json; charset=UTF-8",
+                "X-Timestamp": ts,
+                "X-API-KEY": self.api_key,
+                "X-Customer": str(customer_id or self.manager_id),
+                "X-Signature": signature(self.secret, ts, method, path),
+            })
+            self._last = time.time()
+            self.calls += 1
+            try:
+                with self._open(req, timeout=60) as resp:
+                    raw = resp.read().decode("utf-8")
+                    return json.loads(raw) if raw else None
+            except urllib.error.HTTPError as e:
+                msg = e.read().decode("utf-8", "replace")[:300]
+                # 429(호출 과다)·5xx 는 잠깐 쉬고 다시
+                if (e.code == 429 or e.code >= 500) and attempt < retries:
+                    time.sleep(2 ** attempt + 1)
+                    continue
+                raise NaverAdsError(e.code, msg) from None
+            except (urllib.error.URLError, TimeoutError, ConnectionError) as e:
+                if attempt < retries:
+                    time.sleep(2 ** attempt + 1)
+                    continue
+                raise NaverAdsError(0, str(e)) from None
+
+    def get(self, path, customer_id=None, **params):
+        return self.request("GET", path, customer_id, params or None)
+
+    # ───────── 조회 ─────────
+    def clients(self) -> list[dict]:
+        """대행사가 관리하는 광고주 목록."""
+        rows = self.get("/customer-links", type="MYCLIENTS") or []
+        out = []
+        for r in rows:
+            cid = r.get("clientCustomerId") or r.get("customerId")
+            if cid:
+                out.append({"id": str(cid), "loginId": r.get("clientLoginId", ""),
+                            "name": r.get("clientName") or r.get("name") or r.get("clientLoginId", "")})
+        return out
+
+    def campaigns(self, cid: str) -> list[dict]:
+        return self.get("/ncc/campaigns", cid) or []
+
+    def adgroups(self, cid: str, campaign_id: str) -> list[dict]:
+        return self.get("/ncc/adgroups", cid, nccCampaignId=campaign_id) or []
+
+    def keywords(self, cid: str, adgroup_id: str) -> list[dict]:
+        return self.get("/ncc/keywords", cid, nccAdgroupId=adgroup_id) or []
+
+    def stats(self, cid: str, ids: list[str], since: str, until: str,
+              fields: list[str] = STAT_FIELDS, chunk: int = 100) -> dict[str, dict]:
+        """여러 대상(id)의 기간 성과. 날짜는 YYYY-MM-DD. {id: {impCnt:..}} 로 돌려줍니다."""
+        out: dict[str, dict] = {}
+        for i in range(0, len(ids), chunk):
+            part = ids[i:i + chunk]
+            res = self.get("/stats", cid, ids=",".join(part), fields=fields,
+                           timeRange={"since": since, "until": until}) or {}
+            for row in res.get("data", []) if isinstance(res, dict) else res:
+                if row.get("id"):
+                    out[row["id"]] = row
+        return out
+
+    def related_keywords(self, cid: str, hints: list[str]) -> list[dict]:
+        """연관 키워드와 월간 검색수 (힌트는 최대 5개)."""
+        hints = [h.replace(" ", "") for h in hints if h][:5]
+        if not hints:
+            return []
+        res = self.get("/keywordstool", cid, hintKeywords=",".join(hints), showDetail=1) or {}
+        return res.get("keywordList", [])
+
+
+def to_num(v) -> float:
+    """API 숫자 값. "< 10" 같은 문자열은 5로 봅니다."""
+    if isinstance(v, (int, float)):
+        return float(v)
+    s = str(v or "").replace(",", "").strip()
+    if s.startswith("<"):
+        return 5.0
+    try:
+        return float(s)
+    except ValueError:
+        return 0.0
