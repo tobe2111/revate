@@ -157,7 +157,7 @@
                             <span id="sentCount" class="text-sm text-gray-500"></span>
                             <button id="invoiceCheckBtn"
                                     class="text-sm text-emerald-700 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 rounded px-3 py-1.5 transition"
-                                    title="메일함에서 세금계산서 메일을 찾아 '계산서 수령'으로 자동 표시">
+                                    title="메일함에서 국세청 세금계산서 메일을 찾아 '계산서 수령'으로 자동 표시">
                                 <i class="fas fa-file-invoice mr-1"></i>계산서 확인
                             </button>
                             <button id="mailerBtn"
@@ -373,9 +373,10 @@ function sendMail(req) {
   return { ok: true, from: opts.from || Session.getEffectiveUser().getEmail() };
 }
 
-// 메일함에서 세금계산서 메일 찾기 (정산 월 다음 달 1일 이후 받은 메일)
+// 메일함에서 세금계산서 메일 찾기 (정산 월 다음 달 1일 이후 받은 메일, 다음 메일에서 전달된 것 포함)
 function checkInvoices(req) {
-  const query = '세금계산서 after:' + req.after + ' -in:sent';
+  // 국세청 전자세금계산서 메일: 보낸사람 '국세청', 제목 '받는회사 (발행회사->받는회사)' 형태
+  const query = '(국세청 OR hometax OR 세금계산서) after:' + req.after + ' -in:sent';
   const msgs = [];
   GmailApp.search(query, 0, 300).forEach(function (t) {
     t.getMessages().forEach(function (m) {
@@ -1773,7 +1774,7 @@ function checkInvoices(req) {
                 names.forEach(n => { setStatus(n, 'invoiced'); refreshSentUI(n); });
                 showToast(names.length
                     ? `✅ 계산서 ${names.length}건 확인: ${names.join(', ')}`
-                    : `아직 새로 확인된 계산서가 없습니다. (${after} 이후 '세금계산서' 메일 ${r.scanned}통 확인)`, 'ok');
+                    : `아직 새로 확인된 계산서가 없습니다. (${after} 이후 국세청 계산서 메일 ${r.scanned}통 확인)`, 'ok');
             } catch (err) {
                 showToast('❌ 계산서 확인 실패: ' + err.message, 'err');
             }
