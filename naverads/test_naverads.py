@@ -1475,6 +1475,27 @@ class ConsultTest(unittest.TestCase):
         self.assertIn("## 우리가구 님 네이버 검색광고 무료 진단", md)
         self.assertIn("쇼핑검색은 키워드를 직접 고르지 않아", md)
 
+    def test_gfa_prefers_purchase_completed_sales(self):
+        import tempfile
+        from consult import consult, to_markdown
+        rows = [["일자", "캠페인", "광고그룹", "소재", "노출", "클릭", "총비용", "총 전환매출액",
+                 "구매완료 전환수", "구매완료 전환매출액", "장바구니 전환 매출액"]]
+        for d in range(10):
+            rows.append([f"2026-11-{d + 1:02d}", "신규", "관심사", "배너A", 10000, 100, 20000, 500000, 1, 100000, 400000])
+        with tempfile.TemporaryDirectory() as tmp:
+            res = consult(self._csv(tmp, "g.csv", rows), 25)
+        self.assertEqual(res["platform"], "gfa")
+        self.assertEqual(res["totals"]["sales"], 10 * 100000)       # 장바구니 금액은 매출 아님
+        self.assertEqual(res["shownSales"], 10 * 500000)
+        self.assertEqual(res["salesBasis"], "구매완료 전환매출액")
+        md = to_markdown(res)
+        self.assertIn("장바구니", md)
+        self.assertIn("'구매완료 전환매출액' 열 기준", md)
+        only_total = [r[:8] for r in rows]
+        with tempfile.TemporaryDirectory() as tmp:
+            res2 = consult(self._csv(tmp, "g2.csv", only_total), 25)
+        self.assertIn("구매완료 전환매출액'을 추가해", to_markdown(res2))
+
     def test_missing_columns_explains(self):
         import tempfile
         from consult import consult

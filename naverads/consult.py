@@ -62,10 +62,13 @@ GFA_COLS = {
     "imp": [(["노출"], ["률", "율", "당", "점유"])],
     "clk": [(["클릭"], ["률", "율", "당", "전환", "후"])],
     "cost": [(["총비용"], []), (["집행금액"], []), (["소진금액"], []), (["광고비"], ["수익률"]), (["비용"], ["당", "률", "율"])],
-    "conv": [(["클릭", "전환수"], []), (["클릭후", "전환"], ["매출", "률", "율"]), (["전환수"], ["조회", "뷰", "률", "율"])],
-    "sales": [(["클릭", "전환매출"], []), (["클릭후", "매출"], [])],
-    "viewSales": [(["조회", "전환매출"], []), (["뷰", "전환매출"], []), (["조회후", "매출"], [])],
-    "allSales": [(["전환매출"], ["클릭", "조회", "뷰"]), (["구매", "매출"], ["클릭", "조회", "뷰"])],
+    # '총 전환매출액'에는 장바구니 담기 금액·회원가입 가치까지 합산될 수 있음 → '구매완료' 열이 있으면 그걸 인정 매출로
+    "conv": [(["구매완료", "클릭", "전환수"], []), (["구매완료", "전환수"], ["조회", "뷰"]), (["클릭", "전환수"], ["장바구니"]),
+             (["클릭후", "전환"], ["매출", "률", "율", "장바구니"]), (["전환수"], ["조회", "뷰", "률", "율", "장바구니"])],
+    "sales": [(["구매완료", "클릭", "전환매출"], []), (["구매완료", "전환매출"], ["조회", "뷰"]), (["구매완료", "매출"], ["조회", "뷰"]),
+              (["클릭", "전환매출"], ["장바구니"]), (["클릭후", "매출"], ["장바구니"])],
+    "viewSales": [(["조회", "전환매출"], ["장바구니"]), (["뷰", "전환매출"], ["장바구니"]), (["조회후", "매출"], ["장바구니"])],
+    "allSales": [(["총전환매출"], []), (["전환매출"], ["클릭", "조회", "뷰", "구매완료", "장바구니"])],
 }
 
 
@@ -73,7 +76,10 @@ def detect_platform(rows: list[list]) -> str:
     heads = [norm(h) for r in rows[:30] for h in r if h]
     if any("전환매출" in h and "14" in h for h in heads):
         return "coupang"
-    gfa_sign = any(w in h for h in heads for w in ("조회후", "뷰스루", "집행금액", "소진금액", "게재위치", "연령", "성별"))
+    gfa_sign = (any(w in h for h in heads for w in ("조회후", "뷰스루", "집행금액", "소진금액", "게재위치", "연령", "성별",
+                                                    "구매완료", "장바구니"))
+                or ("클릭" in heads and "클릭수" not in heads))      # GFA 는 '클릭', 검색광고는 '클릭수'
+
     if gfa_sign and not any("키워드" in h or "평균노출순위" in h for h in heads):
         return "gfa"
     return "naver"
@@ -187,10 +193,10 @@ def is_total_row(row: list) -> bool:
     return any(re.fullmatch(r"(합계|총계|전체|총합계|total|sum)(\s*[:：].*)?", str(c or "").strip(), re.I) for c in row[:5])
 
 
-def load_report(path) -> dict:
+def load_report(path, platform: str | None = None) -> dict:
     """보고서 하나 또는 여러 개(기간·기기별로 나눠 받은 경우)를 합쳐 읽음."""
     if isinstance(path, (list, tuple)):
-        parts = [load_report(p) for p in path]
+        parts = [load_report(p, platform) for p in path]
         out = parts[0]
         for p in parts[1:]:
             pairs = [(out["items"], p["items"]), (out["daily"], p["daily"])]
@@ -206,10 +212,12 @@ def load_report(path) -> dict:
                 raise SystemExit("보고서마다 비용 열의 부가세 포함 여부가 다릅니다. 같은 형식으로 받아주세요.")
             out["columns"] = sorted(set(out["columns"]) | set(p["columns"]))
             out["types"].update(p["types"])
+            if p["salesBasis"] != out["salesBasis"]:
+                out["salesBasis"] += f" / {p['salesBasis']}"
             out["level"] = "keyword" if "keyword" in out["columns"] else out["level"]
         return out
     rows = read_rows(path)
-    platform = detect_platform(rows)
+    platform = platform or detect_platform(rows)
     coupang = platform == "coupang"
     hi, col = find_header(rows, {"coupang": COUPANG_COLS, "gfa": GFA_COLS, "naver": COLS}[platform], ("clk", "cost"))
     if "keyword" not in col and "adgroup" not in col and "campaign" not in col:
@@ -266,9 +274,10 @@ def load_report(path) -> dict:
             dv = segments.setdefault(kind, {}).setdefault(v, {"salesAmt": 0.0, "clkCnt": 0.0, "ccnt": 0.0, "convAmt": 0.0})
             dv["salesAmt"] += cost; dv["clkCnt"] += clk; dv["ccnt"] += rec["conv"]; dv["convAmt"] += sales
     level = "keyword" if "keyword" in col else "adgroup"
-    return {"items": items, "daily": daily, "segments": segments, "level": level, "vatIncluded": vat_included,
+    sales_head = str(rows[hi][col["sales"]] if "sales" in col else rows[hi][col["allSales"]] if "allSales" in col else "").strip()
+    return {"salesBasis": sales_head,"items": items, "daily": daily, "segments": segments, "level": level, "vatIncluded": vat_included,
             "platform": platform, "types": types,
-            "hasDirect": "sales" in col and ("allSales" in col or "viewSales" in col),
+            "hasDirect": "sales" in col and ("allSales" in col or "viewSales" in col or platform == "gfa"),
             "columns": sorted(col)}
 
 
@@ -421,12 +430,12 @@ def first_actions(a: dict) -> list[str]:
 
 
 def consult(report_path, margin: float, *, organic: float = 0, name: str = "", terms_path: str = "",
-            sales_path: str = "", brand_words: list[str] | None = None) -> dict:
+            sales_path: str = "", brand_words: list[str] | None = None, platform: str | None = None) -> dict:
     if not 0 < margin < 100:
         raise SystemExit("순마진율은 0보다 크고 100보다 작은 % 로 넣어주세요 (예: 25).")
     if not 0 <= organic < 100:
         raise SystemExit("광고 없이도 샀을 구매 비율은 0~99 % 로 넣어주세요.")
-    rep = load_report(report_path)
+    rep = load_report(report_path, platform)
     if not rep["items"]:
         raise SystemExit("보고서에 숫자가 있는 줄이 없습니다. 기간을 넓히거나 '키워드' 단위로 다시 받아주세요.")
     sales_info = load_sales(sales_path) if sales_path else None
@@ -536,7 +545,7 @@ def consult(report_path, margin: float, *, organic: float = 0, name: str = "", t
     types = [{"type": k, "count": v["count"], "cost": round(v["cost"]), "shownSales": round(v["shown"]),
               "realRoas": round(v["real"] / v["cost"], 3) if v["cost"] else 0, "profit": round(v["profit"])}
              for k, v in sorted(by_type.items(), key=lambda kv: -kv[1]["cost"])]
-    out = {"types": types, "lowCtr": low_ctr if rep["platform"] == "naver" else [], "platform": rep["platform"], "hasDirect": rep["hasDirect"],
+    out = {"salesBasis": rep["salesBasis"], "types": types, "lowCtr": low_ctr if rep["platform"] == "naver" else [], "platform": rep["platform"], "hasDirect": rep["hasDirect"],
            "shownSales": round(shown), "fakeShare": round(1 - t["sales"] / shown, 3) if shown and rep["hasDirect"] else 0,
            "hiddenLoss": sorted(hidden_loss, key=lambda x: x["profit"])[:10],
            "sales1": round(sum(a["sales1"] for a in rep["items"].values())),"brand": brand_split(result["items"], words), "trend": trend(daily, s), "tail": long_tail(result["items"]),
@@ -579,11 +588,13 @@ def to_markdown(a: dict) -> str:
         if a.get("hasDirect") and a.get("fakeShare", 0) > 0.03:
             L.append(f"- 이 중 **{'광고를 클릭하고 산 매출' if gfa else '광고한 그 상품이 실제로 팔린 매출'}은 {won(t['sales'])}** — 나머지 {pct(a['fakeShare'])}는 "
                      + ("다른 상품 구매·클릭 후 며칠 지난 구매까지 광고 덕으로 잡힌 '허수'입니다" if cp else
-                        "광고를 보기만 하고 클릭하지 않은 사람이 나중에 산 '조회 후 전환'이라 광고 효과로 보기 어렵습니다" if gfa else
+                        "광고를 보기만 하고 클릭하지 않은 사람의 구매(조회 후 전환)나 장바구니 담기·회원가입 같은 "
+                        "'구매가 아닌 전환'이라 광고 매출로 보기 어렵습니다" if gfa else
                         "광고를 본 뒤 나중에 다른 경로로 산 '간접 전환'이라 광고 효과로 보기 어렵습니다"))
         elif gfa and not a.get("hasDirect"):
-            L.append("- ⚠️ 보고서에서 '클릭 후 전환'과 '조회 후 전환'을 나눌 수 없어 전체 전환으로 계산했습니다. "
-                     "조회 후 전환(보기만 한 사람의 구매)이 섞여 실제보다 좋게 보입니다. 두 항목을 나눠 다시 받아주세요.")
+            L.append("- ⚠️ 보고서에 '구매완료' 또는 '클릭 후' 매출 열이 없어 전체 전환매출로 계산했습니다. GFA 전체 전환매출에는 "
+                     "장바구니 담기·회원가입 가치와 '보기만 한 사람의 구매'까지 합산될 수 있어 실제보다 좋게 보입니다. "
+                     "열 맞춤 설정에서 '구매완료 전환매출액'을 추가해 다시 받아주세요.")
         elif not cp and not a.get("hasDirect"):
             L.append("- ⚠️ 이 보고서의 전환매출에는 '간접 전환'(광고를 본 뒤 며칠 지나 다른 경로로 산 것)이 섞여 있어 실제보다 좋게 보일 수 "
                      "있습니다. 보고서에 '직접전환매출액' 열을 넣어 다시 받으면 더 정확해집니다.")
@@ -688,7 +699,7 @@ def to_markdown(a: dict) -> str:
           "4. **4주차** — 바꾼 키워드의 전후 비교로 효과 확인, 다음 달 기준 정리", ""]
     L += ["## 이 진단의 전제와 한계", "",
           f"- 순마진 {a['settings']['margin']:g}%는 받은 정보 기준입니다. 상품마다 마진이 다르면 결과가 달라집니다.",
-          (f"- 인정 매출은 '{'직접 전환·14일' if cp else '클릭 후 전환' if gfa else '직접 전환'}' 기준입니다." if a.get("hasDirect") else
+          (f"- 인정 매출은 보고서의 '{a.get('salesBasis') or '직접 전환'}' 열 기준입니다." if a.get("hasDirect") else
            f"- '전환매출'은 {media}가 광고 덕으로 집계한 매출로, 광고가 없어도 생겼을 구매가 섞여 있을 수 있습니다."),
           "- 클릭이 적은 키워드는 같은 광고그룹 평균 쪽으로 보정해 판단했습니다 (우연한 한두 건에 흔들리지 않게).",
           "- 실제 입찰가 변경은 광고주님 확인 후 진행하며, 한 번에 ±30%, 주 1회를 넘기지 않기를 권합니다.",
@@ -704,7 +715,7 @@ def consult_many(paths: list[str], margin: float, **kw) -> list[dict]:
     """매체가 다른 보고서(네이버 검색광고 · GFA · 쿠팡)를 매체별로 나눠 각각 진단."""
     groups: dict[str, list[str]] = {}
     for p in paths:
-        groups.setdefault(platform_of(p), []).append(p)
+        groups.setdefault(kw.get("platform") or platform_of(p), []).append(p)
     order = ["naver", "gfa", "coupang"]
     out = []
     for plat in sorted(groups, key=order.index):
@@ -804,10 +815,11 @@ def main() -> None:
     ap.add_argument("--terms", default="", help="검색어 보고서 (선택)")
     ap.add_argument("--sales", default="", help="같은 기간 주문·정산 엑셀 (선택)")
     ap.add_argument("--brand", default="", help="브랜드 키워드로 볼 말 (쉼표로 여러 개, 기본: 업체명)")
+    ap.add_argument("--platform", choices=["naver", "gfa", "coupang"], help="자동 구분이 틀릴 때만: 모든 보고서를 이 매체로 읽음")
     ap.add_argument("--out", default="consult-out", help="결과 폴더")
     a = ap.parse_args()
     results = consult_many(a.report, a.margin, organic=a.organic, name=a.name, terms_path=a.terms, sales_path=a.sales,
-                           brand_words=[w.strip() for w in a.brand.split(",") if w.strip()] or None)
+                           brand_words=[w.strip() for w in a.brand.split(",") if w.strip()] or None, platform=a.platform)
     res = results[0] if len(results) == 1 else {"channels": results}
     out = Path(a.out)
     out.mkdir(parents=True, exist_ok=True)
