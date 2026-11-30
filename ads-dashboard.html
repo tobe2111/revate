@@ -1,0 +1,651 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>광고 실마진 분석</title>
+<script src="https://cdn.tailwindcss.com"></script>
+<link href="https://cdn.jsdelivr.net/npm/@fortawesome/fontawesome-free@6.4.0/css/all.min.css" rel="stylesheet">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/variable/pretendardvariable-dynamic-subset.min.css">
+<script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
+<style>
+  body { font-family: 'Pretendard Variable', Pretendard, -apple-system, sans-serif; letter-spacing: -0.01em; }
+  table { font-variant-numeric: tabular-nums; }
+  .tab-on { background:#fff; color:#0f172a; box-shadow:0 1px 2px rgba(0,0,0,.08); }
+  .v-up{background:#dcfce7;color:#166534}.v-keep{background:#e0f2fe;color:#075985}
+  .v-down{background:#fef3c7;color:#92400e}.v-stop{background:#fee2e2;color:#991b1b}.v-wait{background:#f1f5f9;color:#475569}
+</style>
+</head>
+<body class="bg-slate-50 text-slate-800">
+<div class="min-h-screen py-8 px-4">
+<div class="max-w-6xl mx-auto space-y-6">
+
+  <!-- 헤더 + 업로드 -->
+  <div class="bg-white rounded-2xl border border-slate-200/70 shadow-sm p-6">
+    <div class="flex flex-wrap items-center justify-between gap-4 mb-6">
+      <div class="flex items-center gap-3.5">
+        <div class="w-12 h-12 rounded-2xl bg-gradient-to-br from-emerald-500 to-teal-600 flex items-center justify-center text-white text-xl shadow-md shadow-emerald-200">
+          <i class="fas fa-chart-line"></i>
+        </div>
+        <div>
+          <h1 class="text-xl font-bold text-slate-900">광고 실마진 분석</h1>
+          <p class="text-sm text-slate-400 mt-0.5">광고 보고서를 올리면 허수 전환을 걷어내고 실제로 남는 돈을 계산해 올릴·내릴 광고를 알려드립니다</p>
+        </div>
+      </div>
+      <div class="inline-flex bg-slate-100 rounded-xl p-1 text-sm font-semibold">
+        <button data-platform="coupang" class="ptab px-4 py-2 rounded-lg text-slate-500">쿠팡 광고</button>
+        <button data-platform="naver" class="ptab px-4 py-2 rounded-lg text-slate-500">네이버 검색광고</button>
+      </div>
+    </div>
+
+    <div id="dropZone" class="border-2 border-dashed border-slate-200 hover:border-emerald-400 hover:bg-emerald-50/40 rounded-2xl px-6 py-10 text-center cursor-pointer transition">
+      <div class="w-14 h-14 mx-auto mb-4 rounded-2xl bg-emerald-50 flex items-center justify-center">
+        <i class="fas fa-file-excel text-2xl text-emerald-500"></i>
+      </div>
+      <p id="dropText" class="text-slate-700 font-semibold">광고 보고서 파일을 선택하거나 여기로 끌어다 놓으세요</p>
+      <p id="dropHint" class="text-xs text-slate-400 mt-1.5"></p>
+      <p class="text-xs text-slate-400 mt-1"><i class="fas fa-lock mr-1"></i>파일은 이 브라우저 안에서만 계산되고 어디에도 전송되지 않습니다</p>
+    </div>
+    <input type="file" id="fileInput" accept=".xlsx,.xls,.csv" class="hidden">
+    <div id="error" class="hidden mt-4 rounded-xl bg-red-50 border border-red-200 text-red-700 text-sm px-4 py-3"></div>
+  </div>
+
+  <!-- 설정 -->
+  <div id="settingsCard" class="hidden bg-white rounded-2xl border border-slate-200/70 shadow-sm p-6">
+    <h2 class="font-bold text-slate-900 mb-1">계산 기준</h2>
+    <p class="text-xs text-slate-400 mb-4">값을 바꾸면 바로 다시 계산됩니다. 이 브라우저에 기억됩니다.</p>
+    <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 text-sm">
+      <label class="block">
+        <span class="font-semibold text-slate-700">기본 마진율 (%)</span>
+        <input id="setMargin" type="number" min="1" max="100" step="0.5" class="mt-1 w-full border border-slate-200 rounded-lg px-3 py-2">
+        <span class="text-xs text-slate-400">판매가에서 원가·수수료·배송비를 뺀 순이익 비율</span>
+      </label>
+      <label class="block">
+        <span class="font-semibold text-slate-700">인정할 전환</span>
+        <select id="setBasis" class="mt-1 w-full border border-slate-200 rounded-lg px-3 py-2"></select>
+        <span id="basisHint" class="text-xs text-slate-400"></span>
+      </label>
+      <label class="block">
+        <span class="font-semibold text-slate-700">자연구매 차감 (%)</span>
+        <input id="setOrganic" type="number" min="0" max="90" step="5" class="mt-1 w-full border border-slate-200 rounded-lg px-3 py-2">
+        <span class="text-xs text-slate-400">광고가 없어도 어차피 샀을 구매 비율 (모르면 0~20)</span>
+      </label>
+      <label class="block">
+        <span class="font-semibold text-slate-700">판단 최소 클릭수</span>
+        <input id="setMinClicks" type="number" min="1" step="5" class="mt-1 w-full border border-slate-200 rounded-lg px-3 py-2">
+        <span class="text-xs text-slate-400">이보다 적으면 "판단 보류"(데이터 부족)</span>
+      </label>
+    </div>
+    <label class="mt-4 inline-flex items-center gap-2 text-sm">
+      <input id="setVat" type="checkbox" class="w-4 h-4">
+      <span>광고비에 부가세 10% 더해서 계산 <span id="vatHint" class="text-xs text-slate-400"></span></span>
+    </label>
+
+    <details id="unitMarginBox" class="mt-5 border-t border-slate-100 pt-4">
+      <summary class="cursor-pointer text-sm font-semibold text-slate-700"><span id="unitLabel">상품</span>별 마진율 따로 넣기 <span id="unitCount" class="text-xs text-slate-400 font-normal"></span></summary>
+      <p class="text-xs text-slate-400 mt-2 mb-3">비워두면 기본 마진율을 씁니다. 광고비가 큰 순서입니다.</p>
+      <div id="unitMarginList" class="grid grid-cols-1 md:grid-cols-2 gap-2 max-h-80 overflow-auto"></div>
+    </details>
+  </div>
+
+  <!-- 결과 -->
+  <div id="resultArea" class="hidden space-y-6">
+    <div id="kpis" class="grid grid-cols-2 lg:grid-cols-4 gap-4"></div>
+
+    <div class="bg-white rounded-2xl border border-slate-200/70 shadow-sm p-6">
+      <div class="flex items-center justify-between mb-3">
+        <h2 class="font-bold text-slate-900"><i class="fas fa-lightbulb text-amber-400 mr-1.5"></i>분석 요약</h2>
+        <button id="copySummary" class="text-xs font-medium text-slate-500 hover:text-emerald-700 hover:bg-emerald-50 border border-slate-200 rounded-lg px-3 py-1.5"><i class="fas fa-copy mr-1"></i>고객사 안내문 복사</button>
+      </div>
+      <div id="summary" class="text-sm leading-relaxed text-slate-700 whitespace-pre-line"></div>
+    </div>
+
+    <div class="grid grid-cols-1 lg:grid-cols-3 gap-6">
+      <div id="dailyBox" class="bg-white rounded-2xl border border-slate-200/70 shadow-sm p-6 lg:col-span-2">
+        <h2 class="font-bold text-slate-900 mb-3">일별 광고비 vs 실제 이익</h2>
+        <div class="relative h-64"><canvas id="dailyChart"></canvas></div>
+      </div>
+      <div class="bg-white rounded-2xl border border-slate-200/70 shadow-sm p-6">
+        <h2 class="font-bold text-slate-900 mb-3">광고비가 어디로 가나</h2>
+        <div class="relative h-64"><canvas id="verdictChart"></canvas></div>
+      </div>
+    </div>
+
+    <div class="bg-white rounded-2xl border border-slate-200/70 shadow-sm p-6">
+      <div class="flex flex-wrap items-center justify-between gap-3 mb-4">
+        <div class="flex items-center gap-2 text-sm">
+          <span class="font-bold text-slate-900 text-base mr-1">추천 조치</span>
+          <select id="groupBy" class="border border-slate-200 rounded-lg px-2 py-1.5"></select>
+          <select id="verdictFilter" class="border border-slate-200 rounded-lg px-2 py-1.5">
+            <option value="">전체</option><option>증액</option><option>유지</option><option>감액</option><option>중단 검토</option><option>판단 보류</option>
+          </select>
+          <input id="search" placeholder="이름 검색" class="border border-slate-200 rounded-lg px-2 py-1.5 w-36">
+        </div>
+        <button id="exportBtn" class="text-xs font-medium text-slate-500 hover:text-emerald-700 hover:bg-emerald-50 border border-slate-200 rounded-lg px-3 py-1.5"><i class="fas fa-download mr-1"></i>엑셀로 저장</button>
+      </div>
+      <div class="overflow-x-auto">
+        <table class="w-full text-sm">
+          <thead id="thead" class="text-xs text-slate-500 border-b border-slate-200"></thead>
+          <tbody id="tbody" class="divide-y divide-slate-100"></tbody>
+        </table>
+      </div>
+      <p id="tableNote" class="text-xs text-slate-400 mt-3"></p>
+    </div>
+  </div>
+
+</div>
+</div>
+
+<script>
+// ─────────────────────────────────────────────────────────
+//  매체별 설정: 보고서 열 이름 찾기 규칙 + 기본값
+//  열 이름은 공백을 지우고 소문자로 바꾼 뒤 "모든 단어 포함 / 제외 단어 없음"으로 찾습니다.
+// ─────────────────────────────────────────────────────────
+const PLATFORMS = {
+  coupang: {
+    label: '쿠팡 광고',
+    hint: '쿠팡 광고센터 → 보고서 → 캠페인/키워드 보고서 다운로드 (.xlsx)',
+    unit: 'product', unitLabel: '상품',
+    vatDefault: true, vatHint: '(쿠팡 보고서 광고비는 부가세 별도)',
+    cols: {
+      date:     [['날짜'], ['일자']],
+      campaign: [['캠페인명'], ['캠페인', '!id']],
+      adgroup:  [['광고그룹', '!id']],
+      product:  [['광고집행', '상품명'], ['상품명', '!전환']],
+      keyword:  [['키워드', '!id']],
+      imp:      [['노출수']],
+      clk:      [['클릭수']],
+      cost:     [['광고비', '!수익률', '!비율']],
+      dSales14: [['직접', '전환매출', '14']],
+      tSales14: [['총', '전환매출', '14']],
+      dSales1:  [['직접', '전환매출', '1일']],
+      tSales1:  [['총', '전환매출', '1일']],
+      dOrd14:   [['직접', '주문', '14']],
+      tOrd14:   [['총', '주문', '14']],
+    },
+    required: ['cost', 'tSales14'],
+    reported: 'tSales14',             // 매체가 보여주는 매출(ROAS 계산 기준)
+    basis: [
+      { id: 'dSales14', name: '직접 전환 · 14일 (추천)', hint: '광고한 그 상품이 팔린 것만. 다른 상품 구매(간접)는 제외' },
+      { id: 'dSales1',  name: '직접 전환 · 1일 (가장 보수적)', hint: '클릭 후 24시간 안에 그 상품이 팔린 것만' },
+      { id: 'tSales14', name: '쿠팡 표시 그대로 (총 · 14일)', hint: '허수 포함. 비교용' },
+    ],
+    groups: [
+      { id: 'campaign', name: '캠페인별' },
+      { id: 'product',  name: '상품별' },
+      { id: 'keyword',  name: '키워드별' },
+    ],
+  },
+  naver: {
+    label: '네이버 검색광고',
+    hint: '네이버 광고시스템 → 보고서 → 키워드 보고서 다운로드 (.xlsx/.csv) — 노출수·클릭수·총비용·전환매출액 포함',
+    unit: 'campaign', unitLabel: '캠페인',
+    vatDefault: false, vatHint: '(네이버 보고서 "총비용(VAT포함)"이면 끄세요)',
+    cols: {
+      date:     [['일별'], ['날짜'], ['일자']],
+      campaign: [['캠페인', '!id', '!유형']],
+      adgroup:  [['광고그룹', '!id']],
+      keyword:  [['키워드', '!id']],
+      imp:      [['노출수']],
+      clk:      [['클릭수']],
+      cost:     [['총비용'], ['광고비', '!수익률']],
+      dSales:   [['직접전환매출']],
+      tSales:   [['총전환매출'], ['전환매출', '!직접', '!간접']],
+      rank:     [['평균노출순위']],
+    },
+    required: ['cost', 'tSales'],
+    reported: 'tSales',
+    basis: [
+      { id: 'dSales', name: '직접 전환 (추천)', hint: '광고 클릭 후 바로 일어난 구매만. 보고서에 직접전환 열이 있어야 함' },
+      { id: 'tSales', name: '전체 전환 (네이버 표시 그대로)', hint: '간접 전환 포함' },
+    ],
+    groups: [
+      { id: 'campaign', name: '캠페인별' },
+      { id: 'adgroup',  name: '광고그룹별' },
+      { id: 'keyword',  name: '키워드별' },
+    ],
+  },
+};
+
+const VERDICT = {
+  '증액':     { cls: 'v-up',   act: '입찰가·예산 +20% 올리기', color: '#22c55e' },
+  '유지':     { cls: 'v-keep', act: '지금처럼 유지',           color: '#0ea5e9' },
+  '감액':     { cls: 'v-down', act: '입찰가 −20% 낮추기',      color: '#f59e0b' },
+  '중단 검토': { cls: 'v-stop', act: '광고 끄기(OFF) 검토',     color: '#ef4444' },
+  '판단 보류': { cls: 'v-wait', act: '데이터가 더 쌓이면 판단',  color: '#94a3b8' },
+};
+
+// ───────── 상태 ─────────
+let platform = 'coupang';
+let parsed = null;      // { rows, found, fileName }
+let lastGroups = [];
+let charts = {};
+
+function store(key, val) {
+  try {
+    if (val === undefined) return JSON.parse(localStorage.getItem('adsdash:' + key) || 'null');
+    localStorage.setItem('adsdash:' + key, JSON.stringify(val));
+  } catch (e) { return null; }
+}
+function settings() {
+  const P = PLATFORMS[platform];
+  const s = store('settings:' + platform) || {};
+  return {
+    margin: s.margin ?? 25,
+    basis: s.basis ?? P.basis[0].id,
+    organic: s.organic ?? 0,
+    minClicks: s.minClicks ?? 30,
+    vat: s.vat ?? P.vatDefault,
+    groupBy: s.groupBy ?? P.groups[0].id,
+    unitMargins: s.unitMargins || {},
+  };
+}
+function saveSettings(patch) { store('settings:' + platform, { ...settings(), ...patch }); }
+
+// ───────── 유틸 ─────────
+const norm = (h) => String(h ?? '').replace(/\s+/g, '').replace(/（/g, '(').replace(/）/g, ')').toLowerCase();
+function num(v) {
+  if (typeof v === 'number') return isFinite(v) ? v : 0;
+  const s = String(v ?? '').replace(/[,%원₩\s]/g, '');
+  if (!s || s === '-') return 0;
+  const n = parseFloat(s);
+  return isFinite(n) ? n : 0;
+}
+const won = (n) => Math.round(n).toLocaleString('ko-KR') + '원';
+const pct = (n) => (isFinite(n) ? Math.round(n * 100).toLocaleString('ko-KR') + '%' : '-');
+function esc(t) { const d = document.createElement('div'); d.textContent = t ?? ''; return d.innerHTML; }
+function showError(msg) { const e = document.getElementById('error'); e.textContent = msg; e.classList.toggle('hidden', !msg); }
+
+function findCol(headers, rules) {
+  for (const rule of rules) {
+    const need = rule.filter(t => !t.startsWith('!')).map(norm);
+    const ban = rule.filter(t => t.startsWith('!')).map(t => norm(t.slice(1)));
+    const exact = headers.findIndex(h => h === need.join(''));
+    if (exact >= 0 && need.length === 1) return exact;
+    const i = headers.findIndex(h => h && need.every(t => h.includes(t)) && !ban.some(t => h.includes(t)));
+    if (i >= 0) return i;
+  }
+  return -1;
+}
+
+function toDateKey(v) {
+  if (v == null || v === '') return '';
+  if (typeof v === 'number' && v > 20000 && v < 80000) {       // 엑셀 날짜 숫자
+    const d = XLSX.SSF.parse_date_code(v);
+    return `${d.y}-${String(d.m).padStart(2, '0')}-${String(d.d).padStart(2, '0')}`;
+  }
+  const s = String(v).trim();
+  let m = s.match(/^(\d{4})[.\-/년\s]*(\d{1,2})[.\-/월\s]*(\d{1,2})/);
+  if (m) return `${m[1]}-${m[2].padStart(2, '0')}-${m[3].padStart(2, '0')}`;
+  m = s.match(/^(\d{4})(\d{2})(\d{2})$/);
+  if (m) return `${m[1]}-${m[2]}-${m[3]}`;
+  return s;
+}
+
+// ───────── 파일 읽기 ─────────
+async function readWorkbook(file) {
+  const buf = new Uint8Array(await file.arrayBuffer());
+  if (/\.csv$/i.test(file.name)) {
+    let text;
+    try { text = new TextDecoder('utf-8', { fatal: true }).decode(buf); }
+    catch (e) { text = new TextDecoder('euc-kr').decode(buf); }   // 네이버 CSV는 EUC-KR인 경우가 많음
+    return XLSX.read(text.replace(/^﻿/, ''), { type: 'string' });
+  }
+  return XLSX.read(buf, { type: 'array' });
+}
+
+function parseSheet(wb) {
+  const P = PLATFORMS[platform];
+  let best = null;
+  for (const name of wb.SheetNames) {
+    const aoa = XLSX.utils.sheet_to_json(wb.Sheets[name], { header: 1, defval: '', raw: true });
+    for (let r = 0; r < Math.min(aoa.length, 20); r++) {
+      const headers = aoa[r].map(norm);
+      const found = {};
+      for (const [k, rules] of Object.entries(P.cols)) found[k] = findCol(headers, rules);
+      const score = Object.values(found).filter(i => i >= 0).length;
+      if (!best || score > best.score) best = { score, found, aoa, headerRow: r };
+    }
+  }
+  if (!best) throw new Error('엑셀에서 표를 찾지 못했습니다.');
+  const missing = P.required.filter(k => best.found[k] < 0);
+  if (missing.length) {
+    const names = { cost: '광고비/총비용', tSales14: '총 전환매출액(14일)', tSales: '전환매출액' };
+    throw new Error(`${P.label} 보고서가 맞는지 확인해주세요. 필요한 열을 못 찾았습니다: ${missing.map(m => names[m] || m).join(', ')}`);
+  }
+  const f = best.found;
+  const get = (row, k) => (f[k] >= 0 ? row[f[k]] : '');
+  const rows = [];
+  for (const row of best.aoa.slice(best.headerRow + 1)) {
+    const first = row.slice(0, 4).map(v => String(v)).join(' ');
+    if (/합계|총계|전체/.test(first)) continue;          // 합계 줄 제외
+    const rec = {
+      date: toDateKey(get(row, 'date')),
+      campaign: String(get(row, 'campaign') || '').trim() || '(이름 없음)',
+      adgroup: String(get(row, 'adgroup') || '').trim() || '(이름 없음)',
+      product: String(get(row, 'product') || '').trim() || '(상품명 없음)',
+      keyword: (() => { const k = String(get(row, 'keyword') || '').trim(); return !k || k === '-' ? '(비검색 영역/자동)' : k; })(),
+      imp: num(get(row, 'imp')), clk: num(get(row, 'clk')), cost: num(get(row, 'cost')),
+      rank: num(get(row, 'rank')),
+    };
+    for (const k of ['dSales14', 'tSales14', 'dSales1', 'tSales1', 'dOrd14', 'tOrd14', 'dSales', 'tSales']) rec[k] = num(get(row, k));
+    if (!rec.cost && !rec.imp && !rec.clk && !rec[P.reported]) continue;
+    rows.push(rec);
+  }
+  if (!rows.length) throw new Error('데이터 줄이 없습니다. 기간을 넓혀서 다시 받아보세요.');
+  return { rows, found: f };
+}
+
+async function handleFile(file) {
+  showError('');
+  try {
+    const wb = await readWorkbook(file);
+    parsed = { ...parseSheet(wb), fileName: file.name };
+    document.getElementById('dropText').textContent = `✔ ${file.name} (${parsed.rows.length.toLocaleString()}줄)`;
+    renderSettings();
+    recompute();
+  } catch (e) {
+    console.error(e);
+    showError(e.message || '파일을 읽지 못했습니다.');
+  }
+}
+
+// ───────── 계산 ─────────
+function basisAvailable(id) { return parsed && parsed.found[id] >= 0; }
+
+function computeRow(r, s, P) {
+  const basisId = basisAvailable(s.basis) ? s.basis : P.reported;
+  const unitKey = r[P.unit];
+  const m = (s.unitMargins[unitKey] ?? s.margin) / 100;
+  const cost = r.cost * (s.vat ? 1.1 : 1);
+  const reported = r[P.reported];
+  const real = r[basisId] * (1 - s.organic / 100);
+  return { cost, rawCost: r.cost, reported, real, gross: real * m, profit: real * m - cost };
+}
+
+function judge(g, s) {
+  if (g.cost <= 0) return '판단 보류';
+  const effMargin = g.real > 0 ? g.gross / g.real : s.margin / 100;
+  const be = 1 / effMargin;                  // 손익분기 ROAS
+  const realRoas = g.real / g.cost;
+  g.be = be; g.realRoas = realRoas;
+  const enough = g.clk >= s.minClicks;
+  if (g.real <= 0) return enough ? '중단 검토' : '판단 보류';
+  if (!enough && realRoas < be) return '판단 보류';
+  const ratio = realRoas / be;
+  if (ratio >= 1.3) return '증액';
+  if (ratio >= 1.0) return '유지';
+  if (ratio >= 0.7) return '감액';
+  return enough ? '중단 검토' : '감액';
+}
+
+function recompute() {
+  if (!parsed) return;
+  const P = PLATFORMS[platform];
+  const s = settings();
+  const total = { cost: 0, rawCost: 0, reported: 0, real: 0, gross: 0, profit: 0, clk: 0, imp: 0 };
+  const groups = new Map();
+  const daily = new Map();
+  for (const r of parsed.rows) {
+    const c = computeRow(r, s, P);
+    for (const k of ['cost', 'rawCost', 'reported', 'real', 'gross', 'profit']) total[k] += c[k];
+    total.clk += r.clk; total.imp += r.imp;
+    // 키워드·광고그룹은 캠페인마다 따로 봐야 하므로 캠페인과 묶어서 구분
+    const key = ['keyword', 'adgroup'].includes(s.groupBy) ? r.campaign + '\u0000' + r[s.groupBy] : r[s.groupBy];
+    if (!groups.has(key)) groups.set(key, { name: r[s.groupBy], cost: 0, reported: 0, real: 0, gross: 0, profit: 0, clk: 0, imp: 0, rankW: 0, rankImp: 0, campaign: r.campaign });
+    const g = groups.get(key);
+    for (const k of ['cost', 'reported', 'real', 'gross', 'profit']) g[k] += c[k];
+    g.clk += r.clk; g.imp += r.imp;
+    if (r.rank > 0) { g.rankW += r.rank * r.imp; g.rankImp += r.imp; }
+    if (r.date) {
+      if (!daily.has(r.date)) daily.set(r.date, { cost: 0, profit: 0 });
+      const d = daily.get(r.date); d.cost += c.cost; d.profit += c.profit;
+    }
+  }
+  const list = [...groups.values()];
+  for (const g of list) {
+    g.verdict = judge(g, s);
+    g.rank = g.rankImp ? g.rankW / g.rankImp : 0;
+    g.note = '';
+    if (platform === 'naver' && g.rank) {
+      if (g.verdict === '증액' && g.rank > 3) g.note = `평균 ${g.rank.toFixed(1)}위 → 순위 올릴 여지`;
+      if (g.verdict === '감액' && g.rank <= 2) g.note = `평균 ${g.rank.toFixed(1)}위 → 3~5위로 낮춰도 됨`;
+    }
+    if (g.verdict !== '판단 보류' && g.clk < s.minClicks) g.note = (g.note ? g.note + ' · ' : '') + '표본 적음';
+  }
+  list.sort((a, b) => b.cost - a.cost);
+  lastGroups = list;
+  renderKpis(total, s, P);
+  renderSummary(total, list, s, P);
+  renderCharts(daily, list);
+  renderTable();
+  document.getElementById('resultArea').classList.remove('hidden');
+}
+
+// ───────── 화면 ─────────
+function renderPlatformTabs() {
+  document.querySelectorAll('.ptab').forEach(b => b.classList.toggle('tab-on', b.dataset.platform === platform));
+  document.getElementById('dropHint').textContent = PLATFORMS[platform].hint;
+}
+
+function renderSettings() {
+  const P = PLATFORMS[platform];
+  const s = settings();
+  document.getElementById('settingsCard').classList.remove('hidden');
+  document.getElementById('setMargin').value = s.margin;
+  document.getElementById('setOrganic').value = s.organic;
+  document.getElementById('setMinClicks').value = s.minClicks;
+  document.getElementById('setVat').checked = s.vat;
+  document.getElementById('vatHint').textContent = P.vatHint;
+  const sel = document.getElementById('setBasis');
+  sel.innerHTML = P.basis.map(b => `<option value="${b.id}" ${basisAvailable(b.id) ? '' : 'disabled'}>${esc(b.name)}${basisAvailable(b.id) ? '' : ' — 보고서에 열 없음'}</option>`).join('');
+  sel.value = basisAvailable(s.basis) ? s.basis : P.reported;
+  document.getElementById('basisHint').textContent = (P.basis.find(b => b.id === sel.value) || {}).hint || '';
+  const gb = document.getElementById('groupBy');
+  gb.innerHTML = P.groups.filter(g => g.id !== 'product' || parsed.found.product >= 0)
+    .filter(g => g.id !== 'keyword' || parsed.found.keyword >= 0)
+    .filter(g => g.id !== 'adgroup' || parsed.found.adgroup >= 0)
+    .map(g => `<option value="${g.id}">${g.name}</option>`).join('');
+  gb.value = [...gb.options].some(o => o.value === s.groupBy) ? s.groupBy : gb.options[0].value;
+  if (gb.value !== s.groupBy) saveSettings({ groupBy: gb.value });
+
+  // 단위(상품/캠페인)별 마진 입력
+  document.getElementById('unitLabel').textContent = P.unitLabel;
+  const costBy = new Map();
+  for (const r of parsed.rows) costBy.set(r[P.unit], (costBy.get(r[P.unit]) || 0) + r.cost);
+  const units = [...costBy.entries()].sort((a, b) => b[1] - a[1]);
+  document.getElementById('unitCount').textContent = `(${units.length}개)`;
+  document.getElementById('unitMarginList').innerHTML = units.map(([name, cost]) => `
+    <label class="flex items-center gap-2 text-sm bg-slate-50 rounded-lg px-3 py-2">
+      <span class="flex-1 truncate" title="${esc(name)}">${esc(name)} <span class="text-xs text-slate-400">${won(cost)}</span></span>
+      <input data-unit="${esc(name)}" type="number" min="1" max="100" step="0.5" placeholder="${s.margin}" value="${s.unitMargins[name] ?? ''}" class="unit-m w-20 border border-slate-200 rounded px-2 py-1 text-right">%
+    </label>`).join('');
+}
+
+function kpi(title, value, sub, tone = 'slate') {
+  const tones = { slate: 'text-slate-900', green: 'text-emerald-600', red: 'text-red-600', amber: 'text-amber-600' };
+  return `<div class="bg-white rounded-2xl border border-slate-200/70 shadow-sm p-5">
+    <p class="text-xs font-semibold text-slate-400">${title}</p>
+    <p class="text-2xl font-bold mt-1 ${tones[tone]}">${value}</p>
+    <p class="text-xs text-slate-500 mt-1">${sub}</p></div>`;
+}
+
+function renderKpis(t, s, P) {
+  const fake = t.reported > 0 ? 1 - t.real / t.reported : 0;
+  const lossCost = lastGroups.filter(g => g.profit < 0).reduce((a, g) => a + g.cost, 0);
+  document.getElementById('kpis').innerHTML = [
+    kpi('광고비' + (s.vat ? ' (부가세 포함)' : ''), won(t.cost), `클릭 ${t.clk.toLocaleString()}회 · 클릭당 ${won(t.clk ? t.cost / t.clk : 0)}`),
+    kpi(`${P.label} 표시 ROAS`, pct(t.cost ? t.reported / t.cost : 0), `표시 매출 ${won(t.reported)}`, 'amber'),
+    kpi('실제 ROAS', pct(t.cost ? t.real / t.cost : 0), `인정 매출 ${won(t.real)} · 허수 ${pct(fake)}`, t.profit >= 0 ? 'green' : 'red'),
+    kpi('광고로 실제 남은 돈', won(t.profit), `손해 중인 광고비 ${won(lossCost)}`, t.profit >= 0 ? 'green' : 'red'),
+  ].join('');
+}
+
+function summaryText(t, list, s, P) {
+  const fake = t.reported > 0 ? 1 - t.real / t.reported : 0;
+  const by = (v) => list.filter(g => g.verdict === v);
+  const sum = (arr, k) => arr.reduce((a, g) => a + g[k], 0);
+  const gname = (P.groups.find(g => g.id === s.groupBy) || {}).name?.replace('별', '') || '항목';
+  const stop = by('중단 검토'), down = by('감액'), up = by('증액');
+  const lines = [];
+  lines.push(`■ 기간 광고비 ${won(t.cost)}, ${P.label}가 보여주는 매출은 ${won(t.reported)}(ROAS ${pct(t.reported / (t.cost || 1))})입니다.`);
+  if (fake > 0.05) lines.push(`■ 이 중 실제 광고 효과로 인정되는 매출은 ${won(t.real)}입니다. 표시 매출의 약 ${pct(fake)}는 다른 상품 구매·긴 기간 귀속 등으로 부풀려진 "허수"입니다.`);
+  lines.push(`■ 마진 ${s.margin}% 기준으로 광고로 실제 ${t.profit >= 0 ? '남은' : '손해 본'} 돈은 ${won(Math.abs(t.profit))}입니다. (손익분기 ROAS ${pct(1 / (s.margin / 100))})`);
+  if (stop.length) lines.push(`■ 끄기를 검토할 ${gname} ${stop.length}개: 광고비 ${won(sum(stop, 'cost'))}를 쓰고 ${won(Math.abs(sum(stop, 'profit')))} 손해. 예) ${stop.slice(0, 3).map(g => g.name).join(', ')}`);
+  if (down.length) lines.push(`■ 입찰가를 낮출 ${gname} ${down.length}개: 팔리긴 하지만 광고비 대비 남는 게 부족합니다. 예) ${down.slice(0, 3).map(g => g.name).join(', ')}`);
+  if (up.length) lines.push(`■ 광고비를 늘릴 ${gname} ${up.length}개: 손익분기보다 30% 이상 잘 나옵니다. 예) ${up.slice(0, 3).map(g => g.name).join(', ')}`);
+  const saving = sum(stop, 'cost') + sum(down, 'cost') * 0.2;
+  if (saving > 0) lines.push(`→ 추천대로 조정하면 같은 기간 기준 광고비 약 ${won(saving)}를 아끼고, 그 돈을 잘 되는 ${gname}에 옮길 수 있습니다.`);
+  return lines.join('\n');
+}
+
+function renderSummary(t, list, s, P) {
+  document.getElementById('summary').textContent = summaryText(t, list, s, P);
+}
+
+function renderCharts(daily, list) {
+  Object.values(charts).forEach(c => c.destroy());
+  charts = {};
+  const days = [...daily.keys()].sort();
+  document.getElementById('dailyBox').classList.toggle('hidden', days.length < 2);
+  if (days.length >= 2) {
+    charts.daily = new Chart(document.getElementById('dailyChart'), {
+      data: {
+        labels: days.map(d => d.slice(5)),
+        datasets: [
+          { type: 'bar', label: '광고비', data: days.map(d => Math.round(daily.get(d).cost)), backgroundColor: '#cbd5e1', borderRadius: 4 },
+          { type: 'line', label: '실제 이익', data: days.map(d => Math.round(daily.get(d).profit)), borderColor: '#10b981', backgroundColor: '#10b981', tension: .3, pointRadius: 2 },
+        ],
+      },
+      options: { maintainAspectRatio: false, interaction: { mode: 'index', intersect: false },
+        plugins: { tooltip: { callbacks: { label: c => `${c.dataset.label}: ${won(c.raw)}` } } },
+        scales: { y: { ticks: { callback: v => (v / 10000).toLocaleString() + '만' } } } },
+    });
+  }
+  const names = Object.keys(VERDICT);
+  charts.verdict = new Chart(document.getElementById('verdictChart'), {
+    type: 'doughnut',
+    data: { labels: names, datasets: [{ data: names.map(v => Math.round(list.filter(g => g.verdict === v).reduce((a, g) => a + g.cost, 0))), backgroundColor: names.map(v => VERDICT[v].color) }] },
+    options: { maintainAspectRatio: false, plugins: { legend: { position: 'bottom', labels: { boxWidth: 10 } },
+      tooltip: { callbacks: { label: c => `${c.label}: ${won(c.raw)}` } } } },
+  });
+}
+
+function filteredGroups() {
+  const v = document.getElementById('verdictFilter').value;
+  const q = document.getElementById('search').value.trim().toLowerCase();
+  return lastGroups.filter(g => (!v || g.verdict === v) && (!q || String(g.name).toLowerCase().includes(q)));
+}
+
+function renderTable() {
+  const P = PLATFORMS[platform];
+  const s = settings();
+  const showCamp = s.groupBy !== 'campaign';
+  document.getElementById('thead').innerHTML = `<tr>
+    <th class="text-left py-2 pr-3">이름</th>
+    <th class="text-right px-2">광고비</th><th class="text-right px-2">클릭</th>
+    <th class="text-right px-2">표시 ROAS</th><th class="text-right px-2">실제 ROAS</th>
+    <th class="text-right px-2">손익분기</th><th class="text-right px-2">실제 이익</th>
+    <th class="text-left pl-3">판단 · 할 일</th></tr>`;
+  const rows = filteredGroups();
+  const LIMIT = 300;
+  document.getElementById('tbody').innerHTML = rows.slice(0, LIMIT).map(g => {
+    const V = VERDICT[g.verdict];
+    return `<tr class="hover:bg-slate-50">
+      <td class="py-2 pr-3 max-w-xs"><div class="truncate font-medium" title="${esc(g.name)}">${esc(g.name)}</div>${showCamp ? `<div class="text-xs text-slate-400 truncate">${esc(g.campaign)}</div>` : ''}</td>
+      <td class="text-right px-2">${won(g.cost)}</td>
+      <td class="text-right px-2">${g.clk.toLocaleString()}</td>
+      <td class="text-right px-2 text-slate-400">${pct(g.cost ? g.reported / g.cost : 0)}</td>
+      <td class="text-right px-2 font-semibold">${pct(g.realRoas ?? 0)}</td>
+      <td class="text-right px-2 text-slate-400">${g.be ? pct(g.be) : '-'}</td>
+      <td class="text-right px-2 font-semibold ${g.profit >= 0 ? 'text-emerald-600' : 'text-red-600'}">${won(g.profit)}</td>
+      <td class="pl-3 whitespace-nowrap"><span class="text-xs font-bold px-2 py-0.5 rounded ${V.cls}">${g.verdict}</span>
+        <span class="text-xs text-slate-500 ml-1">${V.act}</span>${g.note ? `<div class="text-xs text-slate-400">${esc(g.note)}</div>` : ''}</td>
+    </tr>`;
+  }).join('') || `<tr><td colspan="8" class="text-center text-slate-400 py-6">해당하는 항목이 없습니다</td></tr>`;
+  document.getElementById('tableNote').textContent =
+    `${rows.length.toLocaleString()}개 항목` + (rows.length > LIMIT ? ` 중 광고비 상위 ${LIMIT}개만 표시 (엑셀 저장 시 전체)` : '') +
+    ` · 실제 이익 = 인정 매출 × 마진율 − 광고비. 손익분기 ROAS = 1 ÷ 마진율.`;
+}
+
+function exportExcel() {
+  const data = filteredGroups().map(g => ({
+    이름: g.name, 캠페인: g.campaign, 광고비: Math.round(g.cost), 노출: g.imp, 클릭: g.clk,
+    '표시 매출': Math.round(g.reported), '인정 매출': Math.round(g.real),
+    '표시 ROAS(%)': Math.round((g.cost ? g.reported / g.cost : 0) * 100),
+    '실제 ROAS(%)': Math.round((g.realRoas ?? 0) * 100),
+    '손익분기 ROAS(%)': g.be ? Math.round(g.be * 100) : '',
+    '실제 이익': Math.round(g.profit), 판단: g.verdict, '할 일': VERDICT[g.verdict].act, 메모: g.note,
+  }));
+  const wb = XLSX.utils.book_new();
+  const ws = XLSX.utils.json_to_sheet(data);
+  XLSX.utils.book_append_sheet(wb, ws, '추천 조치');
+  const sumWs = XLSX.utils.aoa_to_sheet(document.getElementById('summary').textContent.split('\n').map(l => [l]));
+  XLSX.utils.book_append_sheet(wb, sumWs, '요약');
+  const base = (parsed.fileName || 'report').replace(/\.[^.]+$/, '');
+  XLSX.writeFile(wb, `${base}_실마진분석.xlsx`);
+}
+
+// ───────── 이벤트 ─────────
+document.querySelectorAll('.ptab').forEach(b => b.addEventListener('click', () => {
+  if (platform === b.dataset.platform) return;
+  platform = b.dataset.platform;
+  store('platform', platform);
+  parsed = null;
+  document.getElementById('dropText').textContent = '광고 보고서 파일을 선택하거나 여기로 끌어다 놓으세요';
+  ['settingsCard', 'resultArea'].forEach(id => document.getElementById(id).classList.add('hidden'));
+  showError('');
+  renderPlatformTabs();
+}));
+
+const dz = document.getElementById('dropZone'), fi = document.getElementById('fileInput');
+dz.addEventListener('click', () => fi.click());
+dz.addEventListener('dragover', e => { e.preventDefault(); dz.classList.add('border-emerald-400'); });
+dz.addEventListener('dragleave', () => dz.classList.remove('border-emerald-400'));
+dz.addEventListener('drop', e => { e.preventDefault(); dz.classList.remove('border-emerald-400'); if (e.dataTransfer.files[0]) handleFile(e.dataTransfer.files[0]); });
+fi.addEventListener('change', () => { if (fi.files[0]) handleFile(fi.files[0]); fi.value = ''; });
+
+function bindSetting(id, key, conv) {
+  document.getElementById(id).addEventListener('change', e => {
+    const el = e.target;
+    const val = conv(el.type === 'checkbox' ? el.checked : el.value);
+    if (val === null) return;
+    saveSettings({ [key]: val });
+    if (key === 'basis') document.getElementById('basisHint').textContent = (PLATFORMS[platform].basis.find(b => b.id === val) || {}).hint || '';
+    if (key === 'margin') renderSettings();
+    recompute();
+  });
+}
+const posNum = (min, max) => v => { const n = parseFloat(v); return isFinite(n) && n >= min && n <= max ? n : null; };
+bindSetting('setMargin', 'margin', posNum(1, 100));
+bindSetting('setOrganic', 'organic', posNum(0, 90));
+bindSetting('setMinClicks', 'minClicks', posNum(1, 100000));
+bindSetting('setBasis', 'basis', v => v);
+bindSetting('setVat', 'vat', v => !!v);
+document.getElementById('groupBy').addEventListener('change', e => { saveSettings({ groupBy: e.target.value }); recompute(); });
+document.getElementById('verdictFilter').addEventListener('change', renderTable);
+document.getElementById('search').addEventListener('input', renderTable);
+document.getElementById('exportBtn').addEventListener('click', exportExcel);
+document.getElementById('unitMarginList').addEventListener('change', e => {
+  if (!e.target.classList.contains('unit-m')) return;
+  const s = settings();
+  const n = parseFloat(e.target.value);
+  const um = { ...s.unitMargins };
+  if (isFinite(n) && n > 0 && n <= 100) um[e.target.dataset.unit] = n; else delete um[e.target.dataset.unit];
+  saveSettings({ unitMargins: um });
+  recompute();
+});
+document.getElementById('copySummary').addEventListener('click', async (e) => {
+  const text = `[광고 성과 분석] ${parsed?.fileName || ''}\n\n` + document.getElementById('summary').textContent;
+  try { await navigator.clipboard.writeText(text); e.target.closest('button').innerHTML = '<i class="fas fa-check mr-1"></i>복사됨'; }
+  catch (err) { showError('복사에 실패했습니다. 요약 글을 직접 드래그해서 복사해주세요.'); }
+});
+
+// 처음 화면
+platform = store('platform') || 'coupang';
+if (!PLATFORMS[platform]) platform = 'coupang';
+renderPlatformTabs();
+</script>
+</body>
+</html>

@@ -1,0 +1,367 @@
+#!/usr/bin/env python3
+"""네이버 광고 AI 리포트 — 매일 자동 실행 (GitHub Actions).
+
+  1) 대행사 API 키로 관리 중인 광고주 목록을 가져와 대시보드(관리자 페이지)에 등록
+  2) 관리자 페이지에서 '발송 켜짐'인 고객사마다 최근 14일 성과를 모아 분석
+  3) Claude 가 쉬운 말로 코멘트 작성 (분석·추천만, 광고는 바꾸지 않음)
+  4) 고객사 전용 대시보드에 올리고, 아침 메일 발송
+  5) 대표님께 결과 보고 메일
+
+필요한 GitHub Secrets
+  NAVER_API_KEY, NAVER_SECRET_KEY, NAVER_CUSTOMER_ID   네이버 광고시스템 → 도구 → API 사용 관리 (대행사 계정)
+  DASHBOARD_URL      유어팀 홈페이지 주소 (예: https://ur-team.com)
+  DASHBOARD_TOKEN    홈페이지 운영사 콘솔 → 광고 자동화(/super/ads) 에서 발급한 연동 키
+  SMTP_USER, SMTP_PASS, REPORT_TO   (제휴 메일과 같은 값)
+  ANTHROPIC_API_KEY  (없으면 AI 코멘트 없이 기본 요약만)
+선택
+  MODE   send(기본) | dry-run(분석만, 업로드·메일 없음) | test(메일을 모두 REPORT_TO 로)
+  ONLY   특정 고객 번호만 실행 (쉼표로 여러 개)
+
+공개 저장소이므로 로그에는 고객사 이름·번호·금액을 남기지 않습니다(순번과 개수만).
+"""
+
+from __future__ import annotations
+
+import datetime as dt
+import html
+import json
+import os
+import sys
+import time
+import urllib.error
+import urllib.request
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from ai import write_comment                      # noqa: E402
+from calibrate import tune                         # noqa: E402
+from channels import attach as attach_channels, fetch_store   # noqa: E402
+from analyze import Settings, rule_summary         # noqa: E402
+from collect import PERIOD_DAYS, add_baseline, build_monthly, build_report, previous_month   # noqa: E402
+from mailer import (Mailer, build_html, build_monthly_html, build_monthly_text,  # noqa: E402
+                    build_text, message)
+from naver_api import NaverAds, NaverAdsError      # noqa: E402
+
+KST = dt.timezone(dt.timedelta(hours=9))
+
+
+def log(msg: str) -> None:
+    print(f"[{dt.datetime.now(KST):%H:%M:%S}] {msg}", flush=True)
+
+
+def env(name: str, required: bool = True) -> str:
+    v = os.environ.get(name, "").strip()
+    if required and not v:
+        sys.exit(f"환경변수 {name} 가 없습니다. GitHub → Settings → Secrets 에 넣어주세요.")
+    return v
+
+
+class Dashboard:
+    """유어팀 홈페이지의 광고 자동화 연동 API (/ads/api)."""
+
+    def __init__(self, url: str, token: str):
+        self.url, self.token = url.rstrip("/"), token
+
+    def call(self, method: str, path: str, body=None):
+        data = json.dumps(body, ensure_ascii=False).encode() if body is not None else None
+        req = urllib.request.Request(self.url + path, data=data, method=method, headers={
+            "Authorization": f"Bearer {self.token}", "Content-Type": "application/json",
+            "User-Agent": "ads-report-bot",
+        })
+        for attempt in range(3):
+            try:
+                with urllib.request.urlopen(req, timeout=60) as r:
+                    raw = r.read().decode()
+                    return json.loads(raw) if raw else None
+            except urllib.error.HTTPError as e:
+                if e.code >= 500 and attempt < 2:
+                    time.sleep(3)
+                    continue
+                raise RuntimeError(f"홈페이지 {method} {path.split('/')[3] if path.count('/') > 2 else path} → HTTP {e.code}"
+                                   + (" (연동 키를 확인하세요)" if e.code == 401 else "")) from None
+            except urllib.error.URLError:
+                if attempt < 2:
+                    time.sleep(3)
+                    continue
+                raise
+
+    def sync_clients(self, clients: list[dict]) -> dict:
+        return self.call("POST", "/ads/api/clients/sync", {"clients": clients})
+
+    def put_report(self, cid: str, report: dict) -> None:
+        self.call("PUT", f"/ads/api/reports/{cid}", report)
+
+    def notify(self, cid: str, payload: dict) -> dict:
+        """알림톡 (홈페이지의 알림톡 기능으로 발송). 템플릿 승인 전이면 {ok: False, reason}."""
+        return self.call("POST", f"/ads/api/notify/{cid}", payload) or {}
+
+    def actions(self, since: str) -> list[dict]:
+        return (self.call("GET", f"/ads/api/actions?since={since}") or {}).get("actions", [])
+
+    def put_tuning(self, cid: str, tuning: dict) -> None:
+        self.call("PUT", f"/ads/api/clients/{cid}/tuning", tuning)
+
+    def put_monthly(self, cid: str, month: str, report: dict) -> None:
+        self.call("PUT", f"/ads/api/reports/{cid}/monthly/{month}", report)
+
+
+FREQUENCIES = ("daily", "weekly", "monthly")
+
+
+def is_mail_day(freq: str, today: dt.date, alerts: list[dict]) -> bool:
+    """매일 / 주 1회(월요일) / 월 1회(월말 보고서만). 급한 이상 신호(높음)는 주기와 상관없이 바로 보냅니다."""
+    if freq not in FREQUENCIES or freq == "daily":
+        return True
+    if any(a.get("level") == "높음" for a in alerts):
+        return True
+    return freq == "weekly" and today.weekday() == 0
+
+
+def monthly_target(today: dt.date) -> tuple[int, int] | None:
+    """매월 1일에 지난달 보고서. MONTH=YYYY-MM 이나 MONTHLY=1 로 강제할 수 있습니다."""
+    forced = os.environ.get("MONTH", "").strip()
+    if forced:
+        import re
+        mt = re.fullmatch(r"(20\d\d)-(0[1-9]|1[0-2])", forced)
+        if not mt:
+            sys.exit(f"MONTH 는 2026-11 처럼 '연도-월' 로 넣어주세요: {forced[:20]}")
+        return int(mt.group(1)), int(mt.group(2))
+    if today.day == 1 or os.environ.get("MONTHLY", "").strip() in ("1", "true"):
+        return previous_month(today)
+    return None
+
+
+def main() -> None:
+    mode = os.environ.get("MODE", "send").strip() or "send"
+    if mode not in ("send", "dry-run", "test"):
+        sys.exit(f"MODE 는 send / dry-run / test 중 하나여야 합니다: {mode}")
+    today = dt.datetime.now(KST).date()
+    log(f"시작 — 모드 {mode}, 기준일 {today}")
+
+    api = NaverAds(env("NAVER_API_KEY"), env("NAVER_SECRET_KEY"), env("NAVER_CUSTOMER_ID"))
+    try:
+        clients = api.clients()
+    except NaverAdsError as e:
+        sys.exit(f"네이버 API 접속 실패 ({e.status}). API 키·비밀키·고객번호(대행사 계정)를 확인해주세요.")
+    log(f"관리 중인 광고주 {len(clients)}곳")
+
+    dash = None
+    configs: dict[str, dict] = {}
+    if mode != "dry-run":
+        dash = Dashboard(env("DASHBOARD_URL"), env("DASHBOARD_TOKEN"))
+        res = dash.sync_clients(clients) or {}
+        configs = res.get("clients", {})
+        log(f"대시보드 등록: 새 고객 {res.get('added', 0)}곳 · 발송 켜짐 {sum(1 for c in configs.values() if c.get('enabled'))}곳")
+        targets = [c for c in clients if configs.get(c["id"], {}).get("enabled")]
+    else:
+        targets = clients[:3]   # 미리보기: 앞의 3곳만 분석
+
+    if dash:
+        auto_tune(dash, configs, today)
+
+    only = {x.strip() for x in os.environ.get("ONLY", "").split(",") if x.strip()}
+    if only:
+        targets = [c for c in targets if c["id"] in only]
+
+    mailer = None
+    if mode != "dry-run":
+        mailer = Mailer(env("SMTP_USER"), env("SMTP_PASS"))
+    report_to = env("REPORT_TO", required=False)
+
+    month = monthly_target(today)
+    if month:
+        log(f"월말 보고서도 만듭니다: {month[0]}-{month[1]:02d}")
+    results = []
+    for n, client in enumerate(targets, 1):
+        conf = configs.get(client["id"], {})
+        s = Settings.from_dict(conf)
+        client = {**client, "name": conf.get("name") or client["name"]}
+        try:
+            before = api.calls
+            pre_diags: list[str] = []
+            # 리포트 판정 기간(어제까지 PERIOD_DAYS 일)과 같은 기간으로 — 기간이 다르면 실매출 비교가 틀어짐
+            store = fetch_store(client["id"], today - dt.timedelta(days=PERIOD_DAYS), today - dt.timedelta(days=1),
+                                pre_diags)
+            if store and store.get("cancelRate") and conf.get("refundRate") in (None, ""):
+                s.refund = round(store["cancelRate"] * 100, 1)   # 스마트스토어 실제 취소·반품률 자동 반영
+            report = build_report(api, client, s, today, use_ai=mode != "dry-run",
+                                  backtest_today=today.weekday() == 0 or os.environ.get("BACKTEST") == "1")
+            report.setdefault("diagnostics", []).extend(pre_diags)
+            report["settings"]["refund"] = s.refund
+            attach_channels(report, conf, s, store=store, store_fetched=True)   # 메타·구글·스마트스토어
+            if conf.get("startedAt"):
+                try:
+                    add_baseline(api, report, conf["startedAt"], s)
+                except NaverAdsError:
+                    report.setdefault("diagnostics", []).append("서비스 전 기준값 조회 실패")
+            report.pop("_campaign_ids", None)
+            if not report.get("summary"):
+                report["summary"] = rule_summary({**report, "items": _items(report)}, s, "키워드")
+            comment = write_comment(report) if mode != "dry-run" else None
+            report["aiComment"] = comment or ""
+            lines = comment.splitlines() if comment else report["summary"]
+            log(f"{n}번째: 분석 완료 (항목 {report['itemCount']}개, API {api.calls - before}회, AI {'O' if comment else 'X'})")
+
+            if mode == "dry-run":
+                results.append(f"{n}번째: 미리보기 OK — 항목 {report['itemCount']}개")
+                if n == 1:
+                    Path("dry-run-report.json").write_text(json.dumps(report, ensure_ascii=False, indent=1))
+                continue
+
+            dash.put_report(client["id"], report)
+            link = f"{dash.url}/ads/r/{conf.get('token', '')}"
+            emails = [e.strip() for e in str(conf.get("email", "")).replace(";", ",").split(",") if e.strip()]
+            if mode == "test":
+                emails = [report_to] if report_to else []
+            freq = conf.get("frequency", "daily")
+            alert_n = len(report.get("alerts", []))
+            mail_day = mode == "test" or is_mail_day(freq, today, report.get("alerts", []))
+            note = ""
+            if emails and report["totals"]["cost"] > 0 and mail_day:
+                weekly = freq == "weekly" and not any(a.get("level") == "높음" for a in report.get("alerts", []))
+                kind = "주간 광고 리포트" if weekly else "광고 리포트"
+                subj = f"[{kind}{' ⚠️ 확인 필요' if alert_n else ''}] {client['name']} 님 · {today:%m월 %d일}"
+                mailer.send(message(", ".join(emails), subj,
+                                    build_html(report, link, lines, "weekly" if weekly else "daily"),
+                                    build_text(report, link, lines)), emails)
+                note = f"메일 {len(emails)}통" + (" (주간)" if weekly else "")
+                note += send_alimtalk(dash, client["id"], conf, mode,
+                                      "alert" if alert_n else ("weekly" if weekly else "daily"),
+                                      subj, alimtalk_lines(report, lines), link)
+                time.sleep(3)
+            else:
+                note = ("메일 생략: " + ("주소 없음" if not emails else "광고비 0" if report["totals"]["cost"] <= 0
+                                       else f"발송 주기({freq})가 아님"))
+
+            if month:   # 월말 보고서
+                mrep = build_monthly(api, client, s, *month)
+                if not mrep.get("summary"):
+                    mrep["summary"] = rule_summary({**mrep, "items": _items(mrep)}, s, "키워드")
+                dash.put_monthly(client["id"], mrep["month"], mrep)
+                mlink = f"{dash.url}/ads/r/{conf.get('token', '')}/m/{mrep['month']}"
+                if emails and mrep["totals"]["cost"] > 0:
+                    mailer.send(message(", ".join(emails),
+                                        f"[월간 광고 보고서] {client['name']} 님 · {month[0]}년 {month[1]}월",
+                                        build_monthly_html(mrep, mlink), build_monthly_text(mrep, mlink)), emails)
+                    note += " · 월간 보고서 메일"
+                    time.sleep(3)
+                else:
+                    note += " · 월간 보고서 저장"
+            results.append(f"{n}번째: 대시보드 갱신 · {note}"
+                           + (f" · 이상 신호 {alert_n}건" if alert_n else "")
+                           + (" · 전환 추적 없음" if report.get("mode") == "efficiency" else ""))
+        except Exception as e:  # 한 고객 실패가 전체를 멈추지 않게
+            log(f"{n}번째: 실패 {type(e).__name__}")
+            # 공개 저장소 로그라 오류 내용(네이버 응답 본문에 계정·ID 가 들어 있을 수 있음)은 남기지 않음
+            status = getattr(e, "status", "")
+            results.append(f"{n}번째: 실패 ({type(e).__name__}{f' {status}' if status else ''})")
+
+    summary = f"네이버 광고 리포트 {today} — 대상 {len(targets)}곳\n" + "\n".join(results)
+    print("\n" + summary)
+    if os.environ.get("GITHUB_STEP_SUMMARY"):
+        with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as f:
+            f.write("```\n" + summary + "\n```\n")
+    if mailer and report_to and mode == "send":
+        try:
+            body = summary + (f"\n\n관리 화면: {dash.url}/super/ads" if dash else "")
+            mailer.send(message(report_to, f"[광고 리포트 결과] {today}", f"<pre>{html.escape(body)}</pre>", body), [report_to])
+        except Exception as e:
+            log(f"보고 메일 실패 {type(e).__name__}")
+    if mailer:
+        mailer.close()
+    if targets and all("실패" in r for r in results):
+        sys.exit(1)
+
+
+def auto_tune(dash, configs: dict, today: dt.date) -> None:
+    """실행한 조치의 결과로 고객사별 판정 기준을 다듬습니다. 실패해도 리포트는 계속."""
+    try:
+        acts = dash.actions((today - dt.timedelta(days=120)).isoformat())
+    except Exception as e:  # noqa: BLE001
+        log(f"기준값 자동 조정 건너뜀 ({type(e).__name__})")
+        return
+    by_client: dict[str, list[dict]] = {}
+    for a in acts:
+        by_client.setdefault(str(a.get("customerId")), []).append(a)
+    changed = 0
+    for cid, conf in configs.items():
+        if not conf.get("enabled"):
+            continue
+        new = tune(conf.get("tuning"), by_client.get(cid, []), acts)
+        if new:
+            try:
+                dash.put_tuning(cid, new)
+                conf["tuning"] = new
+                changed += 1
+            except Exception as e:  # noqa: BLE001
+                log(f"기준값 저장 실패 ({type(e).__name__})")
+    log(f"기준값 자동 조정: 측정된 조치 {sum(1 for a in acts if a.get('after'))}건, 조정된 고객 {changed}곳")
+
+
+def alimtalk_lines(report: dict, lines: list[str]) -> list[str]:
+    """알림톡은 짧게: 이상 신호 → 핵심 숫자 → 코멘트 첫 줄."""
+    out = [f"⚠️ {a['title']}" for a in report.get("alerts", [])][:2]
+    t = report["totals"]
+    out.append(f"광고비 {t['cost']:,}원" + ("" if report.get("mode") == "efficiency" else f" · 실제 남은 돈 {t['profit']:,}원"))
+    out += [l for l in lines if l.strip()][:1]
+    return [l[:120] for l in out][:5]
+
+
+def send_alimtalk(dash, cid: str, conf: dict, mode: str, kind: str, title: str, lines: list[str], link: str) -> str:
+    """고객사가 '알림톡도 보내기'를 켰을 때만. test 모드에서는 보내지 않음(메일만 대표님께)."""
+    if mode != "send" or not conf.get("alimtalk") or not conf.get("phone"):
+        return ""
+    try:
+        res = dash.notify(cid, {"kind": kind, "title": title, "lines": lines, "link": link})
+    except Exception as e:  # noqa: BLE001 — 알림톡 실패가 메일·리포트를 막지 않게
+        return f" · 알림톡 실패({type(e).__name__})"
+    if res.get("ok"):
+        return " · 알림톡"
+    return f" · 알림톡 안 보냄({res.get('reason', '알 수 없음')})"
+
+
+def _items(report: dict):
+    """보고서 dict 의 items 를 rule_summary 가 쓰는 객체 형태로."""
+    from analyze import Item
+    out = []
+    for d in report["items"]:
+        it = Item(id=d["id"], name=d["name"], level=d["level"], campaign=d["campaign"])
+        it.cost, it.verdict = d["cost"], d["verdict"]
+        out.append(it)
+    return out
+
+
+def notify_crash(err: BaseException) -> None:
+    """실행이 도중에 멈추면 대표님께 바로 알립니다 (고객 정보는 넣지 않음)."""
+    to = os.environ.get("REPORT_TO", "").strip()
+    user, pw = os.environ.get("SMTP_USER", "").strip(), os.environ.get("SMTP_PASS", "").strip()
+    if not (to and user and pw) or os.environ.get("MODE", "send") == "dry-run":
+        return
+    run_url = ""
+    if os.environ.get("GITHUB_RUN_ID"):
+        run_url = (f"{os.environ.get('GITHUB_SERVER_URL', 'https://github.com')}/"
+                   f"{os.environ.get('GITHUB_REPOSITORY', '')}/actions/runs/{os.environ['GITHUB_RUN_ID']}")
+    body = (f"오늘 아침 네이버 광고 리포트가 중간에 멈췄습니다.\n\n오류: {type(err).__name__}: {str(err)[:300]}\n"
+            + (f"\n실행 기록: {run_url}\n" if run_url else "")
+            + "\n고객사에 메일이 일부만 나갔거나 하나도 안 나갔을 수 있습니다. "
+              "원인을 고친 뒤 Actions 에서 send 로 다시 실행하면 아직 안 보낸 날만 보냅니다.")
+    try:
+        m = Mailer(user, pw)
+        m.send(message(to, f"[광고 리포트 실패] {dt.datetime.now(KST):%m월 %d일} 자동 실행이 멈췄습니다",
+                       f"<pre>{html.escape(body)}</pre>", body), [to])
+        m.close()
+    except Exception as e:
+        log(f"실패 알림 메일도 보내지 못함 {type(e).__name__}")
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except SystemExit as e:
+        if e.code not in (0, None):
+            notify_crash(RuntimeError(str(e.code)))
+        raise
+    except Exception as e:
+        notify_crash(e)
+        raise

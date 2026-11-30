@@ -1,0 +1,340 @@
+"""네이버 검색광고 API 접속 (표준 라이브러리만 사용).
+
+대행사(관리 권한) 계정의 API 키 하나로 관리 중인 모든 광고주 계정을 조회합니다.
+  - 내 고객 목록:  GET /customer-links?type=MYCLIENTS   (X-Customer = 대행사 고객번호)
+  - 고객 계정 조회: 같은 API 키 + X-Customer = 고객 계정 번호
+문서: https://naver.github.io/searchad-apidoc/
+"""
+
+from __future__ import annotations
+
+import base64
+import hashlib
+import hmac
+import json
+import math
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+
+BASE_URL = "https://api.searchad.naver.com"
+STAT_FIELDS = ["impCnt", "clkCnt", "salesAmt", "ccnt", "convAmt", "avgRnk"]
+
+
+class NaverAdsError(RuntimeError):
+    def __init__(self, status: int, message: str):
+        super().__init__(f"HTTP {status}: {message}")
+        self.status = status
+
+
+def signature(secret: str, timestamp: str, method: str, uri: str) -> str:
+    """X-Signature = base64(HMAC-SHA256(secret, "{timestamp}.{METHOD}.{uri}")) — uri 는 물음표 앞 경로만."""
+    msg = f"{timestamp}.{method}.{uri}".encode()
+    return base64.b64encode(hmac.new(secret.encode(), msg, hashlib.sha256).digest()).decode()
+
+
+class NaverAds:
+    def __init__(self, api_key: str, secret: str, manager_id: str, *, min_interval: float = 0.12,
+                 opener=None):
+        self.api_key = api_key
+        self.secret = secret
+        self.manager_id = str(manager_id)
+        self.min_interval = min_interval
+        self._last = 0.0
+        self._open = opener or urllib.request.urlopen
+        self.calls = 0
+
+    # ───────── 기본 요청 ─────────
+    def request(self, method: str, path: str, customer_id: str | None = None,
+                params: dict | None = None, body=None, retries: int = 4):
+        query = ""
+        if params:
+            query = "?" + urllib.parse.urlencode(
+                {k: (json.dumps(v, separators=(",", ":"), ensure_ascii=False) if isinstance(v, (dict, list)) else v)
+                 for k, v in params.items() if v is not None})
+        data = json.dumps(body).encode() if body is not None else None
+        for attempt in range(retries + 1):
+            wait = self.min_interval - (time.time() - self._last)
+            if wait > 0:
+                time.sleep(wait)
+            ts = str(int(time.time() * 1000))
+            req = urllib.request.Request(BASE_URL + path + query, data=data, method=method, headers={
+                "Content-Type": "application/json; charset=UTF-8",
+                "X-Timestamp": ts,
+                "X-API-KEY": self.api_key,
+                "X-Customer": str(customer_id or self.manager_id),
+                "X-Signature": signature(self.secret, ts, method, path),
+            })
+            self._last = time.time()
+            self.calls += 1
+            try:
+                with self._open(req, timeout=60) as resp:
+                    raw = resp.read().decode("utf-8")
+                    return json.loads(raw) if raw else None
+            except urllib.error.HTTPError as e:
+                msg = e.read().decode("utf-8", "replace")[:300]
+                # 429(호출 과다)·5xx 는 잠깐 쉬고 다시
+                if (e.code == 429 or e.code >= 500) and attempt < retries:
+                    time.sleep(2 ** attempt + 1)
+                    continue
+                raise NaverAdsError(e.code, msg) from None
+            except (urllib.error.URLError, TimeoutError, ConnectionError) as e:
+                if attempt < retries:
+                    time.sleep(2 ** attempt + 1)
+                    continue
+                raise NaverAdsError(0, str(e)) from None
+
+    def get(self, path, customer_id=None, **params):
+        return self.request("GET", path, customer_id, params or None)
+
+    # ───────── 조회 ─────────
+    def clients(self) -> list[dict]:
+        """대행사가 관리하는 광고주 목록."""
+        rows = self.get("/customer-links", type="MYCLIENTS") or []
+        out = []
+        for r in rows:
+            cid = r.get("clientCustomerId") or r.get("customerId")
+            if cid:
+                out.append({"id": str(cid), "loginId": r.get("clientLoginId", ""),
+                            "name": r.get("clientName") or r.get("name") or r.get("clientLoginId", "")})
+        return out
+
+    def campaigns(self, cid: str) -> list[dict]:
+        return self.get("/ncc/campaigns", cid) or []
+
+    def adgroups(self, cid: str, campaign_id: str) -> list[dict]:
+        return self.get("/ncc/adgroups", cid, nccCampaignId=campaign_id) or []
+
+    def keywords(self, cid: str, adgroup_id: str) -> list[dict]:
+        return self.get("/ncc/keywords", cid, nccAdgroupId=adgroup_id) or []
+
+    def stats(self, cid: str, ids: list[str], since: str, until: str,
+              fields: list[str] = STAT_FIELDS, chunk: int = 100) -> dict[str, dict]:
+        """여러 대상(id)의 기간 성과. 날짜는 YYYY-MM-DD. {id: {impCnt:..}} 로 돌려줍니다."""
+        out: dict[str, dict] = {}
+        fields = self._fields(fields)
+        for i in range(0, len(ids), chunk):
+            part = ids[i:i + chunk]
+            res = self._stats_call(cid, ids=",".join(part), fields=fields,
+                                   timeRange={"since": since, "until": until}, timeIncrement="allDays") or {}
+            for row in res.get("data", []) if isinstance(res, dict) else res:
+                if row.get("id"):
+                    out[row["id"]] = row
+        return out
+
+    # 전환매출(convAmt)은 공식 예제(2019)의 필드 목록에 없어, 거절되면 빼고 다시 부릅니다.
+    no_conv_amt = False
+
+    def _fields(self, fields: list[str]) -> list[str]:
+        return [f for f in fields if f != "convAmt"] if self.no_conv_amt else list(fields)
+
+    def _stats_call(self, cid: str, **params):
+        try:
+            return self.get("/stats", cid, **params)
+        except NaverAdsError as e:
+            if e.status == 400 and "convAmt" in params.get("fields", []) and not self.no_conv_amt:
+                self.no_conv_amt = True
+                params["fields"] = self._fields(params["fields"])
+                return self.get("/stats", cid, **params)
+            raise
+
+    def position_bids(self, cid: str, targets: dict[str, int], device: str = "MOBILE",
+                      chunk: int = 50) -> dict[str, float]:
+        """키워드를 원하는 순위에 올리려면 필요한 예상 입찰가. {키워드ID: 순위} → {키워드ID: 입찰가}.
+        공식 예제: POST /estimate/average-position-bid/id  body {device, items:[{key, position}]}"""
+        out: dict[str, float] = {}
+        items = [{"key": k, "position": int(p)} for k, p in targets.items()]
+        for i in range(0, len(items), chunk):
+            res = self.request("POST", "/estimate/average-position-bid/id", cid,
+                               body={"device": device, "items": items[i:i + chunk]}) or {}
+            for e in res.get("estimate", []):
+                kid = e.get("nccKeywordId") or e.get("key")
+                if kid and to_num(e.get("bid")) > 0:
+                    out[kid] = to_num(e.get("bid"))
+        return out
+
+    def ads(self, cid: str, adgroup_id: str) -> list[dict]:
+        """광고그룹의 소재(문구 광고·쇼핑 상품 광고)."""
+        return self.get("/ncc/ads", cid, nccAdgroupId=adgroup_id) or []
+
+    def stats_breakdown(self, cid: str, ids: list[str], since: str, until: str, breakdown: str,
+                        fields: list[str] = STAT_FIELDS, chunk: int = 100) -> dict[str, dict]:
+        """기간 성과를 시간대(hh24)·기기(pcMblTp) 등으로 나눠 '모든 id 합계'로 돌려줍니다.
+        {구분값: {impCnt, clkCnt, salesAmt, ccnt, convAmt}}.
+        응답 모양이 두 가지로 알려져 있어 둘 다 받습니다:
+          (가) data 의 각 줄에 breakdowns: [{name/key: 값, impCnt..}]
+          (나) data 의 각 줄에 구분값 칸이 바로 있음 (예: "hh24": "13")"""
+        out: dict[str, dict] = {}
+
+        def add(key, row):
+            if key in (None, ""):
+                return
+            acc = out.setdefault(str(key), {f: 0.0 for f in fields if f != "avgRnk"})
+            for f in acc:
+                acc[f] += to_num(row.get(f))
+
+        fields = self._fields(fields)
+        for i in range(0, len(ids), chunk):
+            res = self._stats_call(cid, ids=",".join(ids[i:i + chunk]), fields=fields,
+                                   timeRange={"since": since, "until": until}, timeIncrement="allDays",
+                                   breakdown=breakdown) or {}
+            for row in res.get("data", []) if isinstance(res, dict) else res:
+                subs = row.get("breakdowns") or row.get("breakdown")
+                if isinstance(subs, list):
+                    for sub in subs:
+                        add(sub.get("name", sub.get("key", sub.get(breakdown))), sub)
+                elif breakdown in row:
+                    add(row.get(breakdown), row)
+        return out
+
+    def stat_reports(self, cid: str, report_tp: str, days: list[str], wait: float = 180.0) -> dict[str, list[list[str]]]:
+        """같은 종류 보고서 여러 날짜를 한꺼번에 등록하고(네이버 쪽에서 동시에 만들어짐) 다 받으면 돌려줍니다.
+        {날짜: TSV 줄 목록}. 못 받은 날짜는 빠집니다."""
+        jobs: dict[str, int] = {}
+        for day in days:
+            try:
+                job = self.request("POST", "/stat-reports", cid, body={"reportTp": report_tp, "statDt": day.replace("-", "")})
+            except NaverAdsError:
+                continue
+            if (job or {}).get("reportJobId"):
+                jobs[day] = job["reportJobId"]
+        out: dict[str, list[list[str]]] = {}
+        pending = dict(jobs)
+        deadline = time.time() + wait
+        while pending and time.time() < deadline:
+            for day, jid in list(pending.items()):
+                info = self.get(f"/stat-reports/{jid}", cid) or {}
+                status = info.get("status")
+                if status == "BUILT":
+                    out[day] = self._download(cid, info.get("downloadUrl", ""))
+                    pending.pop(day)
+                elif status == "NONE":          # 그날 데이터 없음 — 정상 (빈 보고서)
+                    out[day] = []
+                    pending.pop(day)
+                elif status not in ("REGIST", "RUNNING", "WAITING"):   # ERROR·AGGREGATING(집계 전)
+                    pending.pop(day)
+            if pending:
+                time.sleep(5)
+        for jid in jobs.values():
+            try:
+                self.request("DELETE", f"/stat-reports/{jid}", cid)
+            except NaverAdsError:
+                pass
+        return out
+
+    def _download(self, cid: str, url: str) -> list[list[str]]:
+        if not url:
+            return []
+        ts = str(int(time.time() * 1000))
+        req = urllib.request.Request(url, headers={   # 다운로드 서명 경로는 항상 /report-download (공식 예제)
+            "X-Timestamp": ts, "X-API-KEY": self.api_key, "X-Customer": str(cid),
+            "X-Signature": signature(self.secret, ts, "GET", "/report-download"),
+        })
+        with self._open(req, timeout=120) as resp:
+            text = resp.read().decode("utf-8", "replace")
+        return [line.split("\t") for line in text.splitlines() if line.strip()]
+
+    def performance(self, cid: str, keyword_id: str, bids: list[int], device: str = "MOBILE") -> list[dict]:
+        """입찰가별 예상 노출·클릭·비용. 공식 예제: POST /estimate/performance/id
+        body {device, keywordplus, key, bids} → estimate(예제 모델은 'estiamte' 오타) [{bid, clicks, impressions, cost}]"""
+        res = self.request("POST", "/estimate/performance/id", cid,
+                           body={"device": device, "keywordplus": False, "key": keyword_id, "bids": bids}) or {}
+        rows = res.get("estimate") or res.get("estiamte") or []
+        return [{"bid": to_num(r.get("bid")), "clicks": to_num(r.get("clicks")), "cost": to_num(r.get("cost")),
+                 "impressions": to_num(r.get("impressions"))} for r in rows]
+
+    def stats_breakdown_by_id(self, cid: str, ids: list[str], since: str, until: str, breakdown: str,
+                              fields: list[str] = STAT_FIELDS) -> dict[str, dict[str, dict]]:
+        """id 마다 따로: {id: {구분값: {필드..}}} (예: 캠페인별 시간대 — 예산 소진 확인용)"""
+        out: dict[str, dict[str, dict]] = {}
+        fields = self._fields(fields)
+        for i in range(0, len(ids), 100):
+            res = self._stats_call(cid, ids=",".join(ids[i:i + 100]), fields=fields,
+                                   timeRange={"since": since, "until": until}, timeIncrement="allDays",
+                                   breakdown=breakdown) or {}
+            for row in res.get("data", []) if isinstance(res, dict) else res:
+                rid = row.get("id")
+                if not rid:
+                    continue
+                for sub in row.get("breakdowns") or []:
+                    key = sub.get("name", sub.get("key"))
+                    if key is not None:
+                        out.setdefault(rid, {})[str(key)] = sub
+        return out
+
+    def stat_report(self, cid: str, report_tp: str, day: str, wait: float = 60.0) -> list[list[str]]:
+        """비동기 대용량 보고서(StatReport)를 만들고 받아 TSV 줄 목록으로 돌려줍니다.
+        예) EXPKEYWORD = 실제 검색어별 성과. day 는 YYYY-MM-DD. 실패하면 []."""
+        # 공식 예제(naver/searchad-apidoc php-sample/stat_report_sample.php): statDt 는 'YYYYMMDD'
+        job = self.request("POST", "/stat-reports", cid, body={"reportTp": report_tp, "statDt": day.replace("-", "")})
+        job_id = (job or {}).get("reportJobId")
+        if not job_id:
+            return []
+        deadline = time.time() + wait
+        url = ""
+        while time.time() < deadline:
+            info = self.get(f"/stat-reports/{job_id}", cid) or {}
+            status = info.get("status")
+            if status == "BUILT":
+                url = info.get("downloadUrl", "")
+                break
+            if status not in ("REGIST", "RUNNING", "WAITING"):   # NONE(데이터 없음)·ERROR·AGGREGATING(집계 전)
+                break
+            time.sleep(5)
+        rows: list[list[str]] = []
+        if url:
+            ts = str(int(time.time() * 1000))
+            req = urllib.request.Request(url, headers={   # 다운로드 서명 경로는 항상 /report-download (공식 예제)
+                "X-Timestamp": ts, "X-API-KEY": self.api_key, "X-Customer": str(cid),
+                "X-Signature": signature(self.secret, ts, "GET", "/report-download"),
+            })
+            with self._open(req, timeout=120) as resp:
+                text = resp.read().decode("utf-8", "replace")
+            rows = [line.split("\t") for line in text.splitlines() if line.strip()]
+        try:
+            self.request("DELETE", f"/stat-reports/{job_id}", cid)
+        except NaverAdsError:
+            pass
+        return rows
+
+    def bizmoney(self, cid: str) -> float | None:
+        """비즈머니 잔액(원). 조회가 안 되면 None."""
+        try:
+            res = self.get("/billing/bizmoney", cid) or {}
+        except NaverAdsError:
+            return None
+        v = res.get("bizmoney") if isinstance(res, dict) else None
+        return to_num(v) if v is not None else None
+
+    def related_keywords(self, cid: str, hints: list[str]) -> list[dict]:
+        """연관 키워드와 월간 검색수 (힌트는 최대 5개)."""
+        hints = [h.replace(" ", "") for h in hints if h][:5]
+        if not hints:
+            return []
+        res = self.get("/keywordstool", cid, hintKeywords=",".join(hints), showDetail=1) or {}
+        return res.get("keywordList", [])
+
+
+MAX_REASONABLE = 1e11     # 광고 지표로 나올 수 없는 크기(1,000억)는 잘못 들어온 값으로 봄
+
+
+def to_num(v) -> float:
+    """API 숫자 값 (노출·클릭·비용·전환·매출·순위 — 모두 0 이상).
+    "< 10" 같은 문자열은 5로, 숫자가 아니거나(NaN·무한대) 음수·터무니없이 큰 값은 0으로 봅니다.
+    하나의 이상한 값 때문에 고객사 리포트 전체가 멈추지 않게."""
+    if isinstance(v, bool):
+        return 0.0
+    if isinstance(v, (int, float)):
+        x = float(v)
+    else:
+        s = str(v or "").replace(",", "").strip()
+        if s.startswith("<"):
+            return 5.0
+        try:
+            x = float(s)
+        except ValueError:
+            return 0.0
+    if not math.isfinite(x) or x < 0 or x > MAX_REASONABLE:
+        return 0.0
+    return x

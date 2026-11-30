@@ -1,0 +1,377 @@
+"""광고 성과 → 실제 이익 계산 + 증액/유지/감액/중단 판정.
+
+ads-dashboard.html 의 판정 기준과 같습니다.
+  실제 이익   = 인정 매출 × 마진율 − 광고비
+  손익분기 ROAS = 1 ÷ 마진율
+  실제 ROAS 가 손익분기의 1.3배 이상 → 증액, 1~1.3배 → 유지, 0.7~1배 → 감액, 그 아래 → 중단 검토
+  클릭이 적으면 → 판단 보류
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+
+VERDICT_ACTION = {
+    "증액": "입찰가·예산 +20% 올리기",
+    "유지": "지금처럼 유지",
+    "감액": "입찰가 −20% 낮추기",
+    "중단 검토": "광고 끄기(OFF) 검토",
+    "판단 보류": "데이터가 더 쌓이면 판단",
+}
+MIN_WORKABLE_CPC = 100     # 클릭당 이익이 이 이상이면 입찰가를 낮춰 살릴 수 있다고 봄 (최소 입찰가 70원)
+TARGET_CPC_SHARE = 0.75    # 목표 클릭 단가 = 클릭당 이익의 75% (나머지가 남는 돈)
+VERDICT_ORDER = ["중단 검토", "감액", "증액", "유지", "판단 보류"]
+
+
+@dataclass
+class Settings:
+    margin: float = 25.0       # 순마진율 %
+    organic: float = 0.0       # 광고가 없어도 샀을 구매 비율 %
+    min_clicks: int = 30       # 판단에 필요한 최소 클릭
+    vat: bool = False          # 광고비에 부가세 10% 더하기
+    # 판정 기준 (실행 결과를 보고 고객사별로 자동 조정됨 — calibrate.py)
+    up_ratio: float = 1.3      # 실제 ROAS 가 손익분기의 이 배수 이상이면 증액
+    down_ratio: float = 0.7    # 이 배수 미만이면 중단 검토 (그 사이 1 미만은 감액)
+    step: float = 0.2          # 증액·감액 추천 폭
+    refund: float = 0.0        # 반품·취소로 사라지는 매출 비율 % (스마트스토어 연결 시 자동)
+    conv_basis: str = "purchase"   # all | purchase | purchase_direct (전환 상세 보고서가 있을 때)
+    product_margins: dict = field(default_factory=dict)   # 상품명 → 마진 % (마진 계산기에서 가져옴)
+    prior_clicks: int = 40     # 통계 보정 세기: 클릭이 이만큼일 때 내 성과와 그룹 평균을 반반 믿음
+    experiment: bool = False   # 효과 검증 실험(실험군/대조군) 켜기
+
+    def margin_for(self, item: "Item") -> float:
+        if item.level == "product" and self.product_margins:
+            name = item.name.replace(" ", "")
+            for k, v in self.product_margins.items():
+                key = str(k).replace(" ", "")
+                if key and (key == name or key in name or name in key):
+                    try:
+                        mv = float(v)
+                    except (TypeError, ValueError):
+                        continue
+                    if 1 <= mv <= 100:
+                        return mv
+        return self.margin
+
+    def action_text(self, verdict: str) -> str:
+        p = round(self.step * 100)
+        return {"증액": f"입찰가·예산 +{p}% 올리기", "감액": f"입찰가 −{p}% 낮추기"}.get(verdict, VERDICT_ACTION[verdict])
+
+    @classmethod
+    def from_dict(cls, d: dict | None) -> "Settings":
+        d = d or {}
+        def f2(src, key, default, lo, hi):
+            try:
+                v = float(src.get(key, default))
+                return v if lo <= v <= hi else default
+            except (TypeError, ValueError, AttributeError):
+                return default
+
+        def f(key, default, conv, lo, hi):
+            try:
+                v = conv(d.get(key, default))
+                return v if lo <= v <= hi else default
+            except (TypeError, ValueError):
+                return default
+        t = d.get("tuning") if isinstance(d.get("tuning"), dict) else {}
+        return cls(
+            margin=f("margin", 25.0, float, 1, 100),
+            organic=f("organic", 0.0, float, 0, 90),
+            min_clicks=f("minClicks", 30, int, 1, 100000),
+            vat=bool(d.get("vat", False)),
+            up_ratio=f2(t, "upRatio", 1.3, 1.05, 2.0),
+            down_ratio=f2(t, "downRatio", 0.7, 0.4, 0.95),
+            step=f2(t, "step", 0.2, 0.05, 0.3),
+            refund=f("refundRate", 0.0, float, 0, 80),
+            conv_basis=d.get("convBasis") if d.get("convBasis") in ("all", "purchase", "purchase_direct") else "purchase",
+            product_margins=d.get("productMargins") if isinstance(d.get("productMargins"), dict) else {},
+            experiment=bool(d.get("experiment", False)),
+        )
+
+
+@dataclass
+class Item:
+    """한 줄(키워드·광고그룹·캠페인)의 원본 성과."""
+    id: str
+    name: str
+    level: str                 # keyword | adgroup | campaign
+    campaign: str = ""
+    adgroup: str = ""
+    imp: float = 0
+    clk: float = 0
+    cost: float = 0
+    conv: float = 0
+    sales: float = 0
+    rank: float = 0
+    bid: float = 0
+    campaign_id: str = ""
+    adgroup_id: str = ""
+    use_group_bid: bool = False
+    suggested_bid: float = 0      # 추천 입찰가 (0 이면 없음)
+    # 계산 결과
+    real: float = 0
+    gross: float = 0
+    profit: float = 0
+    real_roas: float = 0
+    be: float = 0
+    verdict: str = ""
+    action: str = ""
+    note: str = ""
+    extra: dict = field(default_factory=dict)
+
+    def to_dict(self) -> dict:
+        return {
+            "id": self.id, "name": self.name, "level": self.level,
+            "campaign": self.campaign, "adgroup": self.adgroup,
+            "imp": round(self.imp), "clk": round(self.clk), "cost": round(self.cost),
+            "conv": round(self.conv, 1), "sales": round(self.sales), "real": round(self.real),
+            "profit": round(self.profit), "realRoas": round(self.real_roas, 3), "be": round(self.be, 3),
+            "rank": round(self.rank, 1), "bid": round(self.bid),
+            "campaignId": self.campaign_id, "adgroupId": self.adgroup_id, "useGroupBid": self.use_group_bid,
+            "suggestedBid": round(self.suggested_bid),
+            **{k: self.extra[k] for k in ("rawRoas", "qi", "maxCpc", "experiment") if self.extra.get(k) is not None},
+            "verdict": self.verdict, "action": self.action, "note": self.note,
+        }
+
+
+def evaluate(item: Item, s: Settings) -> Item:
+    """광고비(부가세)·인정 매출·이익을 계산하고 판정을 붙입니다. item 을 직접 바꾸고 돌려줍니다."""
+    m = s.margin_for(item) / 100
+    if s.vat:
+        item.cost *= 1.1
+    item.real = item.sales * (1 - s.organic / 100) * (1 - s.refund / 100)
+    item.gross = item.real * m
+    item.profit = item.gross - item.cost
+    item.be = 1 / m
+    item.real_roas = item.real / item.cost if item.cost > 0 else 0
+    item.verdict = judge(item, s)
+    item.action = s.action_text(item.verdict)
+
+    item.note = base_note(item, s)
+    return item
+
+
+def base_note(item: Item, s: Settings) -> str:
+    """판정에 딸린 기본 메모. 판정이 바뀌면 이걸로 다시 씀 (옛 판정의 메모가 남지 않게)."""
+    notes = []
+    if item.level == "keyword" and item.rank:
+        if item.verdict == "증액" and item.rank > 3:
+            notes.append(f"평균 {item.rank:.1f}위 → 순위 올릴 여지")
+        if item.verdict == "감액" and item.rank <= 2:
+            notes.append(f"평균 {item.rank:.1f}위 → 3~5위로 낮춰도 됨")
+    if item.verdict not in ("판단 보류",) and item.clk < s.min_clicks:
+        notes.append("표본 적음")
+    return " · ".join(notes)
+
+
+def set_verdict(item: Item, verdict: str, s: Settings, *extra_notes: str) -> None:
+    """판정을 바꾸고 할 일·메모를 새 판정에 맞게 다시 씀."""
+    item.verdict = verdict
+    item.action = s.action_text(verdict)
+    item.note = " · ".join(n for n in (base_note(item, s), *extra_notes) if n)
+
+
+def judge(item: Item, s: Settings) -> str:
+    if item.cost <= 0:
+        return "판단 보류"
+    enough = item.clk >= s.min_clicks
+    if item.real <= 0:
+        return "중단 검토" if enough else "판단 보류"
+    ratio = item.real_roas / item.be
+    if not enough and ratio < 1:
+        return "판단 보류"
+    if ratio >= s.up_ratio:
+        return "증액"
+    if ratio >= 1.0:
+        return "유지"
+    if ratio >= s.down_ratio:
+        return "감액"
+    return "중단 검토" if enough else "감액"
+
+
+@dataclass
+class Totals:
+    cost: float = 0
+    sales: float = 0
+    real: float = 0
+    profit: float = 0
+    imp: float = 0
+    clk: float = 0
+    conv: float = 0
+
+    def add(self, it: Item) -> None:
+        self.cost += it.cost
+        self.sales += it.sales
+        self.real += it.real
+        self.profit += it.profit
+        self.imp += it.imp
+        self.clk += it.clk
+        self.conv += it.conv
+
+    def to_dict(self) -> dict:
+        return {
+            "cost": round(self.cost), "sales": round(self.sales), "real": round(self.real),
+            "profit": round(self.profit), "imp": round(self.imp), "clk": round(self.clk),
+            "conv": round(self.conv, 1),
+            "roas": round(self.sales / self.cost, 3) if self.cost else 0,
+            "realRoas": round(self.real / self.cost, 3) if self.cost else 0,
+        }
+
+
+def has_conversion_data(items: list[Item]) -> bool:
+    """계정 전체에 전환 기록이 한 번이라도 있으면 전환 추적이 켜져 있다고 봅니다."""
+    return any(it.conv > 0 or it.sales > 0 for it in items)
+
+
+def judge_efficiency(items: list[Item], s: Settings) -> None:
+    """전환 추적이 없는 계정용. 이익을 알 수 없으므로 '증액·중단'은 내지 않고
+    클릭당 비용·클릭률·순위만으로 비싸게 사는 클릭을 찾아 감액을 권합니다."""
+    clk = sum(it.clk for it in items)
+    imp = sum(it.imp for it in items)
+    cost = sum(it.cost for it in items)
+    avg_cpc = cost / clk if clk else 0
+    avg_ctr = clk / imp if imp else 0
+    for it in items:
+        cpc = it.cost / it.clk if it.clk else 0
+        ctr = it.clk / it.imp if it.imp else 0
+        it.real = it.gross = it.profit = 0
+        it.real_roas = 0
+        it.be = 1 / (s.margin / 100)
+        notes = []
+        if it.cost <= 0 or it.clk < s.min_clicks:
+            it.verdict = "판단 보류"
+        elif avg_cpc and cpc > avg_cpc * 1.5 and ctr < avg_ctr:
+            it.verdict = "감액"
+            notes.append(f"클릭당 {round(cpc):,}원 (평균 {round(avg_cpc):,}원)인데 클릭률은 평균보다 낮음")
+        elif it.level == "keyword" and it.rank and it.rank <= 1.5 and avg_cpc and cpc > avg_cpc:
+            it.verdict = "감액"
+            notes.append(f"평균 {it.rank:.1f}위 유지 비용이 큼 → 2~3위로 낮춰도 됨")
+        else:
+            it.verdict = "유지"
+            if avg_ctr and ctr >= avg_ctr * 1.5 and cpc <= avg_cpc:
+                notes.append("클릭 효율 좋음")
+        notes.append("전환 추적이 없어 효율로만 판단")
+        it.note = " · ".join(notes)
+        it.action = s.action_text(it.verdict)
+
+
+def shrink_and_judge(items: list[Item], s: Settings) -> None:
+    """통계 보정(경험적 베이즈): 클릭 1번당 인정 매출을 같은 광고그룹(부족하면 캠페인·계정) 평균 쪽으로
+    클릭 수에 비례해 당깁니다. 클릭 40번이면 반반, 400번이면 거의 내 숫자.
+    판정은 보정된 ROAS 로, 이익(실제 돈)은 보정하지 않은 숫자로 보여줍니다."""
+    k = s.prior_clicks
+
+    def pool(key):
+        acc: dict[str, list[float]] = {}
+        for it in items:
+            a = acc.setdefault(key(it), [0.0, 0.0])
+            a[0] += it.real
+            a[1] += it.clk
+        return acc
+    by_group, by_camp = pool(lambda i: (i.campaign, i.adgroup)), pool(lambda i: i.campaign)
+    acct_real, acct_clk = sum(i.real for i in items), sum(i.clk for i in items)
+    for it in items:
+        if it.cost <= 0 or it.clk <= 0:
+            continue
+        for real, clk in (by_group[(it.campaign, it.adgroup)], by_camp[it.campaign], (acct_real, acct_clk)):
+            if clk >= 2 * k:
+                prior = real / clk
+                break
+        else:
+            prior = acct_real / acct_clk if acct_clk else 0
+        v_hat = (it.real + k * prior) / (it.clk + k)
+        raw = it.real_roas
+        it.extra["rawRoas"] = round(raw, 3)
+        it.real_roas = v_hat * it.clk / it.cost
+        before = it.verdict
+        verdict = judge(it, s)
+        extra = []
+        # 클릭 1번이 벌어오는 이익(보정값). 이게 최소 입찰가로도 남는 수준이면 '끄기'보다 '입찰가 낮추기'가 낫다.
+        vpc = v_hat * s.margin_for(it) / 100
+        it.extra["vpc"] = vpc
+        if verdict == "중단 검토" and it.level == "keyword" and vpc >= MIN_WORKABLE_CPC:
+            verdict = "감액"
+            extra.append(f"끄기보다 입찰가를 낮추는 게 나음 (클릭당 남길 수 있는 돈 약 {round(vpc):,}원)")
+        if before != verdict and abs(it.real_roas - raw) > 0.05:
+            extra.append(f"표본 보정 (실측 {pct(raw)} → 보정 {pct(it.real_roas)})")
+        set_verdict(it, verdict, s, *extra)
+
+
+def verdict_summary(items: list[Item], s: Settings, mode: str) -> dict:
+    """판정별 합계·손해 중인 광고비·아낄 수 있는 돈. 판정이 나중에 바뀌면(입찰가 최적화 등) 다시 부름."""
+    by_verdict = {v: {"count": 0, "cost": 0.0, "profit": 0.0} for v in VERDICT_ORDER}
+    for it in items:
+        b = by_verdict[it.verdict]
+        b["count"] += 1
+        b["cost"] += it.cost
+        b["profit"] += it.profit
+    loss_cost = 0 if mode == "efficiency" else sum(it.cost for it in items if it.profit < 0)
+    saving = by_verdict["중단 검토"]["cost"] + by_verdict["감액"]["cost"] * s.step
+    return {"byVerdict": {k: {"count": v["count"], "cost": round(v["cost"]), "profit": round(v["profit"])}
+                          for k, v in by_verdict.items()},
+            "lossCost": round(loss_cost), "saving": round(saving)}
+
+
+def analyze(items: list[Item], s: Settings) -> dict:
+    """여러 줄을 판정하고 합계·판정별 요약을 만듭니다.
+    계정에 전환 기록이 전혀 없으면 '효율 모드'(mode=efficiency)로 판단합니다."""
+    tot = Totals()
+    mode = "profit" if has_conversion_data(items) or not items else "efficiency"
+    for it in items:
+        evaluate(it, s)
+    if mode == "efficiency":
+        judge_efficiency(items, s)
+    else:
+        shrink_and_judge(items, s)
+    for it in items:
+        tot.add(it)
+    items.sort(key=lambda it: it.cost, reverse=True)
+    return {
+        "mode": mode,
+        "totals": tot.to_dict(),
+        **verdict_summary(items, s, mode),
+        "breakEvenRoas": round(1 / (s.margin / 100), 3),
+        "items": items,
+    }
+
+
+def won(n: float) -> str:
+    return f"{round(n):,}원"
+
+
+def pct(n: float) -> str:
+    return f"{round(n * 100):,}%"
+
+
+def rule_summary(result: dict, s: Settings, label: str = "항목") -> list[str]:
+    """AI 를 쓸 수 없을 때도 보낼 수 있는 기본 요약 문장."""
+    t = result["totals"]
+    items: list[Item] = result["items"]
+    if result.get("mode") == "efficiency":
+        lines = [f"광고비 {won(t['cost'])}, 클릭 {t['clk']:,}회 (클릭당 {won(t['cost'] / t['clk'] if t['clk'] else 0)}).",
+                 "이 계정은 네이버 전환 추적이 설정되어 있지 않아 실제로 남은 돈을 계산할 수 없습니다. "
+                 "전환 추적(프리미엄 로그 분석)을 설정하면 키워드별 이익까지 알려드릴 수 있습니다.",
+                 "그 전까지는 클릭당 비용과 클릭률로 '비싸게 사는 클릭'만 찾아드립니다."]
+        down = [it for it in items if it.verdict == "감액"]
+        if down:
+            lines.append(f"입찰가를 낮출 {label} {len(down)}개 (광고비 {won(sum(i.cost for i in down))}) "
+                         f"예) {', '.join(it.name for it in down[:3])}")
+        return lines
+    ns = result.get("naverShown")
+    if ns and abs(ns["sales"] - t["sales"]) > max(1000, t["sales"] * 0.02):
+        # 구매만 인정·지연 보정으로 '인정 매출'이 네이버 화면 숫자와 다를 때는 둘 다 보여줌
+        lines = [f"광고비 {won(t['cost'])}, 네이버 화면의 전환매출 {won(ns['sales'])} (ROAS {pct(ns['roas'])}) 중 "
+                 f"구매로 인정한 매출 {won(t['sales'])} (ROAS {pct(t['roas'])})."]
+    else:
+        lines = [f"광고비 {won(t['cost'])}, 네이버 표시 전환매출 {won(t['sales'])} (ROAS {pct(t['roas'])})."]
+    lines.append(
+        f"마진 {s.margin:g}% 기준 광고로 실제 {'남은' if t['profit'] >= 0 else '손해 본'} 돈은 "
+        f"{won(abs(t['profit']))}입니다. (손익분기 ROAS {pct(result['breakEvenRoas'])})"
+    )
+    for v, msg in (("중단 검토", "끄기를 검토할"), ("감액", "입찰가를 낮출"), ("증액", "광고비를 늘릴")):
+        group = [it for it in items if it.verdict == v]
+        if group:
+            names = ", ".join(it.name for it in group[:3])
+            lines.append(f"{msg} {label} {len(group)}개 (광고비 {won(sum(i.cost for i in group))}) 예) {names}")
+    # '아낄 수 있는 돈'은 메일·대시보드가 따로 강조해서 보여주므로 요약에는 넣지 않음 (중복 방지)
+    return lines

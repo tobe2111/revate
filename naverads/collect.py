@@ -1,0 +1,615 @@
+"""한 광고주 계정의 최근 성과를 모아 보고서(dict)를 만듭니다."""
+
+from __future__ import annotations
+
+import datetime as dt
+
+from alerts import find_alerts
+from ai import suggest_ad_copy
+from analyze import (TARGET_CPC_SHARE, Item, Settings, analyze, evaluate, judge_efficiency, rule_summary,
+                     verdict_summary, won)
+from insights import (breakdown_rows, low_ctr_ads, negative_candidates, parse_search_terms,
+                      segment_insights, weekday_rows)
+from conversions import BASIS_NAMES, aggregate, parse_rows as parse_conv, trustworthy
+from conversions import apply as apply_conv
+from naver_api import NaverAds, NaverAdsError, to_num
+from optimize import (ab_tests, assign_experiment, backtest, budget_exhaustion, low_quality, optimize_bids,
+                      positive_candidates)
+from tracking import assess
+
+KEYWORD_CAMPAIGN_TYPES = {"WEB_SITE", "POWER_CONTENTS", "BRAND_SEARCH", "PLACE"}
+PERIOD_DAYS = 28          # 판정에 쓰는 기간. 시뮬레이션에서 14·21·28·42일 중 28일이 가장 안정적 (SIMULATION.md)
+CHART_DAYS = 14           # 일별 그래프·어제·주간 비교에 쓰는 기간
+LAG_DAYS = 2              # 전환이 늦게 잡히는 최근 일수
+# 전환 지연을 다루는 방법 (시뮬레이션으로 비교해 'correct' 를 기본으로 정함 — naverads/SIMULATION.md)
+#   correct: 최근 2일도 쓰되, 그 계정에서 최근 며칠 클릭당 매출이 평소보다 덜 잡힌 비율만큼 보정
+#   exclude: 최근 2일을 판정에서 뺌   none: 아무것도 안 함
+LAG_MODE = "correct"
+SEARCH_TERM_DAYS = 3      # 검색어 보고서를 볼 최근 일수
+TABLE_LIMIT = 300         # 보고서에 담을 최대 줄 수 (광고비 큰 순)
+
+
+def _active(obj: dict) -> bool:
+    return str(obj.get("status", "")).upper() not in {"DELETED"} and not obj.get("delFlag")
+
+
+def _fill(item: Item, st: dict | None) -> Item:
+    st = st or {}
+    item.imp = to_num(st.get("impCnt"))
+    item.clk = to_num(st.get("clkCnt"))
+    item.cost = to_num(st.get("salesAmt"))
+    item.conv = to_num(st.get("ccnt"))
+    item.sales = to_num(st.get("convAmt"))
+    item.rank = to_num(st.get("avgRnk"))
+    return item
+
+
+def _has_activity(it: Item) -> bool:
+    return it.cost > 0 or it.imp > 0
+
+
+def daily_profit(cost: float, sales: float, s: Settings) -> float:
+    cost = cost * (1.1 if s.vat else 1)
+    return sales * (1 - s.organic / 100) * (1 - s.refund / 100) * (s.margin / 100) - cost
+
+
+def lag_correction(api, cid: str, camp_ids: list[str], since: dt.date, until: dt.date, recent: int, conv) -> dict:
+    """최근 며칠은 전환이 덜 잡혀 있으므로, 그 계정에서 '최근 클릭당 매출 ÷ 평소 클릭당 매출'(완성도)을 재서
+    최근 매출을 그만큼 키운 것으로 봅니다. 계정 전체 배율(factor)을 돌려줌. 클릭이 적으면 보정하지 않음."""
+    r_start = until - dt.timedelta(days=recent - 1)
+    old_end = r_start - dt.timedelta(days=1)
+    o = api.stats(cid, camp_ids, since.isoformat(), old_end.isoformat())
+    r = api.stats(cid, camp_ids, r_start.isoformat(), until.isoformat())
+    oc = sum(to_num(v.get("clkCnt")) for v in o.values())
+    rc = sum(to_num(v.get("clkCnt")) for v in r.values())
+    if conv.basis != "all":
+        days_of = lambda a, b: [(a + dt.timedelta(days=i)).isoformat() for i in range((b - a).days + 1)]
+        os_ = sum(conv.by_date.get(x, {}).get(conv.basis, {}).get("sales", 0) for x in days_of(since, old_end))
+        rs = sum(conv.by_date.get(x, {}).get(conv.basis, {}).get("sales", 0) for x in days_of(r_start, until))
+    else:
+        os_ = sum(to_num(v.get("convAmt")) for v in o.values())
+        rs = sum(to_num(v.get("convAmt")) for v in r.values())
+    info = {"factor": 1.0, "completeness": 1.0, "recentDays": recent}
+    if rc < 100 or oc <= 0 or os_ <= 0:
+        return info
+    c = max(0.4, min(1.0, (rs / rc) / (os_ / oc)))
+    info["completeness"] = round(c, 3)
+    info["factor"] = round((os_ + rs / c) / (os_ + rs), 4) if os_ + rs > 0 else 1.0
+    return info
+
+
+class ConvBasis:
+    """구매 전환만(또는 직접 구매만) 인정. 전환 상세 보고서를 못 받거나 합계가 안 맞으면 '모든 전환' 그대로."""
+
+    def __init__(self, api, cid, s: Settings, since, until, last_day, kind, diagnostics):
+        self.basis = "all"
+        self.window = None
+        self.by_date = {}
+        if s.conv_basis == "all" or kind != "daily":
+            return
+        try:
+            days = [(since + dt.timedelta(days=i)).isoformat() for i in range((last_day - since).days + 1)]
+            reports = api.stat_reports(cid, "AD_CONVERSION_DETAIL", days)
+        except Exception as e:  # noqa: BLE001
+            diagnostics.append(f"전환 상세 보고서 실패: {type(e).__name__} — 모든 전환 기준으로 판단")
+            return
+        rows = [r for rows in reports.values() for r in parse_conv(rows)]
+        lo, hi = since.strftime("%Y%m%d"), until.strftime("%Y%m%d")
+        self._window = aggregate([r for r in rows if lo <= r["date"].replace("-", "") <= hi])
+        self._all = aggregate(rows)
+        self._want = s.conv_basis
+        self._diag = diagnostics
+        self._days_ok = len(reports) >= len(days) - 1
+        self._got_days = set(reports)          # 보고서를 받은 날 (빈 보고서 = 그날 전환 없음 포함)
+
+    def apply_items(self, items) -> None:
+        if not hasattr(self, "_want"):
+            return
+        if self.window is None:
+            stats_total = sum(it.conv for it in items)
+            if not self._days_ok or not trustworthy(self._window, stats_total):
+                self._diag.append(f"전환 상세 보고서가 통계와 맞지 않음(보고서 {self._window['total']['all']['conv']:.0f}건 "
+                                  f"vs 통계 {stats_total:.0f}건) — 모든 전환 기준으로 판단")
+                del self._want
+                return
+            tot = self._window["total"]
+            if tot[self._want]["conv"] == 0 and tot["all"]["conv"] > 0:
+                # 구매 전환이 하나도 없고 다른 전환(회원가입·상담 신청 등)만 있는 계정 — '구매만'으로 보면 전부 0이 됨
+                self._diag.append("구매 전환이 없고 다른 종류 전환만 있는 계정 — 모든 전환 기준으로 판단")
+                del self._want
+                return
+            self.window = self._window
+            self.basis = self._want
+            self.by_date = self._all["by_date"]
+        apply_conv(items, self.window, self.basis)
+
+    def for_date(self, date: str, conv: float, sales: float) -> tuple[float, float]:
+        if self.basis == "all":
+            return conv, sales
+        if date not in self._got_days:         # 그날 보고서를 못 받음(집계 중 등) — 0원으로 만들지 않고 통계 그대로
+            return conv, sales
+        rec = self.by_date.get(date)
+        return (rec[self.basis]["conv"], rec[self.basis]["sales"]) if rec else (0.0, 0.0)
+
+
+def period_sum(rows: list[dict]) -> dict:
+    keys = ("cost", "sales", "clk", "conv", "profit")
+    return {k: round(sum(r.get(k, 0) for r in rows), 1 if k == "conv" else None) for k in keys}
+
+
+def month_range(year: int, month: int) -> tuple[dt.date, dt.date]:
+    first = dt.date(year, month, 1)
+    nxt = dt.date(year + (month == 12), month % 12 + 1, 1)
+    return first, nxt - dt.timedelta(days=1)
+
+
+def previous_month(today: dt.date) -> tuple[int, int]:
+    last = today.replace(day=1) - dt.timedelta(days=1)
+    return last.year, last.month
+
+
+def add_baseline(api: NaverAds, report: dict, started_at: str, s: Settings) -> None:
+    """성과 증명: 서비스 시작 전 30일 하루 평균 vs 최근 기간 하루 평균."""
+    try:
+        start = dt.date.fromisoformat(str(started_at)[:10])
+    except ValueError:
+        return
+    ids = report.get("_campaign_ids") or []
+    p = report["period"]
+    t = report["totals"]
+    days = max(1, p["days"])
+    # 서비스 전 기준값과 같은 기준으로 비교: 둘 다 '네이버 표시'(모든 전환, 지연 보정 없음) 숫자
+    ns = report.get("naverShown") or {"cost": t["cost"], "sales": t["sales"], "clk": t["clk"]}
+    report["recentPerDay"] = {k: round(ns[k] / days) for k in ("cost", "sales", "clk")}
+    raw_cost = ns["cost"] / (1.1 if s.vat else 1)
+    report["recentPerDay"]["profit"] = (0 if report.get("mode") == "efficiency"
+                                        else round(daily_profit(raw_cost, ns["sales"], s) / days))
+    if not ids or start > dt.date.fromisoformat(p["since"]):
+        # 시작한 지 아직 14일이 안 됐으면 비교하지 않음 (같은 기간이 섞임)
+        return
+    until = start - dt.timedelta(days=1)
+    since = until - dt.timedelta(days=29)
+    st = api.stats(report["client"]["id"], ids, since.isoformat(), until.isoformat())
+    cost = sum(to_num(v.get("salesAmt")) for v in st.values())
+    sales = sum(to_num(v.get("convAmt")) for v in st.values())
+    clk = sum(to_num(v.get("clkCnt")) for v in st.values())
+    report["baseline"] = {
+        "since": since.isoformat(), "until": until.isoformat(), "days": 30,
+        "perDay": {"cost": round(cost * (1.1 if s.vat else 1) / 30), "sales": round(sales / 30), "clk": round(clk / 30),
+                   "profit": 0 if report.get("mode") == "efficiency" else round(daily_profit(cost, sales, s) / 30)},
+    }
+
+
+def build_monthly(api: NaverAds, client: dict, s: Settings, year: int, month: int) -> dict:
+    """지난달 한 달 보고서 (월말 보고서용). 전달과 비교 숫자도 담습니다."""
+    since, until = month_range(year, month)
+    rep = build_report(api, client, s, until + dt.timedelta(days=1), since=since, until=until, kind="monthly")
+    py, pm = (year - 1, 12) if month == 1 else (year, month - 1)
+    ps, pu = month_range(py, pm)
+    ids = rep.pop("_campaign_ids")
+    pst = api.stats(client["id"], ids, ps.isoformat(), pu.isoformat()) if ids else {}
+    cost = sum(to_num(v.get("salesAmt")) for v in pst.values())
+    sales = sum(to_num(v.get("convAmt")) for v in pst.values())
+    rep["prevMonth"] = {
+        "month": f"{py}-{pm:02d}",
+        "cost": round(cost * (1.1 if s.vat else 1)), "sales": round(sales),
+        "clk": round(sum(to_num(v.get("clkCnt")) for v in pst.values())),
+        "conv": round(sum(to_num(v.get("ccnt")) for v in pst.values()), 1),
+        "profit": 0 if rep["mode"] == "efficiency" else round(daily_profit(cost, sales, s)),
+    }
+    rep["month"] = f"{year}-{month:02d}"
+    return rep
+
+
+def _round10(v: float) -> float:
+    return max(70.0, round(v / 10) * 10)          # 네이버 최소 입찰가 70원, 10원 단위
+
+
+def suggest_bids(api: NaverAds, cid: str, items: list[Item], s: Settings) -> None:
+    """감액·증액 키워드에 구체적인 추천 입찰가를 붙입니다 (한 번에 ±30% 를 넘지 않음).
+    1~2위인데 감액 → 3위에 필요한 예상 입찰가, 4위 아래인데 증액 → 2칸 위 순위의 예상 입찰가.
+    예상치를 못 받으면 지금 입찰가 ± 조정폭."""
+    cands = [it for it in items if it.level == "keyword" and it.bid > 0 and it.verdict in ("감액", "증액")]
+    targets = {}
+    for it in cands:
+        if it.verdict == "감액" and it.rank and it.rank <= 2:
+            targets[it.id] = 3
+        elif it.verdict == "증액" and it.rank and it.rank > 3:
+            targets[it.id] = max(1, round(it.rank) - 2)
+    est = {}
+    if targets:
+        try:
+            est = api.position_bids(cid, targets)
+        except NaverAdsError:
+            est = {}
+    for it in cands:
+        lo, hi = it.bid * 0.7, it.bid * 1.3
+        vpc = it.extra.get("vpc")
+        if vpc and it.clk >= 10 and it.cost > 0:
+            # 공식: 목표 클릭 단가 = 클릭당 이익 × 75%. 지금 클릭 단가와의 비율만큼 입찰가를 옮김 (판정 방향, ±30%)
+            cur_cpc = it.cost / it.clk
+            target = vpc * TARGET_CPC_SHARE
+            f = target / cur_cpc
+            f = max(0.7, min(0.95, f)) if it.verdict == "감액" else max(1.05, min(1.3, f))
+            it.suggested_bid = _round10(it.bid * f)
+            it.note = (it.note + " · " if it.note else "") + (
+                f"클릭당 남는 돈 약 {round(vpc):,}원 → 목표 클릭 단가 {round(target):,}원 (지금 {round(cur_cpc):,}원)")
+            continue
+        if it.id in est:
+            target = est[it.id]
+            if it.verdict == "감액" and target < it.bid:
+                it.suggested_bid = _round10(max(lo, target))
+                it.note = (it.note + " · " if it.note else "") + f"3위 예상 입찰가 {round(target):,}원 (지금 {round(it.bid):,}원)"
+                continue
+            if it.verdict == "증액" and target > it.bid:
+                it.suggested_bid = _round10(min(hi, target))
+                it.note = (it.note + " · " if it.note else "") + f"{targets[it.id]}위 예상 입찰가 {round(target):,}원"
+                continue
+        step = s.step if it.verdict == "증액" else -s.step
+        it.suggested_bid = _round10(it.bid * (1 + step))
+    for it in cands:
+        if it.suggested_bid and round(it.suggested_bid) == round(it.bid):
+            it.suggested_bid = 0          # '80원 → 80원' 처럼 바뀌지 않는 추천은 내지 않음 (최소 입찰가 등)
+        if it.suggested_bid:
+            it.action = f"입찰가 {round(it.bid):,}원 → {round(it.suggested_bid):,}원"
+
+
+def _extras(api, cid, s, result, daily, camp_name, group_names, product_items, text_ads,
+            since: str, until: str, until_date: dt.date, use_ai: bool, diagnostics: list[str],
+            campaigns: list[dict] | None = None, conv=None, camp_items=None, do_backtest: bool = False,
+            today: dt.date | None = None) -> dict:
+    """요일·시간대·기기 / 쇼핑 상품 / 광고 문구 / 제외 키워드. 하나가 실패해도 나머지는 계속."""
+    profit_mode = result["mode"] == "profit"
+    insights: list[dict] = []
+    out: dict = {"insights": insights}
+
+    def soft(label, fn):
+        try:
+            return fn()
+        except Exception as e:  # noqa: BLE001 — 부가 분석은 실패해도 리포트는 나가야 함
+            diagnostics.append(f"{label} 실패: {type(e).__name__}")
+            return None
+
+    # 요일(일별 추이로) · 시간대 · 기기
+    breakdown = {"weekday": weekday_rows(daily, s)}
+    if camp_name:
+        hour = soft("시간대 분석", lambda: api.stats_breakdown(cid, list(camp_name), since, until, "hh24"))
+        if hour:
+            breakdown["hour"] = breakdown_rows(hour, s, "hour")
+        dev = soft("기기 분석", lambda: api.stats_breakdown(cid, list(camp_name), since, until, "pcMblTp"))
+        if dev:
+            breakdown["device"] = breakdown_rows(dev, s, "device")
+    out["breakdown"] = breakdown
+    if profit_mode:
+        for k in ("device", "weekday", "hour"):
+            if breakdown.get(k):
+                insights += segment_insights(breakdown[k], k, s)
+
+    # 추천 입찰가: 감액·증액 키워드마다 구체적인 금액
+    soft("추천 입찰가", lambda: suggest_bids(api, cid, result["items"], s))
+
+    # 쇼핑 상품별
+    if product_items:
+        def products():
+            pst = api.stats(cid, [p.id for p in product_items], since, until)
+            items = [it for it in (_fill(p, pst.get(p.id)) for p in product_items) if _has_activity(it)]
+            if conv is not None:
+                conv.apply_items(items)
+            for it in items:
+                evaluate(it, s)
+            if not profit_mode:
+                judge_efficiency(items, s)
+            items.sort(key=lambda it: it.cost, reverse=True)
+            return items
+        prods = soft("쇼핑 상품 분석", products) or []
+        out["shoppingProducts"] = [p.to_dict() for p in prods[:200]]
+        losers = [p for p in prods if p.verdict == "중단 검토"]
+        if losers:
+            insights.append({"type": "shopping", "title": f"손해 보는 쇼핑 상품 {len(losers)}개",
+                             "detail": f"광고비 {won(sum(p.cost for p in losers))} · 예) "
+                                       + ", ".join(p.name for p in losers[:3])})
+
+    # 광고 문구
+    if text_ads:
+        def copy():
+            ast = api.stats(cid, [a["adId"] for a in text_ads], since, until)
+            for a in text_ads:
+                a["imp"] = to_num((ast.get(a["adId"]) or {}).get("impCnt"))
+                a["clk"] = to_num((ast.get(a["adId"]) or {}).get("clkCnt"))
+            cands = low_ctr_ads(text_ads)
+            sugg = suggest_ad_copy(cands) if use_ai else {}
+            return [{k: c[k] for k in ("adId", "campaign", "adgroup", "headline", "description", "ctr", "groupCtr")}
+                    | {"suggestions": sugg.get(c["adId"], [])} for c in cands]
+        ad_copy = soft("광고 문구 분석", copy) or []
+        if ad_copy:
+            out["adCopy"] = ad_copy
+            insights.append({"type": "adcopy", "title": f"클릭률이 낮은 광고 문구 {len(ad_copy)}개",
+                             "detail": "같은 광고그룹 평균보다 30% 이상 덜 눌립니다. 새 문구 제안을 확인해보세요."})
+
+    # 검색어 → 제외 키워드 후보 (어제·그제 검색어 보고서)
+    terms: list[dict] = []
+
+    def negatives():
+        days = [(until_date - dt.timedelta(days=b)).isoformat() for b in range(SEARCH_TERM_DAYS)]
+        for rows in api.stat_reports(cid, "EXPKEYWORD", days).values():
+            terms.extend(parse_search_terms(rows))
+        if not terms:
+            diagnostics.append("검색어 보고서가 비었거나 형식을 읽지 못함")
+        items = [it.to_dict() for it in result["items"]]
+        return negative_candidates(terms, items, group_names, s)
+    neg = soft("검색어 분석", negatives) or []
+    if terms:
+        pos = positive_candidates(terms, [it.to_dict() for it in result["items"]], group_names)
+        if pos:
+            out["positiveKeywords"] = pos
+            insights.append({"type": "expand", "title": f"새 키워드로 등록해볼 검색어 {len(pos)}개",
+                             "detail": "잘 되는 광고그룹에서 클릭이 잘 나는데 아직 키워드로 등록하지 않은 검색어입니다. "
+                                       f"예) {', '.join(p['term'] for p in pos[:3])}"})
+    if neg:
+        out["negativeKeywords"] = neg
+        insights.append({"type": "negative", "title": f"제외 키워드 후보 {len(neg)}개",
+                         "detail": f"살 사람이 아닐 가능성이 큰 검색어로 {won(sum(n['cost'] for n in neg))}가 나갔습니다. "
+                                   f"예) {', '.join(n['term'] for n in neg[:3])}"})
+    # 광고 문구 A/B (같은 그룹 문구끼리 클릭률 비교)
+    if text_ads and all("imp" in a for a in text_ads):
+        tests = ab_tests(text_ads)
+        if tests:
+            out["adTests"] = tests
+            insights.append({"type": "adcopy", "title": f"확실히 덜 눌리는 문구 {len(tests)}개",
+                             "detail": "같은 광고그룹의 다른 문구보다 클릭률이 낮다는 것이 통계적으로 확실합니다(95%). "
+                                       "진 문구를 끄고 새 문구를 시험해보세요."})
+
+    # 품질지수
+    lq = low_quality(result["items"])
+    if lq:
+        out["lowQuality"] = lq
+        insights.append({"type": "quality", "title": f"품질지수가 낮은 키워드 {len(lq)}개",
+                         "detail": "품질지수가 낮으면 같은 순위를 더 비싸게 삽니다. 키워드와 광고 문구·랜딩페이지를 "
+                                   f"더 직접 연결해보세요. 예) {', '.join(q['name'] for q in lq[:3])} (광고비 {won(sum(q['cost'] for q in lq))})"})
+
+    # 이익이 가장 큰 입찰가 (네이버 입찰가별 예상 성과)
+    if profit_mode:
+        soft("입찰가 최적화", lambda: optimize_bids(api, cid, result["items"], s, diagnostics))
+
+    # 예산 소진
+    if campaigns:
+        def budget():
+            ids = [c["nccCampaignId"] for c in campaigns if c.get("useDailyBudget")]
+            if not ids:
+                return []
+            day = until_date.isoformat()
+            hourly = api.stats_breakdown_by_id(cid, ids, day, day, "hh24")
+            ycost = {k: to_num(v.get("salesAmt"))        # 하루 예산과 같은 기준(부가세 빼고)으로 비교
+                     for k, v in api.stats(cid, ids, day, day).items()}
+            verdicts = {c.id: c.verdict for c in (camp_items or [])}
+            return budget_exhaustion(campaigns, hourly, ycost, verdicts)
+        b = soft("예산 소진 확인", budget) or []
+        if b:
+            out["budgetLimited"] = b
+            insights += [{"type": "budget", "title": x["title"], "detail": x["detail"]} for x in b]
+
+    # 효과 검증 실험
+    if s.experiment:
+        exp = assign_experiment(result["items"], cid)
+        if exp:
+            out["experiment"] = exp
+
+    # 과거 데이터 검증 (주 1회)
+    if do_backtest and today:
+        bt = soft("과거 데이터 검증", lambda: backtest(api, cid, result["items"], s, today))
+        if bt:
+            out["backtest"] = bt
+    return out
+
+
+def build_report(api: NaverAds, client: dict, s: Settings, today: dt.date, *,
+                 since: dt.date | None = None, until: dt.date | None = None, kind: str = "daily",
+                 use_ai: bool = True, backtest_today: bool = False) -> dict:
+    """kind=daily: 어제까지 14일 (매일 리포트) / kind=monthly: since~until 기간 (월말 보고서)."""
+    cid = client["id"]
+    # 전환은 클릭 뒤 며칠 늦게 잡히므로, 매일 리포트의 '판정'은 최근 LAG_DAYS 일을 빼고 봅니다.
+    # (일별 추이·어제 숫자는 어제까지 그대로 보여주고, 아직 덜 잡힌 날은 partial 로 표시)
+    fresh = kind == "daily" and until is None
+    lag = LAG_DAYS if (fresh and LAG_MODE == "exclude") else 0
+    recent_days = LAG_DAYS if (fresh and LAG_MODE == "correct") else 0
+    last_day = until or today - dt.timedelta(days=1)
+    until = last_day - dt.timedelta(days=lag)
+    since = since or until - dt.timedelta(days=PERIOD_DAYS - 1)
+    days = (until - since).days + 1
+    daily_since = since if kind == "monthly" else last_day - dt.timedelta(days=CHART_DAYS - 1)
+    d = lambda x: x.isoformat()
+
+    campaigns = [c for c in api.campaigns(cid) if _active(c)]
+    camp_name = {c["nccCampaignId"]: c.get("name", "") for c in campaigns}
+
+    # 광고그룹·키워드 구조
+    kw_items: list[Item] = []
+    group_items: list[Item] = []
+    existing_kw: set[str] = set()
+    group_names: dict[str, tuple[str, str]] = {}
+    product_items: list[Item] = []
+    text_ads: list[dict] = []
+    landing_urls: list[str] = []
+    ads_failed = False
+    diagnostics: list[str] = []
+    for c in campaigns:
+        keyword_type = c.get("campaignTp") in KEYWORD_CAMPAIGN_TYPES
+        for g in api.adgroups(cid, c["nccCampaignId"]):
+            if not _active(g):
+                continue
+            gname = g.get("name", "")
+            group_names[g["nccAdgroupId"]] = (camp_name[c["nccCampaignId"]], gname)
+            if kind == "daily":
+                try:
+                    for a in api.ads(cid, g["nccAdgroupId"]):
+                        if not _active(a):
+                            continue
+                        ad, ref = a.get("ad") or {}, a.get("referenceData") or {}
+                        for dev in ("pc", "mobile"):          # 광고가 연결된 페이지 (전환 추적 점검용)
+                            if isinstance(ad.get(dev), dict) and ad[dev].get("final"):
+                                landing_urls.append(ad[dev]["final"])
+                        if "SHOPPING" in str(a.get("type", "")).upper():
+                            product_items.append(Item(
+                                id=a["nccAdId"], name=ref.get("productName") or ad.get("productName") or a["nccAdId"],
+                                level="product", campaign=camp_name[c["nccCampaignId"]], adgroup=gname,
+                                campaign_id=c["nccCampaignId"], adgroup_id=g["nccAdgroupId"]))
+                        elif ad.get("headline"):
+                            text_ads.append({"adId": a["nccAdId"], "campaign": camp_name[c["nccCampaignId"]],
+                                             "adgroup": gname, "adgroupId": g["nccAdgroupId"],
+                                             "headline": ad.get("headline", ""),
+                                             "description": ad.get("description", "")})
+                except NaverAdsError:
+                    ads_failed = True
+            kws = [k for k in api.keywords(cid, g["nccAdgroupId"]) if _active(k)] if keyword_type else []
+            if kws:
+                for k in kws:
+                    existing_kw.add(k.get("keyword", "").replace(" ", ""))
+                    kw_items.append(Item(
+                        id=k["nccKeywordId"], name=k.get("keyword", ""), level="keyword",
+                        campaign=camp_name[c["nccCampaignId"]], adgroup=gname,
+                        bid=to_num(g.get("bidAmt") if k.get("useGroupBidAmt") else k.get("bidAmt")),
+                        campaign_id=c["nccCampaignId"], adgroup_id=g["nccAdgroupId"],
+                        use_group_bid=bool(k.get("useGroupBidAmt")),
+                        extra={"qi": (k.get("nccQi") or {}).get("qiGrade")},
+                    ))
+            else:   # 쇼핑검색 등 키워드가 없는 광고그룹은 그룹 단위로 판단
+                group_items.append(Item(id=g["nccAdgroupId"], name=gname, level="adgroup",
+                                        campaign=camp_name[c["nccCampaignId"]], adgroup=gname,
+                                        bid=to_num(g.get("bidAmt")), campaign_id=c["nccCampaignId"],
+                                        adgroup_id=g["nccAdgroupId"]))
+
+    # 기간 성과
+    targets = kw_items + group_items
+    st = api.stats(cid, [i.id for i in targets], d(since), d(until)) if targets else {}
+    items = [it for it in (_fill(i, st.get(i.id)) for i in targets) if _has_activity(it)]
+    conv = ConvBasis(api, cid, s, since, until, last_day, kind, diagnostics)
+    conv.apply_items(items)
+    lag_info = None
+    if recent_days and camp_name:
+        lag_info = lag_correction(api, cid, list(camp_name), since, until, recent_days, conv)
+        if lag_info["factor"] > 1:
+            for it in items:
+                it.sales *= lag_info["factor"]
+                it.conv *= lag_info["factor"]
+    result = analyze(items, s)
+
+    # 캠페인별
+    cst = api.stats(cid, list(camp_name), d(since), d(until)) if camp_name else {}
+    camp_items = [_fill(Item(id=k, name=v, level="campaign", campaign=v), cst.get(k)) for k, v in camp_name.items()]
+    conv.apply_items(camp_items)
+    if lag_info and lag_info["factor"] > 1:
+        for c in camp_items:
+            c.sales *= lag_info["factor"]
+            c.conv *= lag_info["factor"]
+    camp_items = [evaluate(c, s) for c in camp_items]
+    camp_items = sorted([c for c in camp_items if _has_activity(c)], key=lambda c: c.cost, reverse=True)
+
+    # 일별 추이 (캠페인 합계)
+    daily = []
+    for i in range((last_day - daily_since).days + 1):
+        day = daily_since + dt.timedelta(days=i)
+        ds = api.stats(cid, list(camp_name), d(day), d(day)) if camp_name else {}
+        cost = sum(to_num(v.get("salesAmt")) for v in ds.values())
+        sales = sum(to_num(v.get("convAmt")) for v in ds.values())
+        clk = sum(to_num(v.get("clkCnt")) for v in ds.values())
+        conv_n = sum(to_num(v.get("ccnt")) for v in ds.values())
+        conv_n, sales = conv.for_date(d(day), conv_n, sales)
+        daily.append({"date": d(day), "cost": round(cost * (1.1 if s.vat else 1)), "sales": round(sales),
+                      "clk": round(clk), "conv": round(conv_n, 1), "profit": round(daily_profit(cost, sales, s)),
+                      **({"partial": True} if day > last_day - dt.timedelta(days=LAG_DAYS) and kind == "daily" else {})})
+    yesterday = daily[-1] if daily else {"cost": 0, "sales": 0, "clk": 0, "profit": 0}
+
+    # 새 키워드 추천: 잘 되는 키워드를 힌트로 연관 키워드 조회
+    suggestions = []
+    hints = [it.name for it in sorted(result["items"], key=lambda x: x.real, reverse=True)
+             if it.level == "keyword" and it.verdict in ("증액", "유지")][:3] if kind == "daily" else []
+    if hints:
+        try:
+            for r in api.related_keywords(cid, hints):
+                kw = r.get("relKeyword", "")
+                if not kw or kw.replace(" ", "") in existing_kw:
+                    continue
+                vol = to_num(r.get("monthlyPcQcCnt")) + to_num(r.get("monthlyMobileQcCnt"))
+                suggestions.append({"keyword": kw, "monthly": round(vol), "comp": r.get("compIdx", "")})
+        except Exception:     # 추천은 실패해도 보고서는 보냄
+            suggestions = []
+        suggestions.sort(key=lambda x: x["monthly"], reverse=True)
+        suggestions = suggestions[:10]
+
+    alerts = (find_alerts(daily, has_conversion=result["mode"] == "profit", bizmoney=api.bizmoney(cid))
+              if kind == "daily" else [])
+    if result["mode"] == "efficiency":   # 이익을 모르는 계정은 일별 이익도 표시하지 않음
+        for row in daily:
+            row["profit"] = 0
+    # 주간 비교: 최근 7일 vs 그 전 7일
+    # 최근 이틀은 전환이 덜 잡혀 있으므로 계정 완성도만큼 보정해서 비교 (안 하면 '이번 주'가 늘 매출 감소로 보임)
+    comp = (lag_info or {}).get("completeness") or 1.0
+
+    def adj(rows):
+        out = []
+        for r in rows:
+            if r.get("partial") and comp < 1:
+                sales = r["sales"] / comp
+                out.append({**r, "sales": sales, "conv": r.get("conv", 0) / comp,
+                            "profit": 0 if result["mode"] == "efficiency"
+                            else daily_profit(r["cost"] / (1.1 if s.vat else 1), sales, s)})
+            else:
+                out.append(r)
+        return out
+    weekly = ({"this": period_sum(adj(daily[-7:])), "prev": period_sum(daily[-14:-7])}
+              if kind == "daily" and len(daily) >= 14 else None)
+
+    extra = {}
+    if kind == "daily":
+        if ads_failed:
+            diagnostics.append("소재 목록 일부를 못 가져옴")
+        extra = _extras(api, cid, s, result, daily, camp_name, group_names, product_items, text_ads,
+                        d(since), d(until), last_day, use_ai, diagnostics, campaigns=campaigns, conv=conv,
+                        camp_items=camp_items, do_backtest=backtest_today, today=today)
+        try:
+            extra["tracking"] = assess(landing_urls, result["mode"] == "profit")
+        except Exception as e:  # noqa: BLE001
+            diagnostics.append(f"전환 추적 점검 실패: {type(e).__name__}")
+        tr = extra.get("tracking") or {}
+        if tr.get("status") in ("missing", "broken"):
+            extra.setdefault("insights", []).insert(0, {
+                "type": "tracking", "title": "전환 추적 " + ("미설치" if tr["status"] == "missing" else "점검 필요"),
+                "detail": tr["summary"]})
+
+    if getattr(api, "no_conv_amt", False):
+        diagnostics.append("네이버가 전환매출(convAmt)을 주지 않아 매출 기준 판단이 제한됨 — API 필드 확인 필요")
+    # 입찰가 최적화 등으로 판정이 바뀌었을 수 있으니 판정별 합계·아낄 돈을 마지막 판정으로 다시 셈
+    result.update(verdict_summary(result["items"], s, result["mode"]))
+    # 네이버 광고시스템 화면과 같은 숫자 (모든 전환, 지연 보정 없음) — '네이버 표시'는 이것으로
+    raw_cost = sum(to_num(v.get("salesAmt")) for v in cst.values()) * (1.1 if s.vat else 1)
+    raw_sales = sum(to_num(v.get("convAmt")) for v in cst.values())
+    naver_shown = {"cost": round(raw_cost), "sales": round(raw_sales),
+                   "clk": round(sum(to_num(v.get("clkCnt")) for v in cst.values())),
+                   "roas": round(raw_sales / raw_cost, 3) if raw_cost else 0}
+    summary = rule_summary({**result, "naverShown": naver_shown}, s, "키워드")   # 잘리기 전 전체 키워드로
+    all_items: list[Item] = result.pop("items")
+    return {
+        **extra,
+        "diagnostics": diagnostics,
+        "naverShown": naver_shown,
+        "summary": summary,
+        "client": {"id": cid, "name": client.get("name", "")},
+        "generatedAt": dt.datetime.now(dt.timezone(dt.timedelta(hours=9))).isoformat(timespec="minutes"),
+        "kind": kind,
+        "period": {"since": d(since), "until": d(until), "days": days, "lagDays": lag},
+        "convBasis": {"basis": conv.basis, "name": BASIS_NAMES[conv.basis]},
+        **({"lagCorrection": lag_info} if lag_info else {}),
+        "settings": {"margin": s.margin, "organic": s.organic, "minClicks": s.min_clicks, "vat": s.vat,
+                     "upRatio": s.up_ratio, "downRatio": s.down_ratio, "step": s.step},
+        **result,
+        "itemCount": len(all_items),
+        "items": [it.to_dict() for it in all_items[:TABLE_LIMIT]],
+        "campaigns": [c.to_dict() for c in camp_items],
+        "daily": daily,
+        "yesterday": yesterday,
+        "suggestions": suggestions,
+        "alerts": alerts,
+        "hints": hints,
+        "weekly": weekly,
+        "_campaign_ids": list(camp_name),      # 내부용 (업로드 전에 뺌)
+    }
