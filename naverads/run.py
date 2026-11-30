@@ -165,11 +165,16 @@ def main() -> None:
 
     acts: list[dict] = []
     if dash:
-        acts = auto_tune(dash, configs, today)
+        mine = {c["id"] for c in pick_shard(clients, *shard_of(os.environ))}   # 기준값 조정도 내 묶음 고객만 (겹쳐 쓰지 않게)
+        acts = auto_tune(dash, {k: v for k, v in configs.items() if k in mine}, today)
 
     only = {x.strip() for x in os.environ.get("ONLY", "").split(",") if x.strip()}
     if only:
         targets = [c for c in targets if c["id"] in only]
+    shard, shards = shard_of(os.environ)
+    if shards > 1:
+        targets = pick_shard(targets, shard, shards)
+        log(f"묶음 {shard + 1}/{shards}: {len(targets)}곳")
 
     mailer = None
     if mode != "dry-run":
@@ -279,12 +284,15 @@ def main() -> None:
             status = getattr(e, "status", "")
             results.append(f"{n}번째: 실패 ({type(e).__name__}{f' {status}' if status else ''})")
 
-    summary = f"네이버 광고 리포트 {today} — 대상 {len(targets)}곳\n" + "\n".join(results)
+    label = f" (묶음 {shard + 1}/{shards})" if shards > 1 else ""
+    summary = f"네이버 광고 리포트 {today}{label} — 대상 {len(targets)}곳\n" + "\n".join(results)
     print("\n" + summary)
     if os.environ.get("GITHUB_STEP_SUMMARY"):
         with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as f:
             f.write("```\n" + summary + "\n```\n")
-    if mailer and report_to and mode == "send":
+    if os.environ.get("SUMMARY_FILE"):        # 여러 묶음으로 나눠 돌 때: 결과 메일은 마지막에 한 통으로 (summarize)
+        Path(os.environ["SUMMARY_FILE"]).write_text(summary)
+    elif mailer and report_to and mode == "send":
         try:
             body = summary + (f"\n\n관리 화면: {dash.url}/super/ads" if dash else "")
             mailer.send(message(report_to, f"[광고 리포트 결과] {today}", f"<pre>{html.escape(body)}</pre>", body), [report_to])
@@ -294,6 +302,45 @@ def main() -> None:
         mailer.close()
     if targets and all("실패" in r for r in results):
         sys.exit(1)
+
+
+def shard_of(environ) -> tuple[int, int]:
+    """SHARD · SHARDS (GitHub 이 여러 묶음을 동시에 돌릴 때). 잘못된 값이면 나누지 않음."""
+    try:
+        n = max(1, int(environ.get("SHARDS", "1") or 1))
+        i = int(environ.get("SHARD", "0") or 0)
+    except ValueError:
+        return 0, 1
+    return (i, n) if 0 <= i < n else (0, 1)
+
+
+def pick_shard(targets: list[dict], shard: int, shards: int) -> list[dict]:
+    """고객번호 순으로 줄 세워 차례로 나눔 — 묶음 크기가 고르고, 같은 고객은 매일 같은 묶음 (예비 실행이 겹치지 않게)."""
+    if shards <= 1:
+        return list(targets)
+    ordered = sorted(targets, key=lambda c: (len(str(c["id"])), str(c["id"])))
+    return ordered[shard::shards]
+
+
+def summarize(folder: str) -> None:
+    """여러 묶음의 결과를 모아 대표님께 결과 메일 한 통."""
+    parts = sorted(Path(folder).glob("**/ads-summary-*.txt"))
+    if not parts:
+        log("모을 결과가 없습니다")
+        return
+    body = "\n\n".join(p.read_text() for p in parts)
+    report_to = env("REPORT_TO", required=False)
+    url = os.environ.get("DASHBOARD_URL", "").strip().rstrip("/")
+    if url:
+        body += f"\n\n관리 화면: {url}/super/ads"
+    print(body)
+    if report_to and os.environ.get("MODE", "send") == "send":
+        today = dt.datetime.now(KST).date()
+        m = Mailer(env("SMTP_USER"), env("SMTP_PASS"))
+        try:
+            m.send(message(report_to, f"[광고 리포트 결과] {today}", f"<pre>{html.escape(body)}</pre>", body), [report_to])
+        finally:
+            m.close()
 
 
 def auto_tune(dash, configs: dict, today: dt.date, acts: list[dict] | None = None) -> list[dict]:
@@ -457,6 +504,9 @@ def notify_crash(err: BaseException) -> None:
 
 
 if __name__ == "__main__":
+    if len(sys.argv) == 3 and sys.argv[1] == "summarize":      # 여러 묶음의 결과 메일을 한 통으로
+        summarize(sys.argv[2])
+        sys.exit(0)
     try:
         main()
     except SystemExit as e:

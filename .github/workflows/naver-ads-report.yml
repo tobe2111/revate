@@ -32,29 +32,65 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  # 연결 점검 — 아무것도 바꾸거나 보내지 않음
+  check:
+    if: github.repository == 'tobe2111/revate' && github.event_name == 'workflow_dispatch' && inputs.mode == 'check'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: naverads
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install --quiet -r naverads/requirements.txt
+      - name: 연결 점검
+        env:
+          NAVER_API_KEY: ${{ secrets.NAVER_API_KEY }}
+          NAVER_SECRET_KEY: ${{ secrets.NAVER_SECRET_KEY }}
+          NAVER_CUSTOMER_ID: ${{ secrets.NAVER_CUSTOMER_ID }}
+          NAVER_ACCOUNTS: ${{ secrets.NAVER_ACCOUNTS }}
+          DASHBOARD_URL: ${{ secrets.DASHBOARD_URL }}
+          DASHBOARD_TOKEN: ${{ secrets.DASHBOARD_TOKEN }}
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          SMTP_USER: ${{ secrets.SMTP_USER }}
+          SMTP_PASS: ${{ secrets.SMTP_PASS }}
+          REPORT_TO: ${{ secrets.REPORT_TO }}
+        run: python naverads/check.py
+
+  # 고객사를 SHARDS 묶음으로 나눠 동시에 처리 (고객번호 순으로 차례로 — 같은 고객은 매일 같은 묶음).
+  # '오늘 보냄' 표시도 묶음마다 따로: 한 묶음이 실패해 예비 실행이 돌아도, 이미 보낸 묶음은 다시 보내지 않음.
   report:
-    if: github.repository == 'tobe2111/revate'
+    if: github.repository == 'tobe2111/revate' && (github.event_name == 'schedule' || inputs.mode != 'check')
     runs-on: ubuntu-latest
     timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3]
     env:
       MODE: ${{ github.event_name == 'schedule' && 'send' || inputs.mode }}
+      SHARD: ${{ matrix.shard }}
+      SHARDS: 4
+      SUMMARY_FILE: ads-summary-${{ matrix.shard }}.txt
     steps:
       - name: 오늘 날짜(한국시간)
         id: day
         run: echo "date=$(TZ=Asia/Seoul date +%F)" >> "$GITHUB_OUTPUT"
 
-      - name: 오늘 이미 보냈는지 확인
+      - name: 이 묶음은 오늘 이미 보냈는지 확인
         id: done
         if: env.MODE == 'send'
         uses: actions/cache/restore@v4
         with:
           path: .ads-sent-marker
-          key: naver-ads-sent-${{ steps.day.outputs.date }}
+          key: naver-ads-sent-${{ steps.day.outputs.date }}-shard${{ matrix.shard }}
           lookup-only: true
 
       - name: 오늘은 이미 보냄 → 건너뜀
         if: env.MODE == 'send' && steps.done.outputs.cache-hit == 'true'
-        run: echo "오늘(${{ steps.day.outputs.date }})은 이미 보냈습니다." >> "$GITHUB_STEP_SUMMARY"
+        run: echo "묶음 ${{ matrix.shard }} — 오늘(${{ steps.day.outputs.date }})은 이미 보냈습니다." >> "$GITHUB_STEP_SUMMARY"
 
       - uses: actions/checkout@v4
         if: steps.done.outputs.cache-hit != 'true'
@@ -74,24 +110,9 @@ jobs:
         if: steps.done.outputs.cache-hit != 'true'
         run: python -m unittest naverads/test_naverads.py
 
-      - name: 연결 점검 (아무것도 바꾸거나 보내지 않음)
-        if: env.MODE == 'check'
-        env:
-          NAVER_API_KEY: ${{ secrets.NAVER_API_KEY }}
-          NAVER_SECRET_KEY: ${{ secrets.NAVER_SECRET_KEY }}
-          NAVER_CUSTOMER_ID: ${{ secrets.NAVER_CUSTOMER_ID }}
-          NAVER_ACCOUNTS: ${{ secrets.NAVER_ACCOUNTS }}
-          DASHBOARD_URL: ${{ secrets.DASHBOARD_URL }}
-          DASHBOARD_TOKEN: ${{ secrets.DASHBOARD_TOKEN }}
-          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
-          SMTP_USER: ${{ secrets.SMTP_USER }}
-          SMTP_PASS: ${{ secrets.SMTP_PASS }}
-          REPORT_TO: ${{ secrets.REPORT_TO }}
-        run: python naverads/check.py
-
       - name: 리포트 만들기·보내기
         id: run
-        if: steps.done.outputs.cache-hit != 'true' && env.MODE != 'check'
+        if: steps.done.outputs.cache-hit != 'true'
         env:
           ONLY: ${{ inputs.only }}
           MONTH: ${{ inputs.month }}
@@ -116,17 +137,53 @@ jobs:
           REPORT_TO: ${{ secrets.REPORT_TO }}
         run: python naverads/run.py
 
-      - name: 오늘 보냄 표시
+      - name: 결과 남기기 (마지막에 한 통으로 모음)
+        if: always() && steps.done.outputs.cache-hit != 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: ads-summary-${{ matrix.shard }}
+          path: ads-summary-${{ matrix.shard }}.txt
+          if-no-files-found: ignore
+          retention-days: 3
+
+      - name: 이 묶음 오늘 보냄 표시
         if: env.MODE == 'send' && steps.run.outcome == 'success'
         run: echo "${{ steps.day.outputs.date }}" > .ads-sent-marker
 
-      - name: 오늘 보냄 표시 저장
+      - name: 이 묶음 오늘 보냄 표시 저장
         if: env.MODE == 'send' && steps.run.outcome == 'success'
         uses: actions/cache/save@v4
         with:
           path: .ads-sent-marker
-          key: naver-ads-sent-${{ steps.day.outputs.date }}
+          key: naver-ads-sent-${{ steps.day.outputs.date }}-shard${{ matrix.shard }}
 
+  # 묶음들이 다 끝나면 대표님께 결과 메일 한 통 + 예약 유지
+  finish:
+    needs: report
+    if: always() && github.repository == 'tobe2111/revate' && (github.event_name == 'schedule' || inputs.mode != 'check')
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      MODE: ${{ github.event_name == 'schedule' && 'send' || inputs.mode }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: naverads
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install --quiet -r naverads/requirements.txt
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: ads-summary-*
+          path: summaries
+      - name: 결과 메일 한 통
+        env:
+          DASHBOARD_URL: ${{ secrets.DASHBOARD_URL }}
+          SMTP_USER: ${{ secrets.SMTP_USER }}
+          SMTP_PASS: ${{ secrets.SMTP_PASS }}
+          REPORT_TO: ${{ secrets.REPORT_TO }}
+        run: python naverads/run.py summarize summaries
       - name: 예약 유지 (60일 무활동 꺼짐 방지)
         if: always() && github.event_name == 'schedule'
         env:

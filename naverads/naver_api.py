@@ -13,6 +13,7 @@ import hashlib
 import hmac
 import json
 import math
+import random
 import time
 import urllib.error
 import urllib.parse
@@ -76,12 +77,12 @@ class NaverAds:
                 msg = e.read().decode("utf-8", "replace")[:300]
                 # 429(호출 과다)·5xx 는 잠깐 쉬고 다시
                 if (e.code == 429 or e.code >= 500) and attempt < retries:
-                    time.sleep(2 ** attempt + 1)
+                    time.sleep(2 ** attempt + 1 + random.random() * 2)   # 여러 묶음이 같은 키로 돌 때 동시에 다시 부르지 않게
                     continue
                 raise NaverAdsError(e.code, msg) from None
             except (urllib.error.URLError, TimeoutError, ConnectionError) as e:
                 if attempt < retries:
-                    time.sleep(2 ** attempt + 1)
+                    time.sleep(2 ** attempt + 1 + random.random() * 2)   # 여러 묶음이 같은 키로 돌 때 동시에 다시 부르지 않게
                     continue
                 raise NaverAdsError(0, str(e)) from None
 
@@ -192,18 +193,34 @@ class NaverAds:
                     add(row.get(breakdown), row)
         return out
 
+    def prefetch_reports(self, cid: str, specs: dict[str, list[str]], wait: float = 180.0) -> None:
+        """여러 종류 보고서를 한꺼번에 등록하고 한 번에 기다림 (종류마다 따로 기다리던 시간을 줄임).
+        받은 것은 기억해 두고, 뒤이은 stat_reports 가 그대로 씀."""
+        got = self._run_report_jobs(cid, [(tp, d) for tp, days in specs.items() for d in days], wait)
+        cache = self.__dict__.setdefault("_report_cache", {})
+        for (tp, day), rows in got.items():
+            cache[(cid, tp, day)] = rows
+
     def stat_reports(self, cid: str, report_tp: str, days: list[str], wait: float = 180.0) -> dict[str, list[list[str]]]:
         """같은 종류 보고서 여러 날짜를 한꺼번에 등록하고(네이버 쪽에서 동시에 만들어짐) 다 받으면 돌려줍니다.
-        {날짜: TSV 줄 목록}. 못 받은 날짜는 빠집니다."""
-        jobs: dict[str, int] = {}
-        for day in days:
+        {날짜: TSV 줄 목록}. 못 받은 날짜는 빠집니다. prefetch_reports 로 미리 받은 날은 다시 부르지 않음."""
+        cache = self.__dict__.get("_report_cache", {})
+        out = {d: cache[(cid, report_tp, d)] for d in days if (cid, report_tp, d) in cache}
+        rest = [d for d in days if d not in out]
+        if rest:
+            out.update({d: rows for (_, d), rows in self._run_report_jobs(cid, [(report_tp, d) for d in rest], wait).items()})
+        return out
+
+    def _run_report_jobs(self, cid: str, wanted: list[tuple[str, str]], wait: float) -> dict[tuple[str, str], list[list[str]]]:
+        jobs: dict[tuple[str, str], int] = {}
+        for tp, day in wanted:
             try:
-                job = self.request("POST", "/stat-reports", cid, body={"reportTp": report_tp, "statDt": day.replace("-", "")})
+                job = self.request("POST", "/stat-reports", cid, body={"reportTp": tp, "statDt": day.replace("-", "")})
             except NaverAdsError:
                 continue
             if (job or {}).get("reportJobId"):
-                jobs[day] = job["reportJobId"]
-        out: dict[str, list[list[str]]] = {}
+                jobs[(tp, day)] = job["reportJobId"]
+        out: dict[tuple[str, str], list[list[str]]] = {}
         pending = dict(jobs)
         deadline = time.time() + wait
         while pending and time.time() < deadline:
