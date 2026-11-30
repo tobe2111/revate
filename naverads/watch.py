@@ -25,7 +25,7 @@ from analyze import won                                      # noqa: E402
 from mailer import Mailer, message                           # noqa: E402
 from naver_api import NaverAds, NaverAdsError, to_num         # noqa: E402
 from run import KST, Dashboard, env, log                     # noqa: E402
-from accounts import load_accounts                           # noqa: E402
+from accounts import dashboard_accounts, load_accounts       # noqa: E402
 
 SPIKE_RATIO, SPIKE_MIN = 2.0, 20_000
 STOP_MIN_CLICKS = 20
@@ -82,7 +82,7 @@ def main() -> None:
 
     dash = Dashboard(env("DASHBOARD_URL"), env("DASHBOARD_TOKEN"))
     try:
-        accounts = load_accounts(make=NaverAds)
+        accounts = load_accounts(make=NaverAds, extra=dashboard_accounts()[0])
         configs = (dash.sync_clients([{k: c[k] for k in ("id", "name", "loginId")} for c in accounts.clients])
                    or {}).get("clients", {})
     except (NaverAdsError, RuntimeError) as e:

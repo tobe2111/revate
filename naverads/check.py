@@ -18,14 +18,13 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from accounts import load_accounts                     # noqa: E402
+from accounts import dashboard_accounts, load_accounts  # noqa: E402
 from naver_api import NaverAds, NaverAdsError           # noqa: E402
 
 KST = dt.timezone(dt.timedelta(hours=9))
 OK, WARN, FAIL = "✅", "⚠️", "❌"
 
 REQUIRED = {
-    "NAVER_API_KEY / NAVER_ACCOUNTS": "네이버 광고 → 광고 계정 → 도구 → SA API 사용 관리에서 받은 키",
     "DASHBOARD_URL": "https://website.tobe211167.workers.dev",
     "DASHBOARD_TOKEN": "홈페이지 /super/ads 에서 '연동 키 발급'",
     "ANTHROPIC_API_KEY": "console.anthropic.com → API Keys",
@@ -58,10 +57,17 @@ def check_secrets(env) -> list[tuple[str, str, str]]:
     return rows
 
 
-def check_naver(env, make=NaverAds, today: dt.date | None = None, max_accounts: int = 5) -> list[tuple[str, str, str]]:
+def check_naver(env, make=NaverAds, today: dt.date | None = None, max_accounts: int = 5,
+                extra: list[dict] | None = None) -> list[tuple[str, str, str]]:
     rows = []
+    if extra is None:
+        extra, note = dashboard_accounts(env)
+        if note:
+            rows.append((WARN, "홈페이지 저장 키", note))
+    if extra:
+        rows.append((OK, "홈페이지 저장 키", f"광고 계정 {len(extra)}개의 키를 받아옴"))
     try:
-        acc = load_accounts(env, make=make)
+        acc = load_accounts(env, make=make, extra=extra)
     except SystemExit as e:
         return [(FAIL, "네이버 키", str(e))]
     except NaverAdsError as e:

@@ -7,13 +7,16 @@
   2) 광고 계정마다 키 — NAVER_ACCOUNTS (GitHub Secret 하나에 여러 개, JSON)
      [{"name": "업체명", "customerId": "1234567", "apiKey": "...", "secret": "..."}, ...]
      각 광고 계정의 '도구 → SA API 사용 관리'에서 받은 값.
-같은 계정이 두 곳에 있으면 2)의 키를 씁니다.
+  3) 홈페이지 고객 설정에 저장한 광고 계정 전용 키 — 운영사 콘솔에서 넣으면 자동 실행이 연동 API 로 받아 감
+     (GitHub 에 JSON 을 넣지 않아도 됨, 가장 쉬운 방법)
+같은 계정이 여러 곳에 있으면 3) → 2) → 1) 순서로 씁니다.
 """
 
 from __future__ import annotations
 
 import json
 import os
+import urllib.request
 
 from naver_api import NaverAds, NaverAdsError
 
@@ -58,7 +61,22 @@ def parse_accounts(raw: str) -> tuple[list[dict], list[str]]:
     return out, notes
 
 
-def load_accounts(env=os.environ, make=NaverAds) -> Accounts:
+def dashboard_accounts(env=os.environ) -> tuple[list[dict], str]:
+    """홈페이지에 저장한 광고 계정별 키 [{customerId, name, apiKey, secret}]. 실패하면 ([], 이유) — 키 값은 남기지 않음."""
+    url, token = env.get("DASHBOARD_URL", "").strip().rstrip("/"), env.get("DASHBOARD_TOKEN", "").strip()
+    if not (url and token):
+        return [], ""
+    try:
+        req = urllib.request.Request(url + "/ads/api/credentials", headers={"Authorization": f"Bearer {token}",
+                                                                             "User-Agent": "ads-report-bot"})
+        with urllib.request.urlopen(req, timeout=30) as r:
+            data = json.loads(r.read().decode() or "{}")
+        return [a for a in data.get("accounts", []) if isinstance(a, dict)], ""
+    except Exception as e:  # noqa: BLE001 — 홈페이지에 없어도 GitHub 키로는 돌 수 있게
+        return [], f"홈페이지에 저장한 계정 키를 못 가져옴 ({type(e).__name__})"
+
+
+def load_accounts(env=os.environ, make=NaverAds, extra: list[dict] | None = None) -> Accounts:
     notes: list[str] = []
     clients: list[dict] = []
     apis: dict[str, NaverAds] = {}
@@ -77,6 +95,11 @@ def load_accounts(env=os.environ, make=NaverAds) -> Accounts:
 
     per, bad = parse_accounts(env.get("NAVER_ACCOUNTS", ""))
     notes += bad
+    if extra:                                   # 홈페이지에 저장한 키가 가장 우선 (운영사가 가장 최근에 넣은 값)
+        web, bad2 = parse_accounts(json.dumps(extra))
+        notes += [n.replace("NAVER_ACCOUNTS", "홈페이지 저장 키") for n in bad2]
+        ids = {a["id"] for a in web}
+        per = [a for a in per if a["id"] not in ids] + web
     seen = {c["id"] for c in clients}
     for a in per:
         apis[a["id"]] = make(a["apiKey"], a["secret"], a["id"])
@@ -90,6 +113,6 @@ def load_accounts(env=os.environ, make=NaverAds) -> Accounts:
     for c in clients:
         c["name"] = c.get("name") or c["id"]
     if default is None and not apis:
-        raise SystemExit("네이버 API 키가 없습니다. GitHub Secrets 에 NAVER_API_KEY·NAVER_SECRET_KEY·NAVER_CUSTOMER_ID "
-                         "또는 NAVER_ACCOUNTS 를 넣어주세요.")
+        raise SystemExit("네이버 API 키가 없습니다. 홈페이지 운영사 콘솔 → 광고 → 고객 설정의 '네이버 API 키' 칸에 넣거나, "
+                         "GitHub Secrets 에 NAVER_API_KEY·NAVER_SECRET_KEY·NAVER_CUSTOMER_ID 또는 NAVER_ACCOUNTS 를 넣어주세요.")
     return Accounts(clients, apis, default, notes)
