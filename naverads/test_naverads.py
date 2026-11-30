@@ -549,7 +549,7 @@ class InsightsTest(unittest.TestCase):
         self.assertEqual([r["key"] for r in b["hour"]], ["02", "20"])
         titles = [i["title"] for i in self.rep["insights"]]
         self.assertIn("기기: PC 은(는) 평균보다 효율이 낮음", titles)
-        self.assertIn("시간대: 20시 은(는) 평균보다 잘 됨", titles)
+        self.assertIn("시간대: 20~23시 은(는) 평균보다 잘 됨", titles)
 
     def test_segments_compare_to_account_average(self):
         from insights import segment_insights
@@ -897,6 +897,46 @@ class OptimizeTest(unittest.TestCase):
         # 다른 캠페인의 같은 이름 광고그룹(grp-9 '그룹A')이 '잘 되는 그룹'으로 섞이지 않음
         terms9 = [{**t, "adgroup": "grp-9"} for t in terms]
         self.assertEqual(positive_candidates(terms9, items, {"grp-9": ("다른 캠페인", "그룹A")}), [])
+
+    def test_positive_candidates_skip_junk_words(self):
+        from optimize import positive_candidates
+        terms = [{"adgroup": "grp-1", "term": "텀블러 무료", "imp": 100, "clk": 20, "cost": 5000},
+                 {"adgroup": "grp-1", "term": "텀블러 각인", "imp": 100, "clk": 20, "cost": 5000}]
+        items = [{"name": "텀블러", "level": "keyword", "adgroup": "그룹A", "adgroupId": "grp-1", "verdict": "증액"}]
+        out = positive_candidates(terms, items, {"grp-1": ("캠페인", "그룹A")})
+        self.assertEqual([o["term"] for o in out], ["텀블러 각인"])
+
+    def test_hour_blocks_make_hour_advice_possible(self):
+        from insights import hour_blocks, segment_insights
+        s = Settings(margin=40, vat=False)
+        rows = []
+        for h in range(24):      # 한 시간은 광고비의 약 4% — 혼자서는 8% 기준을 못 넘음
+            night = h < 4
+            rows.append({"key": f"{h:02d}", "cost": 10000, "clk": 20, "conv": 0 if night else 2,
+                         "sales": 0 if night else 60000})
+        self.assertEqual(segment_insights([{**r, "roas": r["sales"] / r["cost"]} for r in rows], "hour", s), [])
+        blocks = hour_blocks(rows, s)
+        self.assertEqual([b["key"] for b in blocks], ["0~3", "4~7", "8~11", "12~15", "16~19", "20~23"])
+        out = segment_insights(blocks, "hourblock", s)
+        self.assertEqual(out[0]["type"], "hour")
+        self.assertIn("0~3시", out[0]["title"])
+        self.assertIn("낮음", out[0]["title"])
+
+    def test_low_quality_names_the_cause(self):
+        from optimize import low_quality
+        def kw(i, name, imp, clk, qi, gid="g1"):
+            return Item(id=i, name=name, level="keyword", adgroup_id=gid, imp=imp, clk=clk, cost=5000, extra={"qi": qi})
+        items = [kw("k1", "원목 침대", 1000, 5, 2), kw("k2", "침대", 1000, 50, 6), kw("k3", "수납 침대", 1000, 40, 2),
+                 kw("k4", "저상 침대", 1000, 40, 3, "g2")]
+        ads = [{"adgroupId": "g1", "headline": "원목침대 · 수납침대 할인", "description": ""},
+               {"adgroupId": "g2", "headline": "침대 특가", "description": "오늘만"}]
+        got = {r["id"]: r for r in low_quality(items, ads)}
+        self.assertEqual(set(got), {"k1", "k3", "k4"})
+        self.assertEqual(got["k1"]["cause"], "ctr")         # 문구에는 있는데 덜 눌림
+        self.assertEqual(got["k3"]["cause"], "landing")     # 문구도 있고 잘 눌림 → 랜딩 페이지
+        self.assertEqual(got["k4"]["cause"], "copy")        # 광고 문구에 키워드가 없음
+        self.assertEqual(low_quality([kw("k5", "저상 침대", 1000, 40, 3, "g3")],
+                                     [{"adgroupId": "g3", "headline": "{keyword:침대} 특가"}])[0]["cause"], "landing")
 
     def test_ab_tests_do_not_mix_same_named_groups(self):
         from optimize import ab_tests

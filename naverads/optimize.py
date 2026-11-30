@@ -9,6 +9,7 @@ import hashlib
 import math
 
 from analyze import Item, Settings, bid_in_range, evaluate, pct, set_verdict, won
+from insights import JUNK_WORDS
 from naver_api import NaverAdsError, to_num
 
 BID_GRID = (0.7, 0.85, 1.0, 1.15, 1.3)
@@ -152,12 +153,46 @@ def budget_exhaustion(campaigns: list[dict], hourly: dict[str, dict[str, dict]],
 
 
 # ───────── 3. 품질지수 ─────────
-def low_quality(items: list[Item]) -> list[dict]:
+QI_LOW_CTR = 0.7          # 같은 광고그룹 키워드 평균 클릭률의 이 비율 미만이면 '덜 눌림'
+
+
+def _squash(text: str) -> str:
+    return str(text or "").replace(" ", "").lower()
+
+
+def quality_fix(it: Item, group_ads: list[dict], group_ctr: float) -> tuple[str, str]:
+    """품질지수가 낮은 이유를 가장 흔한 순서로 짚습니다 → (원인 코드, 고칠 방법).
+    네이버 품질지수는 '키워드 ↔ 광고 문구 ↔ 랜딩 페이지'가 얼마나 맞는지와 클릭률로 매겨집니다."""
+    kw = _squash(it.name)
+    if group_ads and kw and not any(kw in _squash(a.get("headline", "")) or kw in _squash(a.get("description", ""))
+                                    or "{keyword" in str(a.get("headline", "")).lower() for a in group_ads):
+        return "copy", "이 광고그룹의 광고 문구 어디에도 이 키워드가 없습니다 — 제목에 키워드를 넣거나 '키워드 삽입' 기능을 쓰세요"
+    ctr = it.clk / it.imp if it.imp else 0
+    if it.imp >= 100 and group_ctr > 0 and ctr < group_ctr * QI_LOW_CTR:
+        return "ctr", (f"같은 광고그룹 키워드보다 덜 눌립니다(클릭률 {ctr * 100:.2f}% / 그룹 {group_ctr * 100:.2f}%) — "
+                       "이 키워드만 새 광고그룹으로 빼서 딱 맞는 문구를 붙이세요")
+    return "landing", "문구와 클릭률은 괜찮습니다 — 광고를 누르면 가는 페이지가 이 키워드 내용과 맞는지 확인하세요"
+
+
+def low_quality(items: list[Item], text_ads: list[dict] | None = None) -> list[dict]:
+    ads_by_group: dict[str, list[dict]] = {}
+    for a in text_ads or []:
+        ads_by_group.setdefault(a.get("adgroupId", ""), []).append(a)
+    grp: dict[str, list[float]] = {}
+    for it in items:
+        if it.level == "keyword":
+            g = grp.setdefault(it.adgroup_id, [0.0, 0.0])
+            g[0] += it.imp; g[1] += it.clk
     rows = [it for it in items if it.level == "keyword" and isinstance(it.extra.get("qi"), (int, float))
             and it.extra["qi"] <= LOW_QI and it.cost > 0]
     rows.sort(key=lambda i: i.cost, reverse=True)
-    return [{"id": it.id, "name": it.name, "campaign": it.campaign, "adgroup": it.adgroup, "qi": it.extra["qi"],
-             "cost": round(it.cost), "clk": round(it.clk)} for it in rows[:20]]
+    out = []
+    for it in rows[:20]:
+        g_imp, g_clk = grp.get(it.adgroup_id, (0.0, 0.0))
+        cause, fix = quality_fix(it, ads_by_group.get(it.adgroup_id, []), g_clk / g_imp if g_imp else 0)
+        out.append({"id": it.id, "name": it.name, "campaign": it.campaign, "adgroup": it.adgroup, "qi": it.extra["qi"],
+                    "cost": round(it.cost), "clk": round(it.clk), "cause": cause, "fix": fix})
+    return out
 
 
 # ───────── 4. 잘 되는 검색어 → 새 키워드 후보 ─────────
@@ -176,7 +211,8 @@ def positive_candidates(terms: list[dict], items: list[dict], group_names: dict[
     out = []
     for (gid, term), (imp, clk, cost) in acc.items():
         camp, gname = group_names.get(gid, ("", ""))
-        if gid not in good_groups or term.replace(" ", "") in registered or clk < 5:
+        if gid not in good_groups or term.replace(" ", "") in registered or clk < 5 \
+                or any(w.lower() in term.lower() for w in JUNK_WORDS):      # '무료'·'알바' 같은 말은 키워드로 사지 않음
             continue
         g_imp, g_clk = grp[gid]
         if imp and g_imp and clk / imp >= g_clk / g_imp:

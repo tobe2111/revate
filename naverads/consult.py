@@ -26,7 +26,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from analyze import TARGET_CPC_SHARE, Item, Settings, analyze, pct, rule_summary, won   # noqa: E402
-from insights import JUNK_WORDS, breakdown_rows, segment_insights, weekday_rows        # noqa: E402
+from insights import JUNK_WORDS, breakdown_rows, hour_blocks, segment_insights, weekday_rows  # noqa: E402
 from naver_api import to_num                                                            # noqa: E402
 
 # 열 찾기: (이름, [반드시 들어갈 말들], [들어가면 안 되는 말들]) — 위에서부터 처음 맞는 것
@@ -537,7 +537,9 @@ def consult(report_path, margin: float, *, organic: float = 0, name: str = "", t
             insights += segment_insights(weekday_rows(daily, s), "weekday", s)
         for kind, raw in rep["segments"].items():
             shown_kind = "placement" if kind == "device" and rep["platform"] == "coupang" else kind
-            found = segment_insights(breakdown_rows(raw, s, shown_kind), shown_kind, s)
+            rows = breakdown_rows(raw, s, shown_kind)
+            found = (segment_insights(hour_blocks(rows, s), "hourblock", s) if kind == "hour"
+                     else segment_insights(rows, shown_kind, s))
             if kind == "media":      # 네이버는 매체별 가중치가 없음 → 광고그룹 '매체 설정'에서 끄기
                 for x in found:
                     x["detail"] = re.sub(r"네이버 광고 매체 입찰 가중치를 .*추천합니다\.",
