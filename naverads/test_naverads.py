@@ -1759,5 +1759,40 @@ class StructureAuditTest(unittest.TestCase):
         self.assertFalse([d for d in rep.get("diagnostics", []) if "계정 구조" in d])
 
 
+class AutopilotCallTest(unittest.TestCase):
+    def test_calls_each_task_and_summarises(self):
+        from run import run_autopilot
+        calls = []
+
+        class Dash:
+            def call(self, method, path, body=None):
+                calls.append(path)
+                task = path.rsplit("/", 1)[1]
+                return {"ok": True, "done": [{"name": "x"}] * {"undo": 0, "bids": 3, "abtest": 1, "negatives": 2}[task],
+                        **({"remaining": 4} if task == "bids" else {})}
+        line = run_autopilot(Dash(), "111")
+        self.assertEqual(calls, [f"/ads/api/autopilot/111/{t}" for t in ("undo", "bids", "abtest", "negatives")])
+        self.assertIn("입찰가 조정 3개", line)
+        self.assertIn("제외 키워드 등록 2개", line)
+        self.assertIn("4개는 다음 실행", line)
+        self.assertNotIn("되돌림", line.split("(")[0].replace("되돌릴", ""))
+
+    def test_hot_day_stops_everything(self):
+        from run import run_autopilot
+
+        class Dash:
+            def call(self, method, path, body=None):
+                return {"ok": True, "skipped": "이상 신호가 있어 오늘은 바꾸지 않음", "done": []}
+        self.assertIn("이상 신호", run_autopilot(Dash(), "1"))
+
+    def test_nothing_done_is_silent(self):
+        from run import run_autopilot
+
+        class Dash:
+            def call(self, method, path, body=None):
+                return {"ok": True, "done": []}
+        self.assertEqual(run_autopilot(Dash(), "1"), "")
+
+
 if __name__ == "__main__":
     unittest.main()
