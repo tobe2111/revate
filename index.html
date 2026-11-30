@@ -435,7 +435,7 @@ function doPost(e) {
   if (req.secret !== SECRET) return out({ ok: false, error: '비밀번호가 맞지 않습니다' });
   try {
     switch (req.action) {
-      case 'ping':         return out({ ok: true, email: fromAddress(), version: 2 });
+      case 'ping':         return out({ ok: true, email: fromAddress(), version: 3 });
       case 'send':         return out(sendMail(req));
       case 'saveInvoices': return out(saveInvoices(req));
       case 'getInvoices':  return out({ ok: true, invoices: loadInvoices() });
@@ -616,7 +616,7 @@ function daily(force) {
       '',
       '정산 사이트: https://tobe2111.github.io/revate/'
     ];
-    MailApp.sendEmail(settings.summaryTo || Session.getEffectiveUser().getEmail(),
+    GmailApp.sendEmail(settings.summaryTo || Session.getEffectiveUser().getEmail(),
       '[정산 요약] ' + monthLabel + ' · 지급 대기 ' + toPay.length + ' · 금액 다름 ' + mism.length + ' · 계산서 대기 ' + waiting.length,
       lines.join('\n'));
   }
@@ -1968,7 +1968,7 @@ function daily(force) {
                 localStorage.setItem(MAILER_KEY, JSON.stringify({ url, secret, email: r.email || '' }));
                 msg.className = 'text-sm mt-2 text-green-700 font-medium';
                 msg.textContent = '✅ 연결됐습니다! 이제 [메일] 버튼을 누르면 ' + (r.email || '연결한 계정') + ' 으로 바로 발송됩니다.';
-                document.getElementById('gsUpdateNote').classList.toggle('hidden', !!(r.version && r.version >= 2));
+                document.getElementById('gsUpdateNote').classList.toggle('hidden', !!(r.version && r.version >= 3));
                 pullState().then(() => { if (lastResults) pushSnapshot(); });
             } catch (e) {
                 msg.className = 'text-sm mt-2 text-red-600';
@@ -2343,7 +2343,7 @@ function daily(force) {
             if (!getMailer()) return;
             try {
                 const r = await callMailer({ action: 'ping' });
-                const old = !r.version || r.version < 2;
+                const old = !r.version || r.version < 3;
                 document.getElementById('gsUpdateNote').classList.toggle('hidden', !old);
                 if (old) showToast('⚠️ 앱스 스크립트 코드 업데이트가 필요합니다. [메일 자동 발송] 화면을 열어 안내를 따라주세요.', 'err');
             } catch (e) { /* 무시 */ }
