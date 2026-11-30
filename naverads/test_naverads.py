@@ -42,7 +42,8 @@ class FakeAPI(NaverAds):
         if path == "/customer-links":
             return [{"clientCustomerId": 111, "clientLoginId": "shop1"}]
         if path == "/ncc/campaigns":
-            return [{"nccCampaignId": "cmp-1", "name": "파워링크_일반", "campaignTp": "WEB_SITE"},
+            return [{"nccCampaignId": "cmp-1", "name": "파워링크_일반", "campaignTp": "WEB_SITE",
+                     "useDailyBudget": True, "dailyBudget": 20000},
                     {"nccCampaignId": "cmp-2", "name": "쇼핑검색", "campaignTp": "SHOPPING"},
                     {"nccCampaignId": "cmp-x", "name": "삭제됨", "campaignTp": "WEB_SITE", "status": "DELETED"}]
         if path == "/ncc/adgroups":
@@ -50,7 +51,7 @@ class FakeAPI(NaverAds):
                     "cmp-2": [{"nccAdgroupId": "grp-2", "name": "텀블러 상품", "bidAmt": 300}]}[params["nccCampaignId"]]
         if path == "/ncc/keywords":
             return [{"nccKeywordId": "kw-good", "keyword": "유어팀 텀블러", "bidAmt": 700, "useGroupBidAmt": False},
-                    {"nccKeywordId": "kw-bad", "keyword": "텀블러", "useGroupBidAmt": True},
+                    {"nccKeywordId": "kw-bad", "keyword": "텀블러", "useGroupBidAmt": True, "nccQi": {"qiGrade": 2}},
                     {"nccKeywordId": "kw-small", "keyword": "텀블러 각인"},
                     {"nccKeywordId": "kw-none", "keyword": "안쓰는 키워드"}]
         if path == "/stats":
@@ -106,6 +107,48 @@ def _fake_stat_report(self, cid, report_tp, day, wait=60.0):
 
 
 FakeAPI.stat_report = _fake_stat_report
+
+
+def _fake_stat_reports(self, cid, report_tp, days, wait=180.0):
+    """전환 상세 보고서: kw-good 은 구매 20건(직접 15)·900,000원 + 회원가입 5건, grp-2 는 구매 6건 400,000원.
+    통계의 전환 수(kw-good 20, grp-2 6)와 맞도록 날짜마다 나눠 담음 (14일 판정 기간 안 첫날에 몰아 넣음)."""
+    self.calls += 1
+    self.report_days = getattr(self, "report_days", {})
+    self.report_days[report_tp] = days
+    if report_tp == "EXPKEYWORD":      # 검색어 보고서: 최근 2일만 데이터
+        return {day: (_fake_stat_report(self, cid, report_tp, day) if i < 2 else []) for i, day in enumerate(days)}
+    if report_tp != "AD_CONVERSION_DETAIL" or getattr(self, "no_conv_report", False):
+        return {}
+    first = days[0].replace("-", "")
+    # 날짜, 고객, 캠페인, 광고그룹, 키워드, 소재, 채널, 매체, 기기, 전환방식, 전환유형, 전환수, 전환매출
+    rows = [
+        [first, "1", "cmp-1", "grp-1", "kw-good", "nad-a1", "ch", "27758", "M", "1", "1", "15", "700000"],
+        [first, "1", "cmp-1", "grp-1", "kw-good", "nad-a1", "ch", "27758", "M", "2", "1", "5", "200000"],
+        [first, "1", "cmp-1", "grp-1", "kw-good", "nad-a1", "ch", "27758", "M", "1", "2", "5", "0"],
+        [first, "1", "cmp-2", "grp-2", "-", "nad-p1", "ch", "27758", "M", "1", "1", "6", "400000"],
+    ]
+    return {day: (rows if i == 0 else []) for i, day in enumerate(days)}   # 나머지 날은 '데이터 없음' 
+
+
+FakeAPI.stat_reports = _fake_stat_reports
+
+
+def _fake_performance(self, cid, keyword_id, bids, device="MOBILE"):
+    """입찰가가 오를수록 클릭이 늘지만 점점 덜 늘어나는(체감) 가짜 예상치."""
+    self.calls += 1
+    return [{"bid": b, "clicks": round(400 * (b / 700) ** 0.5), "cost": round(400 * (b / 700) ** 0.5 * b * 0.8),
+             "impressions": 10000} for b in bids]
+
+
+def _fake_breakdown_by_id(self, cid, ids, since, until, breakdown, fields=None):
+    self.calls += 1
+    # cmp-1: 18시까지만 노출 (예산 소진), cmp-2: 23시까지
+    return {"cmp-1": {f"{h:02d}": {"impCnt": 100} for h in range(9, 18)},
+            "cmp-2": {f"{h:02d}": {"impCnt": 100} for h in range(9, 24)}}
+
+
+FakeAPI.performance = _fake_performance
+FakeAPI.stats_breakdown_by_id = _fake_breakdown_by_id
 FakeAPI.position_bids = lambda self, cid, targets, device="MOBILE", chunk=50: (
     setattr(self, "pos_targets", targets) or {k: 900 for k in targets})
 
@@ -237,8 +280,11 @@ class ReportTest(unittest.TestCase):
         self.rep = build_report(self.api, {"id": "111", "name": "샵1"}, Settings(margin=25), dt.date(2026, 11, 30))
 
     def test_period(self):
-        self.assertEqual(self.rep["period"], {"since": "2026-11-16", "until": "2026-11-29", "days": 14})
+        # 판정은 전환이 늦게 잡히는 최근 2일을 빼고, 일별 추이는 어제까지
+        self.assertEqual(self.rep["period"], {"since": "2026-11-14", "until": "2026-11-27", "days": 14, "lagDays": 2})
         self.assertEqual(len(self.rep["daily"]), 14)
+        self.assertEqual(self.rep["daily"][-1]["date"], "2026-11-29")
+        self.assertEqual([r.get("partial", False) for r in self.rep["daily"][-3:]], [False, True, True])
 
     def test_items_and_verdicts(self):
         v = {i["id"]: i["verdict"] for i in self.rep["items"]}
@@ -418,7 +464,7 @@ class FrequencyMonthlyTest(unittest.TestCase):
         rep = build_monthly(api, {"id": "1", "name": "샵"}, Settings(), 2026, 2)
         self.assertEqual(rep["kind"], "monthly")
         self.assertEqual(rep["month"], "2026-02")
-        self.assertEqual(rep["period"], {"since": "2026-02-01", "until": "2026-02-28", "days": 28})
+        self.assertEqual(rep["period"], {"since": "2026-02-01", "until": "2026-02-28", "days": 28, "lagDays": 0})
         self.assertEqual(len(rep["daily"]), 28)
         self.assertEqual(rep["prevMonth"]["month"], "2026-01")
         self.assertGreater(rep["prevMonth"]["cost"], 0)
@@ -631,13 +677,16 @@ class ChannelsTest(unittest.TestCase):
                   ("https://api.commerce.naver.com/external/v1/pay-order/seller/product-orders/last-changed", statuses),
                   ("https://api.commerce.naver.com/external/v1/pay-order/seller/product-orders/query",
                    {"data": [{"productOrder": {"totalPaymentAmount": 300000}, "order": {"paymentDate": "2026-11-16T10:00:00.0+09:00"}},
-                             {"productOrder": {"totalPaymentAmount": 200000}, "order": {"paymentDate": "2026-11-17T10:00:00.0+09:00"}}]})]
+                             {"productOrder": {"totalPaymentAmount": 200000, "productOrderStatus": "RETURNED"},
+                              "order": {"paymentDate": "2026-11-17T10:00:00.0+09:00"}}]})]
         rep = self.base_report()
         apps = json.dumps({"111": {"clientId": "cid", "clientSecret": "$2a$04$abcdefghijklmnopqrstuu"}})
         with mock.patch.dict("os.environ", {"SMARTSTORE_APPS": apps, "META_ACCESS_TOKEN": ""}):
             channels.attach(rep, {}, Settings(), self.opener(routes))
         st = rep["store"]
-        self.assertEqual(st["totals"], {"orders": 2, "sales": 500000})
+        self.assertEqual(st["totals"], {"orders": 2, "sales": 500000, "canceled": 200000})
+        self.assertEqual(st["cancelRate"], 0.4)
+        self.assertIn("취소·반품 40%", [i["title"] for i in rep["insights"]])
         self.assertEqual(st["adShare"], 0.2)
         titles = [i["title"] for i in rep["insights"]]
         self.assertIn("네이버 광고 전환매출이 실제 스토어 매출보다 큼", titles)
@@ -679,6 +728,70 @@ class AlimtalkTest(unittest.TestCase):
         self.assertTrue(all(len(l) <= 120 for l in lines))
 
 
+class ConversionBasisTest(unittest.TestCase):
+    def rep(self, basis, **flags):
+        api = FakeAPI()
+        for k, v in flags.items():
+            setattr(api, k, v)
+        return api, build_report(api, {"id": "1", "name": "샵"}, Settings.from_dict({"convBasis": basis}),
+                                 dt.date(2026, 11, 30))
+
+    def test_purchase_only(self):
+        api, rep = self.rep("purchase")
+        self.assertEqual(rep["convBasis"]["basis"], "purchase")
+        good = next(i for i in rep["items"] if i["id"] == "kw-good")
+        self.assertEqual((good["conv"], good["sales"]), (20, 900000))       # 회원가입 5건은 빠짐
+        self.assertEqual(api.report_days["AD_CONVERSION_DETAIL"][0], "2026-11-14")
+        self.assertEqual(api.report_days["AD_CONVERSION_DETAIL"][-1], "2026-11-29")
+        self.assertEqual(api.report_days["EXPKEYWORD"], ["2026-11-29", "2026-11-28", "2026-11-27"])
+
+    def test_direct_purchase_only(self):
+        _, rep = self.rep("purchase_direct")
+        good = next(i for i in rep["items"] if i["id"] == "kw-good")
+        self.assertEqual((good["conv"], good["sales"]), (15, 700000))
+
+    def test_all(self):
+        _, rep = self.rep("all")
+        self.assertEqual(rep["convBasis"]["basis"], "all")
+
+    def test_untrustworthy_report_falls_back(self):
+        _, rep = self.rep("purchase", no_conv_report=True)
+        self.assertEqual(rep["convBasis"]["basis"], "all")
+        self.assertTrue(any("통계와 맞지 않음" in d for d in rep["diagnostics"]))
+
+    def test_parse_rows(self):
+        from conversions import aggregate, parse_rows
+        rows = parse_rows([["20261101", "1", "cmp-1", "grp-1", "nkw-1", "nad-1", "x", "1", "1", "2", "3000"],
+                           ["20261101", "1", "cmp-1", "grp-1", "nkw-1", "nad-1", "x", "2", "join", "1", "0"],
+                           ["쓰레기"]])
+        agg = aggregate(rows)
+        self.assertEqual(agg["by_id"]["nkw-1"]["purchase"], {"conv": 2, "sales": 3000})
+        self.assertEqual(agg["by_id"]["nkw-1"]["all"]["conv"], 3)
+        self.assertIn("2026-11-01", agg["by_date"])
+
+
+class ShrinkageTest(unittest.TestCase):
+    def test_small_sample_pulled_to_group(self):
+        s = Settings(margin=25, min_clicks=10)
+        lucky = Item(id="lucky", name="운좋은", level="keyword", campaign="c", adgroup="g", clk=12, cost=6000, sales=60000)
+        big = Item(id="big", name="큰", level="keyword", campaign="c", adgroup="g", clk=500, cost=250000, sales=500000)
+        res = analyze([lucky, big], s)
+        v = {i.id: i for i in res["items"]}
+        self.assertEqual(v["lucky"].extra["rawRoas"], 10.0)                 # 실측 1000%
+        self.assertLess(v["lucky"].real_roas, 4.0)                          # 그룹 평균(약 220%) 쪽으로 당겨짐
+        self.assertNotEqual(v["lucky"].verdict, "증액")
+        self.assertIn("표본 보정", v["lucky"].note)
+        self.assertAlmostEqual(v["big"].real_roas, 2.0, delta=0.1)          # 클릭 많으면 거의 그대로
+
+    def test_refund_and_product_margin(self):
+        s = Settings.from_dict({"margin": 25, "refundRate": 10, "productMargins": {"보온 텀블러": 40}})
+        p = evaluate(Item(id="p", name="보온 텀블러 500ml", level="product", clk=100, cost=10000, sales=100000), s)
+        self.assertAlmostEqual(p.real, 90000)
+        self.assertAlmostEqual(p.profit, 90000 * 0.4 - 10000)
+        k = evaluate(Item(id="k", name="보온 텀블러", level="keyword", clk=100, cost=10000, sales=100000), s)
+        self.assertAlmostEqual(k.profit, 90000 * 0.25 - 10000)          # 키워드는 기본 마진
+
+
 class BidSuggestionTest(unittest.TestCase):
     def test_suggested_bids(self):
         api = FakeAPI()
@@ -705,6 +818,127 @@ class BidSuggestionTest(unittest.TestCase):
         self.assertEqual(a.suggested_bid, 700)      # 예상 100원이지만 한 번에 −30% 까지만
         self.assertEqual(b.suggested_bid, 1300)     # 예상 5000원이지만 +30% 까지만
         self.assertEqual(c.suggested_bid, 800)      # 예상치 없음 → 조정폭 20%
+
+
+class OptimizeTest(unittest.TestCase):
+    def rep(self, **conf):
+        api = FakeAPI()
+        return api, build_report(api, {"id": "1", "name": "샵"}, Settings.from_dict(conf), dt.date(2026, 11, 30),
+                                 backtest_today=True)
+
+    def test_bid_optimizer_picks_max_profit_in_verdict_direction(self):
+        from optimize import optimize_bids
+
+        class Api:
+            def performance(self, cid, kid, bids, device="MOBILE"):
+                return [{"bid": b, "clicks": 100 + (b - 1000) * 0.5, "cost": (100 + (b - 1000) * 0.5) * b * 0.6,
+                         "impressions": 0} for b in bids]
+        s = Settings()
+        # 클릭당 이익 = ROAS 8 × 클릭당 비용 600 × 마진 25% = 1,200원 → 입찰가를 올리는 게 이익
+        up = Item(id="u", name="u", level="keyword", bid=1000, clk=100, cost=60000, verdict="증액", real_roas=8.0)
+        down = Item(id="d", name="d", level="keyword", bid=1000, clk=100, cost=60000, verdict="감액", real_roas=2.0)
+        optimize_bids(Api(), "1", [up, down], s, [])
+        self.assertEqual(up.suggested_bid, 1300)
+        self.assertIn("예상 이익이 가장 큰 입찰가", up.note)
+        self.assertEqual(up.extra["maxCpc"], 1200)
+        self.assertLess(down.suggested_bid, 1000)
+
+    def test_quality_budget_positive_abtest(self):
+        _, rep = self.rep()
+        self.assertEqual([q["name"] for q in rep["lowQuality"]], ["텀블러"])
+        b = rep["budgetLimited"]
+        self.assertEqual((b[0]["campaign"], b[0]["stopHour"]), ("파워링크_일반", 18))
+        types = {i["type"] for i in rep["insights"]}
+        self.assertTrue({"quality", "budget"} <= types)
+        self.assertEqual([p["term"] for p in rep.get("positiveKeywords", [])], [])   # 좋은 그룹 아님 → 없음
+        self.assertEqual(rep["adTests"][0]["loser"], "텀블러 판매")
+        self.assertGreater(rep["adTests"][0]["confidence"], 0.95)
+        self.assertIn("summary", rep["backtest"])
+
+    def test_positive_candidates(self):
+        from optimize import positive_candidates
+        terms = [{"adgroup": "grp-1", "term": "스텐 텀블러 각인", "imp": 100, "clk": 10, "cost": 5000},
+                 {"adgroup": "grp-1", "term": "유어팀 텀블러", "imp": 900, "clk": 30, "cost": 9000},
+                 {"adgroup": "grp-1", "term": "텀블러 싸게", "imp": 1000, "clk": 6, "cost": 3000}]
+        items = [{"name": "유어팀 텀블러", "level": "keyword", "adgroup": "그룹A", "verdict": "증액"}]
+        out = positive_candidates(terms, items, {"grp-1": ("캠페인", "그룹A")})
+        self.assertEqual([o["term"] for o in out], ["스텐 텀블러 각인"])     # 등록됨·클릭률 낮음 제외
+
+    def test_experiment_assignment_stable(self):
+        from optimize import assign_experiment
+        mk = lambda: [Item(id=f"k{i}", name=f"k{i}", level="keyword", verdict="감액") for i in range(20)]
+        a, b = mk(), mk()
+        ea, eb = assign_experiment(a, "c1"), assign_experiment(b, "c1")
+        self.assertEqual([i.extra["experiment"] for i in a], [i.extra["experiment"] for i in b])
+        self.assertEqual(ea["test"] + ea["control"], 20)
+        self.assertGreater(min(ea["test"], ea["control"]), 3)
+        self.assertIsNone(assign_experiment(mk()[:5], "c1"))
+        _, rep = self.rep(experiment=True)
+        self.assertNotIn("experiment", rep)          # 가짜 계정은 감액·증액 키워드가 10개 미만
+
+
+class WatchTest(unittest.TestCase):
+    def api(self, today_cost, today_clk, biz=1_000_000):
+        class Api(FakeAPI):
+            def stats_breakdown(self, cid, ids, since, until, breakdown, fields=None):
+                # 지난 7일 합계: 매시간 7,000원·7클릭 → 하루 평균 시간당 1,000원·1클릭
+                return {f"{h:02d}": {"salesAmt": 7000, "clkCnt": 7} for h in range(24)}
+
+            def stats(self, cid, ids, since, until, fields=None, chunk=100):
+                if since == until == "2026-11-30":
+                    return {"cmp-1": {"salesAmt": today_cost, "clkCnt": today_clk}}
+                return super().stats(cid, ids, since, until)
+
+            def bizmoney(self, cid):
+                return biz
+        return Api()
+
+    def now(self, h):
+        from run import KST
+        return dt.datetime(2026, 11, 30, h, 10, tzinfo=KST)
+
+    def test_spike_stopped_balance(self):
+        import watch
+        a = watch.check_client(self.api(40000, 10), "1", self.now(15))     # 평소 15시까지 15,000원
+        self.assertEqual([x["type"] for x in a], ["spike"])
+        a = watch.check_client(self.api(0, 0), "1", self.now(22))          # 평소 22시까지 22클릭
+        self.assertEqual([x["type"] for x in a], ["stopped"])
+        a = watch.check_client(self.api(5000, 5, biz=5000), "1", self.now(10))
+        self.assertEqual([x["type"] for x in a], ["balance"])                 # 하루 24,000원의 절반 미만
+        self.assertEqual(watch.check_client(self.api(5000, 5), "1", self.now(10)), [])
+
+    def test_dedupe_same_day(self):
+        import tempfile
+        from unittest import mock
+        import watch
+        sent = []
+
+        class D:
+            url = "https://site"
+            def __init__(self, *a): pass
+            def sync_clients(self, c):
+                return {"clients": {"111": {"enabled": True, "email": "a@b.c", "token": "t", "name": "샵"}}}
+
+        class M:
+            def __init__(self, *a): pass
+            def send(self, msg, to): sent.append((msg["Subject"], to))
+            def close(self): pass
+        api = self.api(40000, 10)
+        with tempfile.TemporaryDirectory() as tmp:
+            env = {"NAVER_API_KEY": "k", "NAVER_SECRET_KEY": "s", "NAVER_CUSTOMER_ID": "1", "DASHBOARD_URL": "u",
+                   "DASHBOARD_TOKEN": "t", "SMTP_USER": "u", "SMTP_PASS": "p", "REPORT_TO": "me@x.com",
+                   "WATCH_STATE": f"{tmp}/s.json"}
+            class Now(dt.datetime):
+                @classmethod
+                def now(cls, tz=None): return dt.datetime(2026, 11, 30, 15, 10, tzinfo=tz)
+            with mock.patch.dict("os.environ", env), mock.patch.object(watch, "NaverAds", lambda *a, **k: api), \
+                    mock.patch.object(watch, "Dashboard", D), mock.patch.object(watch, "Mailer", M), \
+                    mock.patch.object(watch.dt, "datetime", Now), mock.patch("builtins.print"):
+                watch.main()
+                watch.main()                                                  # 한 시간 뒤 다시 돌아도
+        self.assertEqual(len(sent), 2)                                        # 대표 1통 + 고객 1통, 두 번째는 안 보냄
+        self.assertIn("긴급 알림", sent[0][0])
+        self.assertEqual(sent[1][1], ["a@b.c"])
 
 
 class EffectivenessTest(unittest.TestCase):

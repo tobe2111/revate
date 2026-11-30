@@ -1,0 +1,80 @@
+name: 네이버 광고 1시간마다 이상 감지
+
+on:
+  schedule:
+    # 한국시간 09:10 ~ 23:10, 매시간 (UTC 00:10 ~ 14:10)
+    - cron: "10 0-14 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: write   # 같은 알림 하루 1회 기록(캐시) + 60일 무활동 시 예약 꺼짐 방지
+
+concurrency:
+  group: naver-ads-watch
+  cancel-in-progress: false
+
+jobs:
+  watch:
+    if: github.repository == 'tobe2111/revate'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: 설정값 확인
+        id: check
+        env:
+          NAVER_API_KEY: ${{ secrets.NAVER_API_KEY }}
+          DASHBOARD_TOKEN: ${{ secrets.DASHBOARD_TOKEN }}
+        run: |
+          if [ -z "$NAVER_API_KEY" ] || [ -z "$DASHBOARD_TOKEN" ]; then
+            echo "아직 네이버 API 키나 연동 키가 없어 건너뜁니다." >> "$GITHUB_STEP_SUMMARY"
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          fi
+          echo "date=$(TZ=Asia/Seoul date +%F)" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/checkout@v4
+        if: steps.check.outputs.ready == 'true'
+        with:
+          sparse-checkout: naverads
+
+      - uses: actions/setup-python@v5
+        if: steps.check.outputs.ready == 'true'
+        with:
+          python-version: "3.12"
+
+      - name: 오늘 이미 보낸 알림 불러오기
+        if: steps.check.outputs.ready == 'true'
+        uses: actions/cache/restore@v4
+        with:
+          path: .watch-state.json
+          key: naver-ads-watch-${{ steps.check.outputs.date }}-${{ github.run_id }}
+          restore-keys: naver-ads-watch-${{ steps.check.outputs.date }}-
+
+      - name: 점검
+        if: steps.check.outputs.ready == 'true'
+        env:
+          NAVER_API_KEY: ${{ secrets.NAVER_API_KEY }}
+          NAVER_SECRET_KEY: ${{ secrets.NAVER_SECRET_KEY }}
+          NAVER_CUSTOMER_ID: ${{ secrets.NAVER_CUSTOMER_ID }}
+          DASHBOARD_URL: ${{ secrets.DASHBOARD_URL }}
+          DASHBOARD_TOKEN: ${{ secrets.DASHBOARD_TOKEN }}
+          SMTP_USER: ${{ secrets.SMTP_USER }}
+          SMTP_PASS: ${{ secrets.SMTP_PASS }}
+          REPORT_TO: ${{ secrets.REPORT_TO }}
+          WATCH_STATE: .watch-state.json
+        run: python naverads/watch.py
+
+      - name: 보낸 알림 기록 저장
+        if: always() && steps.check.outputs.ready == 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: .watch-state.json
+          key: naver-ads-watch-${{ steps.check.outputs.date }}-${{ github.run_id }}
+
+      - name: 예약 유지 (60일 무활동 꺼짐 방지)
+        if: always() && github.event_name == 'schedule'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh api -X PUT "repos/${{ github.repository }}/actions/workflows/naver-ads-watch.yml/enable" || true

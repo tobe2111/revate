@@ -133,7 +133,7 @@ def negative_candidates(terms: list[dict], items: list[dict], group_names: dict[
             reason = "성과가 나쁜 광고그룹에서 등록하지 않은 검색어로 클릭이 남"
         if reason:
             cost = a["cost"] * (1.1 if s.vat else 1)
-            out.append({"term": term, "campaign": camp, "adgroup": gname, "cost": round(cost),
+            out.append({"term": term, "campaign": camp, "adgroup": gname, "adgroupId": gid, "cost": round(cost),
                         "clk": round(a["clk"]), "reason": reason})
     out.sort(key=lambda x: x["cost"], reverse=True)
     return out[:30]

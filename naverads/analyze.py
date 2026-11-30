@@ -31,6 +31,25 @@ class Settings:
     up_ratio: float = 1.3      # 실제 ROAS 가 손익분기의 이 배수 이상이면 증액
     down_ratio: float = 0.7    # 이 배수 미만이면 중단 검토 (그 사이 1 미만은 감액)
     step: float = 0.2          # 증액·감액 추천 폭
+    refund: float = 0.0        # 반품·취소로 사라지는 매출 비율 % (스마트스토어 연결 시 자동)
+    conv_basis: str = "purchase"   # all | purchase | purchase_direct (전환 상세 보고서가 있을 때)
+    product_margins: dict = field(default_factory=dict)   # 상품명 → 마진 % (마진 계산기에서 가져옴)
+    prior_clicks: int = 40     # 통계 보정 세기: 클릭이 이만큼일 때 내 성과와 그룹 평균을 반반 믿음
+    experiment: bool = False   # 효과 검증 실험(실험군/대조군) 켜기
+
+    def margin_for(self, item: "Item") -> float:
+        if item.level == "product" and self.product_margins:
+            name = item.name.replace(" ", "")
+            for k, v in self.product_margins.items():
+                key = str(k).replace(" ", "")
+                if key and (key == name or key in name or name in key):
+                    try:
+                        mv = float(v)
+                    except (TypeError, ValueError):
+                        continue
+                    if 1 <= mv <= 100:
+                        return mv
+        return self.margin
 
     def action_text(self, verdict: str) -> str:
         p = round(self.step * 100)
@@ -61,6 +80,10 @@ class Settings:
             up_ratio=f2(t, "upRatio", 1.3, 1.05, 2.0),
             down_ratio=f2(t, "downRatio", 0.7, 0.4, 0.95),
             step=f2(t, "step", 0.2, 0.05, 0.3),
+            refund=f("refundRate", 0.0, float, 0, 80),
+            conv_basis=d.get("convBasis") if d.get("convBasis") in ("all", "purchase", "purchase_direct") else "purchase",
+            product_margins=d.get("productMargins") if isinstance(d.get("productMargins"), dict) else {},
+            experiment=bool(d.get("experiment", False)),
         )
 
 
@@ -104,16 +127,17 @@ class Item:
             "rank": round(self.rank, 1), "bid": round(self.bid),
             "campaignId": self.campaign_id, "adgroupId": self.adgroup_id, "useGroupBid": self.use_group_bid,
             "suggestedBid": round(self.suggested_bid),
+            **{k: self.extra[k] for k in ("rawRoas", "qi", "maxCpc", "experiment") if self.extra.get(k) is not None},
             "verdict": self.verdict, "action": self.action, "note": self.note,
         }
 
 
 def evaluate(item: Item, s: Settings) -> Item:
     """광고비(부가세)·인정 매출·이익을 계산하고 판정을 붙입니다. item 을 직접 바꾸고 돌려줍니다."""
-    m = s.margin / 100
+    m = s.margin_for(item) / 100
     if s.vat:
         item.cost *= 1.1
-    item.real = item.sales * (1 - s.organic / 100)
+    item.real = item.sales * (1 - s.organic / 100) * (1 - s.refund / 100)
     item.gross = item.real * m
     item.profit = item.gross - item.cost
     item.be = 1 / m
@@ -217,6 +241,41 @@ def judge_efficiency(items: list[Item], s: Settings) -> None:
         it.action = s.action_text(it.verdict)
 
 
+def shrink_and_judge(items: list[Item], s: Settings) -> None:
+    """통계 보정(경험적 베이즈): 클릭 1번당 인정 매출을 같은 광고그룹(부족하면 캠페인·계정) 평균 쪽으로
+    클릭 수에 비례해 당깁니다. 클릭 40번이면 반반, 400번이면 거의 내 숫자.
+    판정은 보정된 ROAS 로, 이익(실제 돈)은 보정하지 않은 숫자로 보여줍니다."""
+    k = s.prior_clicks
+
+    def pool(key):
+        acc: dict[str, list[float]] = {}
+        for it in items:
+            a = acc.setdefault(key(it), [0.0, 0.0])
+            a[0] += it.real
+            a[1] += it.clk
+        return acc
+    by_group, by_camp = pool(lambda i: (i.campaign, i.adgroup)), pool(lambda i: i.campaign)
+    acct_real, acct_clk = sum(i.real for i in items), sum(i.clk for i in items)
+    for it in items:
+        if it.cost <= 0 or it.clk <= 0:
+            continue
+        for real, clk in (by_group[(it.campaign, it.adgroup)], by_camp[it.campaign], (acct_real, acct_clk)):
+            if clk >= 2 * k:
+                prior = real / clk
+                break
+        else:
+            prior = acct_real / acct_clk if acct_clk else 0
+        v_hat = (it.real + k * prior) / (it.clk + k)
+        raw = it.real_roas
+        it.extra["rawRoas"] = round(raw, 3)
+        it.real_roas = v_hat * it.clk / it.cost
+        before = it.verdict
+        it.verdict = judge(it, s)
+        it.action = s.action_text(it.verdict)
+        if before != it.verdict and abs(it.real_roas - raw) > 0.05:
+            it.note = (it.note + " · " if it.note else "") + f"표본 보정 (실측 {pct(raw)} → 보정 {pct(it.real_roas)})"
+
+
 def analyze(items: list[Item], s: Settings) -> dict:
     """여러 줄을 판정하고 합계·판정별 요약을 만듭니다.
     계정에 전환 기록이 전혀 없으면 '효율 모드'(mode=efficiency)로 판단합니다."""
@@ -226,6 +285,8 @@ def analyze(items: list[Item], s: Settings) -> dict:
         evaluate(it, s)
     if mode == "efficiency":
         judge_efficiency(items, s)
+    else:
+        shrink_and_judge(items, s)
     for it in items:
         tot.add(it)
     by_verdict = {v: {"count": 0, "cost": 0.0, "profit": 0.0} for v in VERDICT_ORDER}

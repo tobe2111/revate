@@ -37,7 +37,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from ai import write_comment                      # noqa: E402
 from calibrate import tune                         # noqa: E402
-from channels import attach as attach_channels     # noqa: E402
+from channels import attach as attach_channels, fetch_store   # noqa: E402
 from analyze import Settings, rule_summary         # noqa: E402
 from collect import add_baseline, build_monthly, build_report, previous_month   # noqa: E402
 from mailer import (Mailer, build_html, build_monthly_html, build_monthly_text,  # noqa: E402
@@ -180,8 +180,15 @@ def main() -> None:
         client = {**client, "name": conf.get("name") or client["name"]}
         try:
             before = api.calls
-            report = build_report(api, client, s, today, use_ai=mode != "dry-run")
-            attach_channels(report, conf, s)      # 메타·구글·스마트스토어 (설정된 것만)
+            pre_diags: list[str] = []
+            store = fetch_store(client["id"], today - dt.timedelta(days=16), today - dt.timedelta(days=1), pre_diags)
+            if store and store.get("cancelRate") and conf.get("refundRate") in (None, ""):
+                s.refund = round(store["cancelRate"] * 100, 1)   # 스마트스토어 실제 취소·반품률 자동 반영
+            report = build_report(api, client, s, today, use_ai=mode != "dry-run",
+                                  backtest_today=today.weekday() == 0 or os.environ.get("BACKTEST") == "1")
+            report.setdefault("diagnostics", []).extend(pre_diags)
+            report["settings"]["refund"] = s.refund
+            attach_channels(report, conf, s, store=store, store_fetched=True)   # 메타·구글·스마트스토어
             if conf.get("startedAt"):
                 try:
                     add_baseline(api, report, conf["startedAt"], s)

@@ -136,6 +136,7 @@ def google_rows(customer_id: str, since: str, until: str, access_token: str, ope
 
 # ───────── 스마트스토어 (네이버 커머스 API) ─────────
 COMMERCE = "https://api.commerce.naver.com/external"
+CANCEL_STATUSES = {"CANCELED", "RETURNED", "CANCELED_BY_NOPAYMENT", "EXCHANGED"}
 
 
 def commerce_token(client_id: str, client_secret: str, opener=None) -> str:
@@ -180,15 +181,40 @@ def store_sales(since: dt.date, until: dt.date, token: str, opener=None) -> dict
             date = str(order.get("paymentDate", ""))[:10]
             if not date:
                 continue
-            d = daily.setdefault(date, {"date": date, "orders": 0, "sales": 0.0})
+            d = daily.setdefault(date, {"date": date, "orders": 0, "sales": 0.0, "canceled": 0.0})
+            amt = float(po.get("totalPaymentAmount", 0) or 0)
             d["orders"] += 1
-            d["sales"] += float(po.get("totalPaymentAmount", 0) or 0)
-    rows = [{"date": k, "orders": v["orders"], "sales": round(v["sales"])} for k, v in sorted(daily.items())]
-    return {"daily": rows, "totals": {"orders": sum(r["orders"] for r in rows), "sales": sum(r["sales"] for r in rows)}}
+            d["sales"] += amt
+            if str(po.get("productOrderStatus", "")).upper() in CANCEL_STATUSES:
+                d["canceled"] += amt
+    rows = [{"date": k, "orders": v["orders"], "sales": round(v["sales"]), "canceled": round(v["canceled"])}
+            for k, v in sorted(daily.items())]
+    sales = sum(r["sales"] for r in rows)
+    canceled = sum(r["canceled"] for r in rows)
+    return {"daily": rows, "totals": {"orders": sum(r["orders"] for r in rows), "sales": sales, "canceled": canceled},
+            "cancelRate": round(canceled / sales, 4) if sales else 0}
+
+
+def fetch_store(client_id: str, since: dt.date, until: dt.date, diags: list[str], opener=None) -> dict | None:
+    """SMARTSTORE_APPS 에 이 고객사가 있으면 스토어 실제 결제·취소를 가져옵니다."""
+    try:
+        apps = json.loads(os.environ.get("SMARTSTORE_APPS", "") or "{}")
+    except ValueError:
+        diags.append("SMARTSTORE_APPS 형식 오류")
+        return None
+    app = apps.get(client_id)
+    if not app:
+        return None
+    try:
+        return store_sales(since, until, commerce_token(app["clientId"], app["clientSecret"], opener), opener)
+    except Exception as e:  # noqa: BLE001
+        diags.append(f"스마트스토어 수집 실패: {type(e).__name__}")
+        return None
 
 
 # ───────── 리포트에 붙이기 ─────────
-def attach(report: dict, conf: dict, s: Settings, opener=None) -> None:
+def attach(report: dict, conf: dict, s: Settings, opener=None, store: dict | None = None,
+           store_fetched: bool = False) -> None:
     """설정된 매체만 report["channels"] · report["store"] 에 붙이고, 인사이트를 더합니다."""
     since, until = report["period"]["since"], report["period"]["until"]
     diags = report.setdefault("diagnostics", [])
@@ -219,27 +245,21 @@ def attach(report: dict, conf: dict, s: Settings, opener=None) -> None:
     if channels:
         report["channels"] = channels
 
-    try:
-        apps = json.loads(os.environ.get("SMARTSTORE_APPS", "") or "{}")
-    except ValueError:
-        apps = {}
-        diags.append("SMARTSTORE_APPS 형식 오류")
-    app = apps.get(report["client"]["id"])
-    if app:
-        try:
-            st = store_sales(dt.date.fromisoformat(since), dt.date.fromisoformat(until),
-                             commerce_token(app["clientId"], app["clientSecret"], opener), opener)
-        except Exception as e:  # noqa: BLE001
-            diags.append(f"스마트스토어 수집 실패: {type(e).__name__}")
-        else:
-            total_cost = report["totals"]["cost"] + sum(c["totals"]["cost"] for c in channels.values())
-            st["adShare"] = round(total_cost / st["totals"]["sales"], 3) if st["totals"]["sales"] else 0
-            report["store"] = st
-            naver_sales = report["totals"]["sales"]
-            if st["totals"]["sales"] and naver_sales > st["totals"]["sales"]:
-                insights.append({"type": "store", "title": "네이버 광고 전환매출이 실제 스토어 매출보다 큼",
-                                 "detail": f"광고 전환매출 {won(naver_sales)} > 스토어 실제 결제 {won(st['totals']['sales'])}. "
-                                           "광고 전환에 허수(중복·다른 경로 구매)가 섞여 있다는 뜻입니다."})
-            insights.append({"type": "store", "title": f"광고비는 실제 매출의 {pct(st['adShare'])}",
-                             "detail": f"같은 기간 스토어 실제 결제 {won(st['totals']['sales'])} "
-                                       f"({st['totals']['orders']:,}건) 대비 전체 광고비 {won(total_cost)}."})
+    st = store if store_fetched else fetch_store(report["client"]["id"], dt.date.fromisoformat(since),
+                                                  dt.date.fromisoformat(until), diags, opener)
+    if st:
+        total_cost = report["totals"]["cost"] + sum(c["totals"]["cost"] for c in channels.values())
+        st["adShare"] = round(total_cost / st["totals"]["sales"], 3) if st["totals"]["sales"] else 0
+        report["store"] = st
+        naver_sales = report["totals"]["sales"]
+        if st["totals"]["sales"] and naver_sales > st["totals"]["sales"]:
+            insights.append({"type": "store", "title": "네이버 광고 전환매출이 실제 스토어 매출보다 큼",
+                             "detail": f"광고 전환매출 {won(naver_sales)} > 스토어 실제 결제 {won(st['totals']['sales'])}. "
+                                       "광고 전환에 허수(중복·다른 경로 구매)가 섞여 있다는 뜻입니다."})
+        if st.get("cancelRate", 0) >= 0.03:
+            insights.append({"type": "store", "title": f"취소·반품 {pct(st['cancelRate'])}",
+                             "detail": f"같은 기간 결제 {won(st['totals']['sales'])} 중 {won(st['totals']['canceled'])}가 "
+                                       "취소·반품되었습니다. 광고 이익 계산에 이 비율을 빼서 반영했습니다."})
+        insights.append({"type": "store", "title": f"광고비는 실제 매출의 {pct(st['adShare'])}",
+                         "detail": f"같은 기간 스토어 실제 결제 {won(st['totals']['sales'])} "
+                                   f"({st['totals']['orders']:,}건) 대비 전체 광고비 {won(total_cost)}."})

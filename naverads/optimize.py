@@ -1,0 +1,235 @@
+"""성과를 올리는 계산들 — 이익이 가장 큰 입찰가, 예산 소진, 품질지수, 잘 되는 검색어,
+광고 문구 A/B 판정, 효과 검증 실험, 과거 데이터 검증(백테스트).
+모두 추천만 합니다. 실제 반영은 운영사가 '적용' 버튼으로."""
+
+from __future__ import annotations
+
+import datetime as dt
+import hashlib
+import math
+
+from analyze import Item, Settings, evaluate, pct, won
+from naver_api import NaverAdsError, to_num
+
+BID_GRID = (0.7, 0.85, 1.0, 1.15, 1.3)
+MAX_BID_OPT = 15          # 고객사당 입찰가 최적화할 키워드 수 (호출 수 제한)
+LOW_QI = 3                # 품질지수(1~7 막대) 이 이하면 낮음
+BUDGET_STOP_HOUR = 21     # 이 시각 전에 광고가 멈췄으면 '예산 소진'
+
+
+def _r10(v: float) -> int:
+    return int(max(70, round(v / 10) * 10))
+
+
+# ───────── 1. 이익이 가장 큰 입찰가 ─────────
+def value_per_click(it: Item, s: Settings) -> float:
+    """클릭 1번이 벌어오는 이익(마진 기준) = 보정된 클릭당 인정 매출 × 마진.
+    이 값이 '손해 보지 않는 최대 클릭 단가'입니다."""
+    if it.clk <= 0 or it.cost <= 0:
+        return 0.0
+    real_per_click = it.real_roas * it.cost / it.clk          # 보정된 ROAS 기준
+    return real_per_click * s.margin_for(it) / 100
+
+
+def optimize_bids(api, cid: str, items: list[Item], s: Settings, diagnostics: list[str]) -> int:
+    """입찰가별 예상 클릭·비용(네이버 추정)으로 '예상 이익 = 클릭 × 클릭당 이익 − 비용'이 가장 큰 입찰가를 고릅니다.
+    한 번에 ±30% 안에서만. 고른 개수를 돌려줍니다."""
+    cands = sorted([it for it in items if it.level == "keyword" and it.bid > 0 and it.clk >= 20
+                    and it.verdict in ("증액", "유지", "감액")], key=lambda i: i.cost, reverse=True)[:MAX_BID_OPT]
+    n = 0
+    for it in cands:
+        vpc = value_per_click(it, s)
+        if vpc <= 0:
+            continue
+        bids = sorted({_r10(it.bid * g) for g in BID_GRID})
+        try:
+            est = api.performance(cid, it.id, bids)
+        except NaverAdsError:
+            continue
+        rows = [e for e in est if e["bid"] > 0 and e["clicks"] >= 0]
+        if len(rows) < 3:
+            continue
+        # 판정과 같은 방향에서만 고름 (증액인데 내리라고 하면 헷갈림)
+        if it.verdict == "증액":
+            rows = [e for e in rows if e["bid"] >= it.bid * 0.99]
+        elif it.verdict == "감액":
+            rows = [e for e in rows if e["bid"] <= it.bid * 1.01]
+        if len(rows) < 2:
+            continue
+        best = max(rows, key=lambda e: e["clicks"] * vpc - e["cost"] * (1.1 if s.vat else 1))
+        cur = min(rows, key=lambda e: abs(e["bid"] - it.bid))
+        gain = (best["clicks"] * vpc - best["cost"]) - (cur["clicks"] * vpc - cur["cost"])
+        it.extra["maxCpc"] = round(vpc)
+        if abs(best["bid"] - it.bid) / it.bid >= 0.05 and gain > 0:
+            it.suggested_bid = best["bid"]
+            it.action = f"입찰가 {round(it.bid):,}원 → {round(best['bid']):,}원"
+            it.note = (it.note + " · " if it.note else "") + (
+                f"예상 이익이 가장 큰 입찰가 (네이버 추정 기준 약 {won(gain)} 더 남음, 손익분기 클릭 단가 {won(vpc)})")
+            n += 1
+    if cands and not n:
+        diagnostics.append("입찰가 최적화: 네이버 예상치로 바꿀 만한 키워드 없음")
+    return n
+
+
+# ───────── 2. 예산 소진 ─────────
+def budget_exhaustion(campaigns: list[dict], hourly: dict[str, dict[str, dict]], yesterday_cost: dict[str, float],
+                      camp_verdict: dict[str, str]) -> list[dict]:
+    out = []
+    for c in campaigns:
+        cid = c.get("nccCampaignId")
+        budget = to_num(c.get("dailyBudget"))
+        if not c.get("useDailyBudget") or budget <= 0 or cid not in hourly:
+            continue
+        hours = sorted(int(to_num(h)) for h, v in hourly[cid].items() if to_num(v.get("impCnt")) > 0)
+        if not hours:
+            continue
+        last = hours[-1]
+        spent = yesterday_cost.get(cid, 0)
+        if spent >= budget * 0.9 and last < BUDGET_STOP_HOUR:
+            v = camp_verdict.get(cid, "")
+            rec = ("이 캠페인은 이익이 나고 있어 하루 예산을 늘리는 것을 추천합니다." if v in ("증액", "유지")
+                   else "이익이 나지 않는 캠페인이라 예산을 늘리기보다 키워드부터 정리하세요.")
+            out.append({"campaignId": cid, "campaign": c.get("name", ""), "budget": round(budget),
+                        "spent": round(spent), "stopHour": last + 1, "verdict": v,
+                        "title": f"'{c.get('name', '')}' 예산이 {last + 1}시쯤 바닥남",
+                        "detail": f"하루 예산 {won(budget)} 중 {won(spent)} 사용 후 {last + 1}시 이후 광고가 꺼졌습니다. "
+                                  f"저녁 시간 손님을 놓치고 있습니다. {rec}"})
+    return out
+
+
+# ───────── 3. 품질지수 ─────────
+def low_quality(items: list[Item]) -> list[dict]:
+    rows = [it for it in items if it.level == "keyword" and isinstance(it.extra.get("qi"), (int, float))
+            and it.extra["qi"] <= LOW_QI and it.cost > 0]
+    rows.sort(key=lambda i: i.cost, reverse=True)
+    return [{"id": it.id, "name": it.name, "campaign": it.campaign, "adgroup": it.adgroup, "qi": it.extra["qi"],
+             "cost": round(it.cost), "clk": round(it.clk)} for it in rows[:20]]
+
+
+# ───────── 4. 잘 되는 검색어 → 새 키워드 후보 ─────────
+def positive_candidates(terms: list[dict], items: list[dict], group_names: dict[str, tuple[str, str]]) -> list[dict]:
+    """잘 되는(증액·유지) 광고그룹에서 클릭률이 그룹 평균 이상인데 아직 키워드로 등록하지 않은 검색어.
+    (네이버는 검색어별 구매 수를 주지 않아 클릭 기준이며, 등록 후 성과를 따로 보게 됩니다.)"""
+    registered = {i["name"].replace(" ", "") for i in items if i["level"] == "keyword"}
+    good_groups = {i["adgroup"] for i in items if i["verdict"] in ("증액", "유지")}
+    acc: dict[tuple[str, str], list[float]] = {}
+    grp: dict[str, list[float]] = {}
+    for t in terms:
+        a = acc.setdefault((t["adgroup"], t["term"]), [0.0, 0.0, 0.0])
+        g = grp.setdefault(t["adgroup"], [0.0, 0.0])
+        a[0] += t["imp"]; a[1] += t["clk"]; a[2] += t["cost"]
+        g[0] += t["imp"]; g[1] += t["clk"]
+    out = []
+    for (gid, term), (imp, clk, cost) in acc.items():
+        camp, gname = group_names.get(gid, ("", ""))
+        if gname not in good_groups or term.replace(" ", "") in registered or clk < 5:
+            continue
+        g_imp, g_clk = grp[gid]
+        if imp and g_imp and clk / imp >= g_clk / g_imp:
+            out.append({"term": term, "campaign": camp, "adgroup": gname, "adgroupId": gid, "clk": round(clk),
+                        "cost": round(cost), "ctr": round(clk / imp, 4)})
+    out.sort(key=lambda x: x["clk"], reverse=True)
+    return out[:20]
+
+
+# ───────── 5. 광고 문구 A/B 판정 ─────────
+def ab_tests(ads: list[dict]) -> list[dict]:
+    """같은 광고그룹의 문구끼리 클릭률을 비교 (두 비율 z 검정, 95% 신뢰). 확실히 진 문구는 끄기 추천."""
+    by: dict[str, list[dict]] = {}
+    for a in ads:
+        if a.get("imp", 0) > 0:
+            by.setdefault(a["adgroup"], []).append(a)
+    out = []
+    for g, rows in by.items():
+        if len(rows) < 2:
+            continue
+        rows = sorted(rows, key=lambda a: a["clk"] / a["imp"], reverse=True)
+        win = rows[0]
+        for lose in rows[1:]:
+            n1, n2, x1, x2 = win["imp"], lose["imp"], win["clk"], lose["clk"]
+            p = (x1 + x2) / (n1 + n2)
+            se = math.sqrt(p * (1 - p) * (1 / n1 + 1 / n2)) if 0 < p < 1 else 0
+            z = (x1 / n1 - x2 / n2) / se if se else 0
+            if z >= 1.96 and n2 >= 500:
+                out.append({"adgroup": g, "campaign": win["campaign"], "winner": win["headline"],
+                            "winnerCtr": round(x1 / n1, 4), "loserAdId": lose["adId"], "loser": lose["headline"],
+                            "loserCtr": round(x2 / n2, 4), "confidence": round(min(0.999, 0.5 * (1 + math.erf(z / math.sqrt(2)))), 3),
+                            "action": "진 문구 끄고, 이긴 문구를 바탕으로 새 문구 1개 추가"})
+    return out
+
+
+# ───────── 6. 효과 검증 실험 ─────────
+def assign_experiment(items: list[Item], client_id: str) -> dict | None:
+    """감액·증액 추천 키워드를 반으로 나눠 '실험군(추천대로 적용)'과 '대조군(그대로 둠)'을 정합니다.
+    키워드 ID 로 정해지므로 매일 같은 쪽에 남습니다. 10개 미만이면 하지 않음."""
+    cands = [it for it in items if it.level == "keyword" and it.verdict in ("감액", "증액")]
+    if len(cands) < 10:
+        return None
+    n = {"test": 0, "control": 0}
+    for it in cands:
+        h = int(hashlib.sha256(f"{client_id}:{it.id}".encode()).hexdigest(), 16)
+        g = "test" if h % 2 == 0 else "control"
+        it.extra["experiment"] = g
+        n[g] += 1
+        if g == "control":
+            it.note = (it.note + " · " if it.note else "") + "실험 대조군 — 비교를 위해 그대로 둡니다"
+    return {**n, "note": "실험군만 추천대로 바꾸고 2주 뒤 대조군과 비교하면 추천의 실제 효과를 알 수 있습니다."}
+
+
+# ───────── 7. 과거 데이터 검증 (백테스트) ─────────
+def backtest(api, cid: str, items: list[Item], s: Settings, today: dt.date) -> dict | None:
+    """'그때 이 기준으로 판정했다면 다음 2주에 맞았을까?' 를 두 구간에서 봅니다.
+    - 중단 검토로 판정한 키워드가 다음 2주에도 손해였으면 적중
+    - 증액으로 판정한 키워드가 다음 2주에도 손익분기 이상이었으면 적중
+    (전환 상세 보고서 없이 '모든 전환' 기준이라 실제보다 약간 후하게 나올 수 있음)"""
+    ids = [it.id for it in items if it.level in ("keyword", "adgroup")]
+    if not ids:
+        return None
+    meta = {it.id: it for it in items}
+    end = today - dt.timedelta(days=3)
+    windows = []
+    for k in (2, 1):          # [판정 14일] → [결과 14일]
+        out_until = end - dt.timedelta(days=14 * (k - 1))
+        out_since = out_until - dt.timedelta(days=13)
+        v_until = out_since - dt.timedelta(days=1)
+        v_since = v_until - dt.timedelta(days=13)
+        try:
+            vs = api.stats(cid, ids, v_since.isoformat(), v_until.isoformat())
+            os_ = api.stats(cid, ids, out_since.isoformat(), out_until.isoformat())
+        except NaverAdsError:
+            return None
+        stop = up = stop_ok = up_ok = 0
+        for i in ids:
+            if i not in vs or i not in os_:
+                continue
+            base = meta[i]
+            a = _item_from(base, vs[i], s)
+            b = _item_from(base, os_[i], s)
+            if a.verdict == "중단 검토":
+                stop += 1
+                stop_ok += b.profit < 0 or b.cost == 0
+            elif a.verdict == "증액":
+                up += 1
+                up_ok += b.real_roas >= b.be
+        windows.append({"verdict": f"{v_since.isoformat()}~{v_until.isoformat()}",
+                        "outcome": f"{out_since.isoformat()}~{out_until.isoformat()}",
+                        "stop": {"n": stop, "correct": stop_ok}, "up": {"n": up, "correct": up_ok}})
+    sn = sum(w["stop"]["n"] for w in windows)
+    un = sum(w["up"]["n"] for w in windows)
+    sc = sum(w["stop"]["correct"] for w in windows)
+    uc = sum(w["up"]["correct"] for w in windows)
+    parts = []
+    if sn:
+        parts.append(f"'중단 검토' 추천 {sn}건 중 {sc}건({pct(sc / sn)})이 다음 2주에도 손해")
+    if un:
+        parts.append(f"'증액' 추천 {un}건 중 {uc}건({pct(uc / un)})이 다음 2주에도 이익")
+    return {"windows": windows, "stopPrecision": round(sc / sn, 3) if sn else None,
+            "upPrecision": round(uc / un, 3) if un else None,
+            "summary": ("지난 4주 기준 검증: " + ", ".join(parts)) if parts else "검증할 만한 추천이 없었습니다."}
+
+
+def _item_from(base: Item, st: dict, s: Settings) -> Item:
+    it = Item(id=base.id, name=base.name, level=base.level, campaign=base.campaign, adgroup=base.adgroup)
+    it.imp, it.clk, it.cost = to_num(st.get("impCnt")), to_num(st.get("clkCnt")), to_num(st.get("salesAmt"))
+    it.conv, it.sales = to_num(st.get("ccnt")), to_num(st.get("convAmt"))
+    return evaluate(it, s)

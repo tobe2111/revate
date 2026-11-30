@@ -187,6 +187,81 @@ class NaverAds:
                     add(row.get(breakdown), row)
         return out
 
+    def stat_reports(self, cid: str, report_tp: str, days: list[str], wait: float = 180.0) -> dict[str, list[list[str]]]:
+        """같은 종류 보고서 여러 날짜를 한꺼번에 등록하고(네이버 쪽에서 동시에 만들어짐) 다 받으면 돌려줍니다.
+        {날짜: TSV 줄 목록}. 못 받은 날짜는 빠집니다."""
+        jobs: dict[str, int] = {}
+        for day in days:
+            try:
+                job = self.request("POST", "/stat-reports", cid, body={"reportTp": report_tp, "statDt": day.replace("-", "")})
+            except NaverAdsError:
+                continue
+            if (job or {}).get("reportJobId"):
+                jobs[day] = job["reportJobId"]
+        out: dict[str, list[list[str]]] = {}
+        pending = dict(jobs)
+        deadline = time.time() + wait
+        while pending and time.time() < deadline:
+            for day, jid in list(pending.items()):
+                info = self.get(f"/stat-reports/{jid}", cid) or {}
+                status = info.get("status")
+                if status == "BUILT":
+                    out[day] = self._download(cid, info.get("downloadUrl", ""))
+                    pending.pop(day)
+                elif status == "NONE":          # 그날 데이터 없음 — 정상 (빈 보고서)
+                    out[day] = []
+                    pending.pop(day)
+                elif status not in ("REGIST", "RUNNING", "WAITING"):   # ERROR·AGGREGATING(집계 전)
+                    pending.pop(day)
+            if pending:
+                time.sleep(5)
+        for jid in jobs.values():
+            try:
+                self.request("DELETE", f"/stat-reports/{jid}", cid)
+            except NaverAdsError:
+                pass
+        return out
+
+    def _download(self, cid: str, url: str) -> list[list[str]]:
+        if not url:
+            return []
+        ts = str(int(time.time() * 1000))
+        req = urllib.request.Request(url, headers={   # 다운로드 서명 경로는 항상 /report-download (공식 예제)
+            "X-Timestamp": ts, "X-API-KEY": self.api_key, "X-Customer": str(cid),
+            "X-Signature": signature(self.secret, ts, "GET", "/report-download"),
+        })
+        with self._open(req, timeout=120) as resp:
+            text = resp.read().decode("utf-8", "replace")
+        return [line.split("\t") for line in text.splitlines() if line.strip()]
+
+    def performance(self, cid: str, keyword_id: str, bids: list[int], device: str = "MOBILE") -> list[dict]:
+        """입찰가별 예상 노출·클릭·비용. 공식 예제: POST /estimate/performance/id
+        body {device, keywordplus, key, bids} → estimate(예제 모델은 'estiamte' 오타) [{bid, clicks, impressions, cost}]"""
+        res = self.request("POST", "/estimate/performance/id", cid,
+                           body={"device": device, "keywordplus": False, "key": keyword_id, "bids": bids}) or {}
+        rows = res.get("estimate") or res.get("estiamte") or []
+        return [{"bid": to_num(r.get("bid")), "clicks": to_num(r.get("clicks")), "cost": to_num(r.get("cost")),
+                 "impressions": to_num(r.get("impressions"))} for r in rows]
+
+    def stats_breakdown_by_id(self, cid: str, ids: list[str], since: str, until: str, breakdown: str,
+                              fields: list[str] = STAT_FIELDS) -> dict[str, dict[str, dict]]:
+        """id 마다 따로: {id: {구분값: {필드..}}} (예: 캠페인별 시간대 — 예산 소진 확인용)"""
+        out: dict[str, dict[str, dict]] = {}
+        fields = self._fields(fields)
+        for i in range(0, len(ids), 100):
+            res = self._stats_call(cid, ids=",".join(ids[i:i + 100]), fields=fields,
+                                   timeRange={"since": since, "until": until}, timeIncrement="allDays",
+                                   breakdown=breakdown) or {}
+            for row in res.get("data", []) if isinstance(res, dict) else res:
+                rid = row.get("id")
+                if not rid:
+                    continue
+                for sub in row.get("breakdowns") or []:
+                    key = sub.get("name", sub.get("key"))
+                    if key is not None:
+                        out.setdefault(rid, {})[str(key)] = sub
+        return out
+
     def stat_report(self, cid: str, report_tp: str, day: str, wait: float = 60.0) -> list[list[str]]:
         """비동기 대용량 보고서(StatReport)를 만들고 받아 TSV 줄 목록으로 돌려줍니다.
         예) EXPKEYWORD = 실제 검색어별 성과. day 는 YYYY-MM-DD. 실패하면 []."""
