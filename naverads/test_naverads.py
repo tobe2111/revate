@@ -1831,11 +1831,16 @@ class WeeklyMarketerTest(unittest.TestCase):
                 {"customerId": "1", "action": "bid_down", "doneAt": "2026-10-01T01:00:00Z",
                  "before": {"costPerDay": 5000, "profitPerDay": -1000}, "after": {"costPerDay": 3000, "profitPerDay": 500}},
                 {"customerId": "2", "action": "off", "doneAt": "2026-11-29T01:00:00Z", "before": {}, "after": None}]
+        acts.append({"customerId": "1", "action": "bid_up", "doneAt": "2026-11-22T22:21:00Z", "before": {}, "after": None})  # 지난 월요일 07:21 KST
+        acts.append({"customerId": "1", "itemId": "k", "action": "bid_up", "doneAt": "2026-10-01T00:00:00Z",
+                     "before": {"costPerDay": 0, "profitPerDay": 1000}, "after": {"costPerDay": 0, "profitPerDay": 3000}})
+        acts.append({"customerId": "1", "itemId": "k", "action": "bid_up", "doneAt": "2026-10-08T00:00:00Z",
+                     "before": {"costPerDay": 0, "profitPerDay": 2000}, "after": {"costPerDay": 0, "profitPerDay": 3000}})
         lines = weekly_lines(acts, "1", today)
-        self.assertIn("지난 7일 조치 2개", lines[0])
+        self.assertIn("지난 7일 조치 3개", lines[0])                     # 한국 시간 월요일 조치 포함
         self.assertIn("입찰가 낮춤 1", lines[0])
-        self.assertIn("하루 이익 +1,500원", lines[1])
-        self.assertIn("45,000원 더 남음", lines[1])
+        self.assertIn("하루 이익 +3,500원", lines[1])                    # 1,500 + (같은 항목 k 는 처음 기준 한 번: 2,000)
+        self.assertIn("105,000원 더 남음", lines[1])
         self.assertIn("2,000원 절약", lines[1])
         self.assertEqual(weekly_lines(acts, "9", today), [])
 
