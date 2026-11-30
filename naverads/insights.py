@@ -133,6 +133,11 @@ def parse_search_terms(rows: list[list[str]]) -> list[dict]:
     return out
 
 
+# '무료'가 들어가도 사려는 사람의 말 — 제외 키워드 판단 전에 지움
+BUYER_PHRASES = ("무료배송", "무료 배송", "무료체험", "무료 체험", "무료견적", "무료 견적", "무료상담", "무료 상담", "무료설치", "무료 설치",
+                 "무료반품", "무료 반품", "무료교환", "무료 교환")
+
+
 def negative_candidates(terms: list[dict], items: list[dict], group_names: dict[str, tuple[str, str]],
                         s: Settings) -> list[dict]:
     """제외 키워드 후보: ① 사려는 사람이 아닐 가능성이 큰 단어가 든 검색어
@@ -158,6 +163,7 @@ def negative_candidates(terms: list[dict], items: list[dict], group_names: dict[
         if i["verdict"] in ("중단 검토", "감액"):
             g[1] += i.get("cost", 0)
     bad_groups = {gid for gid, (tot, bad) in g_cost.items() if tot > 0 and bad / tot > 0.5}
+    good_groups = {gid for gid, (tot, bad) in g_cost.items() if tot > 0 and bad / tot < 0.5}
     good_kw = [i["name"].replace(" ", "").lower() for i in items
                if i["level"] == "keyword" and i["verdict"] in ("증액", "유지")]
     out = []
@@ -165,11 +171,15 @@ def negative_candidates(terms: list[dict], items: list[dict], group_names: dict[
         if a["clk"] <= 0:
             continue
         camp, gname = group_names.get(gid, ("", ""))
-        junk = next((w for w in junk_words if w.lower() in term.lower()), None)
+        low = term.lower()
+        for ok_phrase in BUYER_PHRASES:          # '무료배송' 의 '무료'는 사려는 사람
+            low = low.replace(ok_phrase, " ")
+        junk = next((w for w in junk_words if w.lower() in low), None)
         reason, kind = None, ""
         squashed = term.replace(" ", "").lower()
         if junk:
-            reason, kind = f"'{junk}'(이)가 들어간 검색어 — 살 사람이 아닐 가능성이 큼", "junk"
+            # 잘 되는 그룹(광고비 절반 넘게가 증액·유지)에서는 자동으로 막지 않고 사람이 봄
+            reason, kind = f"'{junk}'(이)가 들어간 검색어 — 살 사람이 아닐 가능성이 큼", ("review" if gid in good_groups else "junk")
         elif gid in bad_groups and squashed not in keywords and a["clk"] >= 3 \
                 and not any(k and k in squashed for k in good_kw):   # 잘 되는 키워드가 들어간 검색어는 막지 않음
             reason, kind = "성과가 나쁜 광고그룹에서 등록하지 않은 검색어로 클릭이 남 (검색어별 구매 수는 네이버가 주지 않아 사람이 확인)", "review"

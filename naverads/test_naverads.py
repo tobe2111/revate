@@ -1017,7 +1017,13 @@ class OptimizeTest(unittest.TestCase):
                  {"adgroup": "g1", "term": "침대 무료 나눔", "imp": 100, "clk": 2, "cost": 1000}]
         got = {n["term"]: n for n in negative_candidates(terms, items, names, s)}
         self.assertEqual(set(got), {"침대 쿠션", "침대 무료 나눔", "중고 침대 매입"})
-        self.assertEqual(got["침대 무료 나눔"]["kind"], "junk")
+        self.assertEqual(got["침대 무료 나눔"]["kind"], "review")     # 잘 되는 그룹(g1)이라 자동으로 막지 않고 사람이 봄
+        # 나쁜 그룹의 '무료' 검색어는 자동 등록 대상, '무료배송'은 사려는 사람이라 대상 아님
+        more = [{"adgroup": "g2", "term": "침대 무료 나눔", "imp": 100, "clk": 2, "cost": 1000},
+                {"adgroup": "g2", "term": "원목침대 무료배송", "imp": 100, "clk": 1, "cost": 500}]
+        got2 = {(n["adgroup"], n["term"]): n for n in negative_candidates(more, items, names, s)}
+        self.assertEqual(got2[("중고침대", "침대 무료 나눔")]["kind"], "junk")
+        self.assertNotIn(("중고침대", "원목침대 무료배송"), got2)
         self.assertEqual(got["침대 쿠션"]["kind"], "review")
         self.assertEqual(got["중고 침대 매입"]["kind"], "review")      # '중고'는 업체가 사는 말 → 자동 등록 대상(junk)이 아님
 
@@ -2309,8 +2315,12 @@ class ShardTest(unittest.TestCase):
         parts = [pick_shard(clients, i, 3) for i in range(3)]
         ids = sorted(c["id"] for p in parts for c in p)
         self.assertEqual(ids, sorted(c["id"] for c in clients))          # 빠짐도 겹침도 없음
-        self.assertLessEqual(max(map(len, parts)) - min(map(len, parts)), 1)   # 고르게
-        self.assertEqual(pick_shard(list(reversed(clients)), 1, 3), parts[1])  # 순서가 바뀌어도 같은 묶음
+        self.assertEqual({c["id"] for c in pick_shard(list(reversed(clients)), 1, 3)}, {c["id"] for c in parts[1]})
+        # 다른 고객이 빠지거나 더해져도 이 고객의 묶음은 그대로 (07:20 / 08:20 사이에 고객을 켜고 꺼도 겹치지 않음)
+        where = lambda cl, cid: next(i for i in range(3) if any(c["id"] == cid for c in pick_shard(cl, i, 3)))
+        before = {c["id"]: where(clients, c["id"]) for c in clients}
+        fewer = [c for c in clients if c["id"] != "12"] + [{"id": "8"}]
+        self.assertTrue(all(where(fewer, c["id"]) == before[c["id"]] for c in fewer if c["id"] in before))
         self.assertEqual(shard_of({"SHARD": "2", "SHARDS": "4"}), (2, 4))
         self.assertEqual(shard_of({"SHARD": "9", "SHARDS": "4"}), (0, 1))   # 잘못된 값 → 나누지 않음
         self.assertEqual(shard_of({}), (0, 1))
@@ -2351,3 +2361,27 @@ class AutopilotHeldTest(unittest.TestCase):
             def call(self, method, path, body=None):
                 return {"ok": True, "done": [], "skipped": [{"name": "b", "guard": True}]} if path.endswith("/budget") else {"ok": True, "done": []}
         self.assertIn("멈춘 조치 1개", run_autopilot(OnlyHeld(), "1"))
+
+
+class IndependentReviewFixesTest(unittest.TestCase):
+    def test_revoked_agency_key_does_not_stop_clients_with_own_keys(self):
+        from naver_api import NaverAdsError
+        from accounts import load_accounts
+
+        class Fake:
+            def __init__(self, k, s, m): self.k = k
+            def clients(self):
+                if self.k == "AGENCY":
+                    raise NaverAdsError(401, "denied")
+                return []
+        env = {"NAVER_API_KEY": "AGENCY", "NAVER_SECRET_KEY": "S", "NAVER_CUSTOMER_ID": "999"}
+        acc = load_accounts(env, make=Fake, extra=[{"customerId": "777", "name": "자기키", "apiKey": "OWN-KEY-1", "secret": "OWN-SEC-1"}])
+        self.assertEqual([c["id"] for c in acc.clients], ["777"])
+        self.assertTrue(any("고객별 키가 있는 곳만" in n for n in acc.notes))
+        with self.assertRaises(NaverAdsError):                 # 고객별 키도 없으면 그대로 멈춤
+            load_accounts(env, make=Fake)
+
+    def test_failure_counted_not_by_text(self):
+        src = Path(__file__).with_name("run.py").read_text()
+        self.assertIn("failed == len(targets)", src)
+        self.assertNotIn('all("실패" in r for r in results)', src)

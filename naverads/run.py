@@ -70,19 +70,21 @@ class Dashboard:
             "Authorization": f"Bearer {self.token}", "Content-Type": "application/json",
             "User-Agent": "ads-report-bot",
         })
+        # 돈이 드는 알림톡 보내기는 다시 부르지 않음 (홈페이지가 이미 보냈는데 응답만 끊겼으면 두 번 감)
+        retry_ok = not (method == "POST" and "/notify/" in path)
         for attempt in range(3):
             try:
                 with urllib.request.urlopen(req, timeout=60) as r:
                     raw = r.read().decode()
                     return json.loads(raw) if raw else None
             except urllib.error.HTTPError as e:
-                if e.code >= 500 and attempt < 2:
+                if e.code >= 500 and attempt < 2 and retry_ok:
                     time.sleep(3)
                     continue
                 raise RuntimeError(f"홈페이지 {method} {path.split('/')[3] if path.count('/') > 2 else path} → HTTP {e.code}"
                                    + (" (연동 키를 확인하세요)" if e.code == 401 else "")) from None
             except urllib.error.URLError:
-                if attempt < 2:
+                if attempt < 2 and retry_ok:
                     time.sleep(3)
                     continue
                 raise
@@ -185,6 +187,7 @@ def main() -> None:
     if month:
         log(f"월말 보고서도 만듭니다: {month[0]}-{month[1]:02d}")
     results = []
+    failed = 0
     for n, client in enumerate(targets, 1):
         conf = configs.get(client["id"], {})
         s = Settings.from_dict(conf)
@@ -283,6 +286,7 @@ def main() -> None:
             # 공개 저장소 로그라 오류 내용(네이버 응답 본문에 계정·ID 가 들어 있을 수 있음)은 남기지 않음
             status = getattr(e, "status", "")
             results.append(f"{n}번째: 실패 ({type(e).__name__}{f' {status}' if status else ''})")
+            failed += 1
 
     label = f" (묶음 {shard + 1}/{shards})" if shards > 1 else ""
     summary = f"네이버 광고 리포트 {today}{label} — 대상 {len(targets)}곳\n" + "\n".join(results)
@@ -300,7 +304,7 @@ def main() -> None:
             log(f"보고 메일 실패 {type(e).__name__}")
     if mailer:
         mailer.close()
-    if targets and all("실패" in r for r in results):
+    if targets and failed == len(targets):      # 글자('실패')로 세지 않음 — 메일은 갔는데 알림톡만 실패한 줄도 있음
         sys.exit(1)
 
 
@@ -315,11 +319,17 @@ def shard_of(environ) -> tuple[int, int]:
 
 
 def pick_shard(targets: list[dict], shard: int, shards: int) -> list[dict]:
-    """고객번호 순으로 줄 세워 차례로 나눔 — 묶음 크기가 고르고, 같은 고객은 매일 같은 묶음 (예비 실행이 겹치지 않게)."""
+    """고객번호로 묶음을 나눔 (shard_index) — 같은 고객은 언제나 같은 묶음."""
     if shards <= 1:
         return list(targets)
-    ordered = sorted(targets, key=lambda c: (len(str(c["id"])), str(c["id"])))
-    return ordered[shard::shards]
+    return [c for c in targets if shard_index(c["id"], shards) == shard]
+
+
+def shard_index(cid, shards: int) -> int:
+    """고객번호만으로 묶음을 정함 — 다른 고객을 켜고 꺼도, 걸러내도 이 고객의 묶음은 안 바뀜 (예비 실행이 겹치지 않게)."""
+    import zlib
+    s = str(cid)
+    return (int(s) if s.isdigit() else zlib.crc32(s.encode())) % shards
 
 
 def summarize(folder: str) -> None:
