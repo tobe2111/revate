@@ -1580,6 +1580,27 @@ class ConsultTest(unittest.TestCase):
                 consult([a, b], 25)
             self.assertIn("매출 열 구성", str(e.exception))
 
+    def test_before_after_compare(self):
+        import tempfile
+        from consult import compare, compare_markdown, consult
+        before = self._report_rows()
+        after = [r for r in self._report_rows()[:-1] if len(r) < 3 or r[2] != "침대 공짜"]   # 손해 키워드를 끔
+        after = after[:3] + after[3:3 + 2 * 7]                                                  # 7일치만 (기간 길이 다름)
+        with tempfile.TemporaryDirectory() as tmp:
+            b = consult(self._csv(tmp, "b.csv", before), 25)
+            a = consult(self._csv(tmp, "a.csv", after), 25)
+        c = compare(b, a)
+        self.assertEqual((c["daysBefore"], c["daysAfter"]), (14, 7))
+        self.assertEqual(c["before"]["cost"], 22000 + 16500 + 1100)        # 하루 평균으로 맞춤
+        self.assertEqual(c["after"]["cost"], 22000 + 1100)
+        self.assertEqual([x["name"] for x in c["stopped"]], ["침대 공짜"])
+        self.assertGreater(c["deltaProfitPerDay"], 0)
+        md = compare_markdown(c)
+        self.assertIn("늘었습니다", md)
+        self.assertIn("(끔)", md)
+        self.assertEqual(c["untouched"]["count"], 2)        # 그대로인 두 키워드 = 바깥 변화 기준
+        self.assertIn("조정 효과", md)
+
     def test_missing_columns_explains(self):
         import tempfile
         from consult import consult

@@ -755,6 +755,81 @@ def consult_many(paths: list[str], margin: float, **kw) -> list[dict]:
     return out
 
 
+def compare(before: dict, after: dict) -> dict:
+    """조정 전·후 두 기간 비교. 기간 길이가 달라도 '하루 평균'으로 맞춰 비교."""
+    db = (before.get("period") or {}).get("days") or 1
+    da = (after.get("period") or {}).get("days") or 1
+    def per_day(r, d):
+        t = r["totals"]
+        return {"cost": t["cost"] / d, "shown": (r.get("shownSales") or t["sales"]) / d, "real": t["real"] / d,
+                "profit": t["profit"] / d, "clk": t["clk"] / d}
+    b, a = per_day(before, db), per_day(after, da)
+    bi = {i["id"]: i for i in before["items"]}
+    ai = {i["id"]: i for i in after["items"]}
+    changes = []
+    for key in set(bi) | set(ai):
+        x, y = bi.get(key), ai.get(key)
+        pb = x["profit"] / db if x else 0
+        pa = y["profit"] / da if y else 0
+        cb = x["cost"] / db if x else 0
+        ca = y["cost"] / da if y else 0
+        changes.append({"name": (y or x)["name"], "group": (y or x)["adgroup"], "costBefore": round(cb), "costAfter": round(ca),
+                        "profitBefore": round(pb), "profitAfter": round(pa), "delta": round(pa - pb),
+                        "status": "끔" if x and cb > 0 and ca == 0 else "새로 시작" if (not x or cb == 0) and ca > 0 else ""})
+    changes.sort(key=lambda c: -c["delta"])
+    # 광고비가 ±10% 안에서 그대로인 항목 = 손대지 않은 항목. 이들의 변화는 계절·경쟁 같은 '바깥 변화'로 봄
+    same = lambda c: c["costBefore"] > 0 and abs(c["costAfter"] - c["costBefore"]) <= c["costBefore"] * 0.1
+    untouched = [c for c in changes if same(c)]
+    touched = [c for c in changes if not same(c)]
+    stopped = [c for c in changes if c["status"] == "끔"]
+    return {"daysBefore": db, "daysAfter": da, "before": {k: round(v) for k, v in b.items()},
+            "after": {k: round(v) for k, v in a.items()},
+            "deltaProfitPerDay": round(a["profit"] - b["profit"]), "deltaProfit30": round((a["profit"] - b["profit"]) * 30),
+            "improved": [c for c in changes if c["delta"] > 0][:5], "worsened": [c for c in reversed(changes) if c["delta"] < 0][:5],
+            "stopped": stopped[:10], "stoppedCost": round(sum(c["costBefore"] for c in stopped)),
+            "platform": after["platform"],
+            "touched": {"count": len(touched), "delta": round(sum(c["delta"] for c in touched))},
+            "untouched": {"count": len(untouched), "delta": round(sum(c["delta"] for c in untouched)),
+                          "profitBefore": round(sum(c["profitBefore"] for c in untouched))}}
+
+
+def compare_markdown(c: dict) -> str:
+    b, a = c["before"], c["after"]
+    ch = lambda k: (a[k] - b[k]) / b[k] if b[k] else 0
+    roas = lambda d: d["real"] / d["cost"] if d["cost"] else 0
+    sign = lambda v: ("+" if v > 0 else "−" if v < 0 else "") + won(abs(v))
+    L = [f"## 조정 전후 비교 — {CHANNEL[c['platform']]}", "",
+         f"조정 전 {c['daysBefore']}일 vs 조정 후 {c['daysAfter']}일 — 모두 **하루 평균**으로 비교합니다.", "",
+         "| 하루 평균 | 조정 전 | 조정 후 | 변화 |", "|---|---:|---:|---:|",
+         f"| 광고비 | {won(b['cost'])} | {won(a['cost'])} | {pct(ch('cost'))} |",
+         f"| 클릭 | {b['clk']:,} | {a['clk']:,} | {pct(ch('clk'))} |",
+         f"| 실제 매출 | {won(b['real'])} | {won(a['real'])} | {pct(ch('real'))} |",
+         f"| 실제 ROAS | {pct(roas(b))} | {pct(roas(a))} | |",
+         f"| **실제 이익** | **{won(b['profit'])}** | **{won(a['profit'])}** | **{sign(c['deltaProfitPerDay'])}** |", ""]
+    if c["deltaProfitPerDay"] > 0:
+        L.append(f"- 하루 실제 이익이 **{won(c['deltaProfitPerDay'])} 늘었습니다** — 30일로 치면 약 **{won(c['deltaProfit30'])}**.")
+    elif c["deltaProfitPerDay"] < 0:
+        L.append(f"- 하루 실제 이익이 {won(-c['deltaProfitPerDay'])} 줄었습니다. 아래 '나빠진 항목'부터 되돌려 보세요.")
+    if c["stopped"]:
+        L.append(f"- 끈 항목 {len(c['stopped'])}개에 하루 {won(c['stoppedCost'])}씩 나가던 광고비가 사라졌습니다.")
+    L.append("")
+    for title, rows in (("가장 좋아진 항목", c["improved"]), ("나빠진 항목", c["worsened"])):
+        if rows:
+            L += [f"### {title} (하루 이익 기준)", "", "| 항목 | 그룹 | 하루 광고비 전→후 | 하루 이익 전→후 | 변화 |", "|---|---|---:|---:|---:|"]
+            L += [f"| {r['name']}{' (' + r['status'] + ')' if r['status'] else ''} | {r['group']} | {won(r['costBefore'])} → {won(r['costAfter'])} | "
+                  f"{won(r['profitBefore'])} → {won(r['profitAfter'])} | {sign(r['delta'])} |" for r in rows] + [""]
+    u, tc = c["untouched"], c["touched"]
+    if u["count"] and tc["count"]:
+        L += ["### 조정 효과와 바깥 변화 가르기", "",
+              f"- 조정한 항목 {tc['count']}개: 하루 이익 {sign(tc['delta'])}",
+              f"- 손대지 않은 항목 {u['count']}개: 하루 이익 {sign(u['delta'])} — 계절·행사·경쟁 같은 바깥 변화로 봅니다",
+              "- 손대지 않은 항목도 크게 움직였다면, 조정한 항목의 변화 중 그만큼은 조정 효과가 아닐 수 있습니다." if
+              abs(u["delta"]) > max(1000, abs(u["profitBefore"]) * 0.2) else
+              "- 손대지 않은 항목은 거의 그대로라, 조정한 항목의 변화는 대부분 **조정 효과**로 볼 수 있습니다.", ""]
+    L += ["- ⚠️ 두 기간 사이에는 광고 조정 말고도 계절·행사·경쟁사 변화가 있을 수 있습니다. 2주 이상 지켜본 뒤 판단하세요.", ""]
+    return "\n".join(L)
+
+
 CHANNEL = {"naver": "네이버 검색광고", "gfa": "네이버 GFA", "coupang": "쿠팡 광고"}
 
 
@@ -843,6 +918,7 @@ def main() -> None:
     ap.add_argument("--terms", default="", help="검색어 보고서 (선택)")
     ap.add_argument("--sales", default="", help="같은 기간 주문·정산 엑셀 (선택)")
     ap.add_argument("--brand", default="", help="브랜드 키워드로 볼 말 (쉼표로 여러 개, 기본: 업체명)")
+    ap.add_argument("--before", nargs="+", default=[], help="조정 전 같은 형식의 보고서 (주면 전후 비교를 맨 위에)")
     ap.add_argument("--platform", choices=["naver", "gfa", "coupang"], help="자동 구분이 틀릴 때만: 모든 보고서를 이 매체로 읽음")
     ap.add_argument("--out", default="consult-out", help="결과 폴더")
     a = ap.parse_args()
@@ -853,6 +929,15 @@ def main() -> None:
     out.mkdir(parents=True, exist_ok=True)
     (out / "analysis.json").write_text(json.dumps(res, ensure_ascii=False, indent=1))
     md = combined_markdown(results)
+    if a.before:
+        before = {r["platform"]: r for r in consult_many(a.before, a.margin, organic=a.organic, name=a.name,
+                                                        brand_words=[w.strip() for w in a.brand.split(",") if w.strip()] or None,
+                                                        platform=a.platform)}
+        comps = [compare(before[r["platform"]], r) for r in results if r["platform"] in before]
+        if comps:
+            cut = md.find("\n## ")          # 제목·기간 줄 다음, 첫 절 앞에
+            md = md[:cut + 1] + "\n".join(compare_markdown(c) for c in comps) + "\n" + md[cut + 1:]
+            (out / "compare.json").write_text(json.dumps(comps, ensure_ascii=False, indent=1))
     (out / "report.md").write_text(md)
     (out / "report.html").write_text(md_to_html(md, f"{a.name or '광고주'} 광고 진단"))
     for r in results:

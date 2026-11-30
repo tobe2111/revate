@@ -145,5 +145,8 @@ python naverads/consult.py --report 키워드보고서.xlsx --margin 25 --name "
 #   보고서를 여러 개로 받았으면 --report a.xlsx b.xlsx 처럼 나열
 ```
 
+조정 효과 확인: 업체가 추천대로 바꾼 뒤 새 보고서를 받으면 `--before 이전보고서.xlsx --report 새보고서.xlsx` 로
+하루 평균 광고비·실제 이익의 전후 비교, 좋아진/나빠진 항목, 손대지 않은 항목으로 본 '바깥 변화'를 맨 위에 붙입니다.
+
 결과: `결과/report.html` (업체에 보낼 웹페이지 — 브라우저에서 인쇄하면 PDF), `결과/report.md`, `결과/analysis.json` (숫자 전체).
 업체 파일은 저장소에 올리지 마세요.
