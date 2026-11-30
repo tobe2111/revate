@@ -109,7 +109,7 @@ def optimize_bids(api, cid: str, items: list[Item], s: Settings, diagnostics: li
             # 판정 이름을 실제로 움직일 방향에 맞춤 (이익이 나도 낮추면 더 남으면 '감액')
             up = best["bid"] > it.bid
             notes = []
-            if not up and it.verdict in ("증액", "유지"):
+            if not up and it.verdict in ("증액", "유지") and it.profit >= 0:
                 notes.append("이익은 나지만 입찰가를 낮추면 더 남음")
             if s.growth:
                 notes.append(f"손해 없이 클릭이 가장 많은 입찰가 (매출 성장 목표 · 네이버 추정 기준, 손익분기 클릭 단가 {won(vpc)})")
