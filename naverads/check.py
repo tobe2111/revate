@@ -64,8 +64,11 @@ def check_naver(env, make=NaverAds, today: dt.date | None = None, max_accounts: 
         extra, note = dashboard_accounts(env)
         if note:
             rows.append((WARN, "홈페이지 저장 키", note))
-    if extra:
-        rows.append((OK, "홈페이지 저장 키", f"광고 계정 {len(extra)}개의 키를 받아옴"))
+    if any(a.get("agency") for a in extra or []):
+        rows.append((OK, "홈페이지 저장 키", "운영사 콘솔에 넣은 대행사 키를 받아옴"))
+    per_acct = [a for a in extra or [] if not a.get("agency")]
+    if per_acct:
+        rows.append((OK, "홈페이지 저장 키", f"광고 계정 {len(per_acct)}개의 키를 받아옴"))
     try:
         acc = load_accounts(env, make=make, extra=extra)
     except SystemExit as e:

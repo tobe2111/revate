@@ -9,6 +9,7 @@
      각 광고 계정의 '도구 → SA API 사용 관리'에서 받은 값.
   3) 홈페이지 고객 설정에 저장한 광고 계정 전용 키 — 운영사 콘솔에서 넣으면 자동 실행이 연동 API 로 받아 감
      (GitHub 에 JSON 을 넣지 않아도 됨, 가장 쉬운 방법)
+     운영사 콘솔 '설정 · 보안 → 열쇠 칸'에 넣은 대행사 키도 같은 길로 받아 감 (GitHub 의 1) 이 비어 있을 때)
 같은 계정이 여러 곳에 있으면 3) → 2) → 1) 순서로 씁니다.
 """
 
@@ -71,7 +72,11 @@ def dashboard_accounts(env=os.environ) -> tuple[list[dict], str]:
                                                                              "User-Agent": "ads-report-bot"})
         with urllib.request.urlopen(req, timeout=30) as r:
             data = json.loads(r.read().decode() or "{}")
-        return [a for a in data.get("accounts", []) if isinstance(a, dict)], ""
+        out = [a for a in data.get("accounts", []) if isinstance(a, dict)]
+        ag = data.get("agency")
+        if isinstance(ag, dict) and ag.get("apiKey") and ag.get("secret") and ag.get("customerId"):
+            out.append({**ag, "agency": True})   # 콘솔 '열쇠 칸'의 대행사 키 — GitHub 에 네이버 키를 안 넣어도 되게
+        return out, ""
     except Exception as e:  # noqa: BLE001 — 홈페이지에 없어도 GitHub 키로는 돌 수 있게
         return [], f"홈페이지에 저장한 계정 키를 못 가져옴 ({type(e).__name__})"
 
@@ -84,6 +89,10 @@ def load_accounts(env=os.environ, make=NaverAds, extra: list[dict] | None = None
 
     key, sec, mid = (env.get("NAVER_API_KEY", "").strip(), env.get("NAVER_SECRET_KEY", "").strip(),
                      env.get("NAVER_CUSTOMER_ID", "").strip())
+    ag = next((a for a in extra or [] if a.get("agency")), None)
+    extra = [a for a in extra or [] if not a.get("agency")]
+    if not (key and sec and mid) and ag:        # GitHub 에 없으면 홈페이지 콘솔에 넣은 대행사 키로
+        key, sec, mid = str(ag["apiKey"]).strip(), str(ag["secret"]).strip(), str(ag["customerId"]).strip()
     if key and sec and mid:
         default = make(key, sec, mid)
         linked = default.clients()        # 실패하면 NaverAdsError 를 그대로 올림 (키가 틀린 것)

@@ -2155,3 +2155,23 @@ class NaverAuditTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class AgencyKeyFromDashboardTest(unittest.TestCase):
+    def test_agency_key_from_website_used_when_github_has_none(self):
+        from accounts import load_accounts
+        made = []
+
+        class Fake:
+            def __init__(self, k, s, m):
+                made.append((k, m))
+            def clients(self):
+                return [{"id": "777", "name": "고객", "loginId": ""}]
+        acc = load_accounts({}, make=Fake, extra=[{"agency": True, "customerId": "999", "apiKey": "AK", "secret": "SK"}])
+        self.assertEqual(made, [("AK", "999")])
+        self.assertEqual([c["id"] for c in acc.clients], ["777"])
+        # GitHub 에 대행사 키가 있으면 그쪽이 우선 (기존 설정을 바꾸지 않음)
+        made.clear()
+        load_accounts({"NAVER_API_KEY": "GK", "NAVER_SECRET_KEY": "GS", "NAVER_CUSTOMER_ID": "111"}, make=Fake,
+                      extra=[{"agency": True, "customerId": "999", "apiKey": "AK", "secret": "SK"}])
+        self.assertEqual(made, [("GK", "111")])
