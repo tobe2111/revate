@@ -294,6 +294,53 @@ BIG_GROUP = 100           # 한 광고그룹에 활동 키워드가 이보다 �
 SINGLE_AD_MIN_IMP = 1000  # 문구가 하나뿐인 광고그룹 중 노출이 이 이상인 곳만 (비교할 가치가 있는 곳)
 
 
+EXT_CHECK_GROUPS = 15     # 광고비 큰 광고그룹부터 이만큼만 확장소재를 확인 (호출 수)
+EXT_MIN_SHARE = 0.03      # 계정 광고비의 3% 이상 쓰는 그룹만
+
+
+def extension_audit(api, cid: str, items: list[Item]) -> list[dict]:
+    """확장소재(이미지 · 서브링크 · 가격 · 홍보문구 · 전화 등)가 없거나 1종뿐인 큰 광고그룹.
+    확장소재를 붙이면 광고가 크게 보여 같은 순위에서도 클릭률이 오르고, 품질지수가 올라 클릭 단가가 내려감."""
+    total = sum(it.cost for it in items) or 1
+    by: dict[str, list] = {}
+    for it in items:
+        if it.adgroup_id and it.level in ("keyword", "adgroup"):
+            by.setdefault(it.adgroup_id, [it.adgroup, 0.0])[1] += it.cost
+    big = sorted(((gid, n, c) for gid, (n, c) in by.items() if c / total >= EXT_MIN_SHARE), key=lambda x: -x[2])[:EXT_CHECK_GROUPS]
+    none, thin = [], []
+    for gid, name, cost in big:
+        try:
+            exts = api.ad_extensions(cid, gid)
+        except Exception:  # noqa: BLE001 — 확인 못 한 그룹은 말하지 않음
+            continue
+        kinds = {str(e.get("type", "")).upper() for e in exts if isinstance(e, dict) and str(e.get("status", "")).upper() != "DELETED"}
+        (none if not kinds else thin if len(kinds) == 1 else []).append((name, cost))
+    out = []
+    if none:
+        out.append({"type": "structure", "title": f"확장소재가 하나도 없는 광고그룹 {len(none)}개",
+                    "detail": "광고비가 큰 그룹인데 이미지 · 서브링크 · 가격 · 홍보문구 같은 확장소재가 없습니다. 붙이면 광고가 크게 보여 "
+                              "같은 순위에서도 더 많이 눌리고, 품질지수가 올라 클릭 단가가 내려갑니다. 예) "
+                              + ", ".join(n for n, _ in none[:5])})
+    if thin:
+        out.append({"type": "structure", "title": f"확장소재가 한 종류뿐인 광고그룹 {len(thin)}개",
+                    "detail": "2~3종류(예: 파워링크 이미지 + 서브링크 + 홍보문구)를 함께 쓰면 노출 면적이 커집니다. 예) "
+                              + ", ".join(n for n, _ in thin[:5])})
+    return out
+
+
+def brand_audit(items: list[Item], brand: str) -> list[dict]:
+    """업체명(브랜드) 키워드가 없으면 — 경쟁사가 내 이름으로 광고해 손님을 가져갈 수 있음. 브랜드 키워드는 싸고 전환이 좋음."""
+    b = "".join(ch for ch in str(brand or "").lower() if ch.isalnum())
+    if len(b) < 2 or b.isdigit():
+        return []
+    kws = [it for it in items if it.level == "keyword"]
+    if not kws or any(b in it.name.replace(" ", "").lower() for it in kws):
+        return []
+    return [{"type": "structure", "title": "업체명 키워드가 등록돼 있지 않음",
+             "detail": f"'{brand}' 처럼 업체명을 검색한 손님은 이미 사려는 사람입니다. 업체명 키워드가 없으면 경쟁사가 그 검색에 "
+                       "광고를 띄워 손님을 가져갈 수 있습니다. 업체명 · 상호 · 대표 상품명 키워드를 낮은 입찰가로 등록하는 것을 추천합니다."}]
+
+
 def structure_audit(items: list[Item], text_ads: list[dict], campaigns: list[dict]) -> list[dict]:
     """성과 숫자와 별개로 계정 '짜임새'의 흔한 문제. 실제 계정에서 자주 보이고 고치기 쉬운 것만."""
     out = []

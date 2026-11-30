@@ -154,6 +154,10 @@ class NaverAds:
                     out[kid] = to_num(e.get("bid"))
         return out
 
+    def ad_extensions(self, cid: str, adgroup_id: str) -> list[dict]:
+        """광고그룹에 붙은 확장소재(이미지 · 서브링크 · 가격 · 홍보문구 · 전화 등). 읽기만."""
+        return self.get("/ncc/ad-extensions", cid, ownerId=adgroup_id) or []
+
     def ads(self, cid: str, adgroup_id: str) -> list[dict]:
         """광고그룹의 소재(문구 광고·쇼핑 상품 광고)."""
         return self.get("/ncc/ads", cid, nccAdgroupId=adgroup_id) or []

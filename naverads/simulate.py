@@ -143,6 +143,9 @@ class SimAPI(NaverAds):
         return [{"nccKeywordId": k.id, "keyword": k.name, "bidAmt": k.bid, "useGroupBidAmt": False,
                  "userLock": k.paused} for k in self.kws if k.group == adgroup_id and not k.paused]
 
+    def ad_extensions(self, cid, adgroup_id):
+        return []                     # 시뮬레이션 시장엔 확장소재가 없음 (점검만 하고 입찰엔 영향 없음)
+
     def ads(self, cid, adgroup_id):
         return []
 
