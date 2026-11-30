@@ -1737,5 +1737,27 @@ class HistoryTest(unittest.TestCase):
         self.assertFalse([d for d in rep.get("diagnostics", []) if "지난 기간" in d])
 
 
+class StructureAuditTest(unittest.TestCase):
+    def test_finds_common_structure_problems(self):
+        from optimize import structure_audit
+        kw = lambda n, g, cost=1000: Item(id=f"{n}{g}", name=n, level="keyword", adgroup=g, adgroup_id=g, cost=cost)
+        items = [kw("원목침대", "g1"), kw("원목 침대", "g2"), kw("매트리스", "g1")] + [kw(f"k{i}", "big") for i in range(101)]
+        ads = [{"adId": "a1", "adgroup": "g1", "adgroupId": "g1", "imp": 5000, "clk": 50},
+               {"adId": "a2", "adgroup": "g2", "adgroupId": "g2", "imp": 3000, "clk": 30},
+               {"adId": "a3", "adgroup": "g2", "adgroupId": "g2", "imp": 3000, "clk": 20}]
+        camps = [{"name": "무제한", "useDailyBudget": False}, {"name": "예산있음", "useDailyBudget": True, "dailyBudget": 10000},
+                 {"name": "지움", "status": "DELETED"}]
+        titles = " / ".join(x["title"] for x in structure_audit(items, ads, camps))
+        self.assertIn("같은 키워드가 여러 광고그룹에 1개", titles)      # 띄어쓰기만 다른 것도 같은 키워드
+        self.assertIn("문구가 하나뿐인 광고그룹 1개", titles)
+        self.assertIn("하루 예산이 없는 캠페인 1개", titles)
+        self.assertIn("100개 넘는 광고그룹 1개", titles)
+        self.assertEqual(structure_audit([kw("a", "g1")], [], [{"name": "x", "useDailyBudget": True}]), [])
+
+    def test_daily_report_includes_structure(self):
+        rep = build_report(FakeAPI(), {"id": "111", "name": "샵1"}, Settings(margin=25), dt.date(2026, 11, 30))
+        self.assertFalse([d for d in rep.get("diagnostics", []) if "계정 구조" in d])
+
+
 if __name__ == "__main__":
     unittest.main()
