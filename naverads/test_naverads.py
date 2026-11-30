@@ -1015,6 +1015,57 @@ class ReviewFixesTest(unittest.TestCase):
         self.assertNotIn("비밀 업체명", out)
 
 
+class FuzzTest(unittest.TestCase):
+    """네이버 응답에 빈 값·'-'·'NaN'·음수·터무니없이 큰 값·이상한 이름이 섞여도 멈추지 않고,
+    리포트에 NaN·음수 클릭·말이 안 되는 입찰가가 나오지 않아야 함 (무작위 300가지)."""
+
+    def test_messy_api_data(self):
+        import random
+        junk_vals = [None, "", "-", "< 10", "1,234", "abc", 0, -5, 1e12, float("nan"), "NaN", "  7 ", 3.5, True]
+
+        class Fuzz(FakeAPI):
+            def __init__(self, r):
+                super().__init__()
+                self.r = r
+
+            def get(self, path, customer_id=None, **params):
+                res = super().get(path, customer_id, **params)
+                r = self.r
+                j = lambda v: r.choice(junk_vals) if r.random() < 0.3 else v
+                if path == "/stats" and isinstance(res, dict):
+                    for row in res.get("data", []):
+                        for k in [k for k in row if k != "id"]:
+                            row[k] = j(row[k])
+                if path in ("/ncc/keywords", "/ncc/adgroups") and isinstance(res, list):
+                    for o in res:
+                        if r.random() < 0.3:
+                            o["bidAmt"] = r.choice(junk_vals)
+                        if "keyword" in o and r.random() < 0.2:
+                            o["keyword"] = r.choice(["", "<script>x</script>", "a" * 300])
+                if path == "/billing/bizmoney":
+                    return {"bizmoney": r.choice(junk_vals)}
+                return res
+        for seed in range(300):
+            r = random.Random(seed)
+            conf = {"margin": r.choice([25, 1, 100, 0, "x", None]), "refundRate": r.choice([None, 0, 80, 99]),
+                    "convBasis": r.choice(["purchase", "all", "weird"]), "minClicks": r.choice([30, 1, 0])}
+            api = Fuzz(r)
+            api.no_conv_report = r.random() < 0.5
+            rep = build_report(api, {"id": "1", "name": "샵"}, Settings.from_dict(conf), dt.date(2026, 11, 30))
+            json.dumps(rep, allow_nan=False)
+            for it in rep["items"]:
+                self.assertGreaterEqual(it["clk"], 0)
+                self.assertGreaterEqual(it["cost"], 0)
+                if it.get("suggestedBid"):
+                    self.assertGreaterEqual(it["suggestedBid"], 70)
+            build_html(rep, "https://x", rep["summary"])
+
+    def test_to_num_rejects_garbage(self):
+        for v in (float("nan"), float("inf"), "NaN", -3, 1e15, True, "x"):
+            self.assertEqual(to_num(v), 0.0)
+        self.assertEqual(to_num(" 1,200 "), 1200.0)
+
+
 class WatchTest(unittest.TestCase):
     def api(self, today_cost, today_clk, biz=1_000_000):
         class Api(FakeAPI):

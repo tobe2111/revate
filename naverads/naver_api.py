@@ -12,6 +12,7 @@ import base64
 import hashlib
 import hmac
 import json
+import math
 import time
 import urllib.error
 import urllib.parse
@@ -315,14 +316,25 @@ class NaverAds:
         return res.get("keywordList", [])
 
 
+MAX_REASONABLE = 1e11     # 광고 지표로 나올 수 없는 크기(1,000억)는 잘못 들어온 값으로 봄
+
+
 def to_num(v) -> float:
-    """API 숫자 값. "< 10" 같은 문자열은 5로 봅니다."""
-    if isinstance(v, (int, float)):
-        return float(v)
-    s = str(v or "").replace(",", "").strip()
-    if s.startswith("<"):
-        return 5.0
-    try:
-        return float(s)
-    except ValueError:
+    """API 숫자 값 (노출·클릭·비용·전환·매출·순위 — 모두 0 이상).
+    "< 10" 같은 문자열은 5로, 숫자가 아니거나(NaN·무한대) 음수·터무니없이 큰 값은 0으로 봅니다.
+    하나의 이상한 값 때문에 고객사 리포트 전체가 멈추지 않게."""
+    if isinstance(v, bool):
         return 0.0
+    if isinstance(v, (int, float)):
+        x = float(v)
+    else:
+        s = str(v or "").replace(",", "").strip()
+        if s.startswith("<"):
+            return 5.0
+        try:
+            x = float(s)
+        except ValueError:
+            return 0.0
+    if not math.isfinite(x) or x < 0 or x > MAX_REASONABLE:
+        return 0.0
+    return x
