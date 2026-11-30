@@ -56,6 +56,22 @@ def breakdown_rows(raw: dict[str, dict], s: Settings, kind: str) -> list[dict]:
     return sorted(out, key=lambda r: r["key"])
 
 
+HOUR_BLOCK = 4            # 한 시간씩은 광고비가 작아 판단이 안 됨 → 4시간씩 묶어서 봄 (0~3시, 4~7시 …)
+
+
+def hour_blocks(rows: list[dict], s: Settings) -> list[dict]:
+    """시간대 줄(breakdown_rows 결과)을 4시간 묶음으로. 하루 24시간을 한 시간씩 보면 한 칸이 광고비의 4% 남짓이라
+    '8% 이상 쓰는 구간만 말함' 기준을 거의 못 넘어 시간대 제안이 사실상 안 나왔습니다."""
+    acc: dict[int, list[float]] = {}
+    for r in rows:
+        b = int(to_num(r["key"])) // HOUR_BLOCK
+        a = acc.setdefault(b, [0.0, 0.0, 0.0, 0.0])
+        for i, k in enumerate(("cost", "clk", "conv", "sales")):
+            a[i] += r[k]
+    return [_row(f"{b * HOUR_BLOCK}~{b * HOUR_BLOCK + HOUR_BLOCK - 1}", a[0] / (1.1 if s.vat else 1), a[1], a[2], a[3], s)
+            for b, a in sorted(acc.items())]
+
+
 def segment_insights(rows: list[dict], kind: str, s: Settings) -> list[dict]:
     """계정 평균보다 확실히 나쁜/좋은 구간을 입찰 가중치 제안으로.
     (손익분기와 비교하면 계정 전체가 손해일 때 '모든 요일이 손해'처럼 쓸모없는 말이 나오므로, 계정 평균과 비교.
@@ -67,12 +83,13 @@ def segment_insights(rows: list[dict], kind: str, s: Settings) -> list[dict]:
     if avg <= 0:
         return []
     be = 1 / (s.margin / 100)
-    label = {"weekday": "요일", "hour": "시간대", "device": "기기", "placement": "노출 지면", "media": "매체", "region": "지역", "age": "연령", "gender": "성별"}[kind]
-    fmt = (lambda k: f"{k}요일") if kind == "weekday" else (lambda k: f"{k}시") if kind == "hour" else (lambda k: k)
+    label = {"weekday": "요일", "hour": "시간대", "hourblock": "시간대", "device": "기기", "placement": "노출 지면", "media": "매체", "region": "지역", "age": "연령", "gender": "성별"}[kind]
+    fmt = (lambda k: f"{k}요일") if kind == "weekday" else (lambda k: f"{k}시") if kind in ("hour", "hourblock") else (lambda k: k)
     weight = lambda r: round(max(0.5, min(1.5, r["roas"] / avg)) * 100)
     bad = [r for r in rows if r["cost"] / total >= MIN_SHARE and r["roas"] < avg * 0.7]
     good = [r for r in rows if r["cost"] / total >= MIN_SHARE and r["roas"] >= avg * 1.3 and r["roas"] >= be]
     out = []
+    kind = "hour" if kind == "hourblock" else kind      # 화면·메일은 '시간대' 한 종류로 다룸
     if bad:
         names = ", ".join(fmt(r["key"]) for r in bad[:6])
         out.append({"type": kind, "title": f"{label}: {names} 은(는) 평균보다 효율이 낮음",

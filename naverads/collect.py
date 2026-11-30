@@ -9,7 +9,7 @@ from ai import suggest_ad_copy
 from analyze import (TARGET_CPC_SHARE, Item, bid_in_range, Settings, analyze, evaluate, judge_efficiency, rule_summary,
                      verdict_summary, won)
 from insights import (winning_ads, breakdown_rows, low_ctr_ads, negative_candidates, parse_search_terms,
-                      segment_insights, weekday_rows)
+                      segment_insights, weekday_rows, hour_blocks)
 from conversions import BASIS_NAMES, aggregate, parse_rows as parse_conv, trustworthy
 from conversions import apply as apply_conv
 from naver_api import NaverAds, NaverAdsError, to_num
@@ -292,7 +292,8 @@ def _extras(api, cid, s, result, daily, camp_name, group_names, product_items, t
     if profit_mode:
         for k in ("device", "weekday", "hour"):
             if breakdown.get(k):
-                insights += segment_insights(breakdown[k], k, s)
+                insights += (segment_insights(hour_blocks(breakdown[k], s), "hourblock", s) if k == "hour"
+                             else segment_insights(breakdown[k], k, s))
 
     # 추천 입찰가: 감액·증액 키워드마다 구체적인 금액
     soft("추천 입찰가", lambda: suggest_bids(api, cid, result["items"], s))
@@ -382,12 +383,13 @@ def _extras(api, cid, s, result, daily, camp_name, group_names, product_items, t
                                        "진 문구를 끄고 새 문구를 시험해보세요."})
 
     # 품질지수
-    lq = low_quality(result["items"])
+    lq = low_quality(result["items"], text_ads)
     if lq:
         out["lowQuality"] = lq
         insights.append({"type": "quality", "title": f"품질지수가 낮은 키워드 {len(lq)}개",
-                         "detail": "품질지수가 낮으면 같은 순위를 더 비싸게 삽니다. 키워드와 광고 문구·랜딩페이지를 "
-                                   f"더 직접 연결해보세요. 예) {', '.join(q['name'] for q in lq[:3])} (광고비 {won(sum(q['cost'] for q in lq))})"})
+                         "detail": "품질지수가 낮으면 같은 순위를 더 비싸게 삽니다. "
+                                   + " / ".join(f"{q['name']}: {q['fix']}" for q in lq[:2])
+                                   + f" (낮은 키워드 광고비 합계 {won(sum(q['cost'] for q in lq))})"})
 
     # 이익이 가장 큰 입찰가 (네이버 입찰가별 예상 성과)
     if profit_mode:
