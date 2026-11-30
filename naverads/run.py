@@ -323,7 +323,13 @@ def weekly_lines(acts: list[dict], cid: str, today: dt.date) -> list[str]:
     """월요일 '주간 마케터 보고': 지난 7일 한 조치와, 효과를 잰 조치들의 실제 결과. 할 말이 없으면 []."""
     mine = [a for a in acts if str(a.get("customerId")) == str(cid)]
     since = (today - dt.timedelta(days=7)).isoformat()
-    week = [a for a in mine if str(a.get("doneAt", ""))[:10] >= since]
+
+    def kst_day(iso: str) -> str:      # doneAt 은 UTC — 월요일 아침 7시(한국) 조치가 UTC 로는 일요일이라 한국 날짜로 바꿔 비교
+        try:
+            return dt.datetime.fromisoformat(iso.replace("Z", "+00:00")).astimezone(KST).date().isoformat()
+        except ValueError:
+            return iso[:10]
+    week = [a for a in mine if kst_day(str(a.get("doneAt", ""))) >= since]
     out = []
     if week:
         cnt: dict[str, int] = {}
@@ -331,11 +337,15 @@ def weekly_lines(acts: list[dict], cid: str, today: dt.date) -> list[str]:
             k = OP_NAMES.get(a.get("action"), "기타")
             cnt[k] = cnt.get(k, 0) + 1
         out.append(f"[주간 보고] 지난 7일 조치 {len(week)}개 — " + ", ".join(f"{k} {v}" for k, v in sorted(cnt.items(), key=lambda kv: -kv[1])))
-    measured = [a for a in mine if a.get("after") and a.get("before")]
+    # 같은 항목에 여러 번 조치했으면 한 번만: 가장 처음 조치 전 vs 지금 (조치마다 '지금'이 같아 더하면 부풀려짐)
+    first: dict[str, dict] = {}
+    for a in sorted((a for a in mine if a.get("after") and a.get("before")), key=lambda a: str(a.get("doneAt", ""))):
+        first.setdefault(str(a.get("itemId") or id(a)), a)
+    measured = list(first.values())
     if measured:
         gain = sum(float(a["after"].get("profitPerDay", 0)) - float(a["before"].get("profitPerDay", 0)) for a in measured)
         saved = sum(float(a["before"].get("costPerDay", 0)) - float(a["after"].get("costPerDay", 0)) for a in measured)
-        out.append(f"[주간 보고] 효과를 잰 조치 {len(measured)}개: 하루 이익 {'+' if gain >= 0 else '−'}{won(abs(gain))}"
+        out.append(f"[주간 보고] 효과를 잰 항목 {len(measured)}개: 하루 이익 {'+' if gain >= 0 else '−'}{won(abs(gain))}"
                    f" (한 달이면 약 {won(abs(gain) * 30)} {'더 남음' if gain >= 0 else '줄어듦'})"
                    + (f", 하루 광고비 {won(saved)} 절약" if saved > 0 else ""))
     return out
