@@ -37,7 +37,8 @@ DAYS = 84
 WARMUP = 28                                      # 첫 4주는 데이터 쌓기 (평가에서 제외)
 
 
-MARKET = {"elasticity": 0.8, "visible_ranks": 10}   # 클릭률 ∝ 순위^-탄력, 이 순위 아래면 노출 1/4
+MARKET = {"elasticity": 0.8, "visible_ranks": 10,   # 클릭률 ∝ 순위^-탄력, 이 순위 아래면 노출 1/4
+          "estimate_noise": 0.15}                    # 네이버 입찰가별 예상치가 입찰가마다 따로 틀리는 정도
 
 
 @dataclass
@@ -209,9 +210,13 @@ class SimAPI(NaverAds):
         k = next((x for x in self.kws if x.id == keyword_id), None)
         if not k:
             return []
-        noise = self.rng.uniform(0.85, 1.15)        # 네이버 추정치도 틀림
-        return [{"bid": b, "clicks": k.exp_clicks(b) * 30 * noise, "cost": k.exp_clicks(b) * 30 * noise * k.cpc(b),
-                 "impressions": k.volume * 30} for b in bids]
+        e = MARKET["estimate_noise"]                 # 네이버 추정치는 입찰가마다 따로 틀림
+        out = []
+        for b in bids:
+            clicks = k.exp_clicks(b) * 30 * self.rng.uniform(1 - e, 1 + e)
+            out.append({"bid": b, "clicks": clicks, "cost": clicks * k.cpc(b) * self.rng.uniform(1 - e / 2, 1 + e / 2),
+                        "impressions": k.volume * 30})
+        return out
 
     def bizmoney(self, cid):
         return None

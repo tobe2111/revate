@@ -31,6 +31,44 @@ def value_per_click(it: Item, s: Settings) -> float:
     return real_per_click * s.margin_for(it) / 100
 
 
+SMOOTH_ESTIMATES = False   # 곡선(거듭제곱) 다듬기 — 시뮬레이션에서 계단형 시장에 손해라 끔
+NEIGHBOR_AVG = False       # 이웃 입찰가끼리 평균
+MIN_GAIN_SHARE = 0.0       # 예상 이익이 지금보다 이 비율 이상 클 때만 바꿈
+
+
+def smooth(rows: list[dict]) -> list[dict]:
+    """네이버 입찰가별 예상치는 입찰가마다 따로 들쭉날쭉하므로, 매끈한 곡선으로 다듬은 뒤 고릅니다.
+    클릭 = A × 입찰가^c (로그-로그 직선, c 는 0~2), 클릭당 비용 = r × 입찰가 (평균 비율)."""
+    pts = [(math.log(e["bid"]), math.log(e["clicks"])) for e in rows if e["bid"] > 0 and e["clicks"] > 0]
+    ratios = [e["cost"] / e["clicks"] / e["bid"] for e in rows if e["clicks"] > 0 and e["bid"] > 0]
+    if len(pts) < 3 or not ratios:
+        return rows
+    mx = sum(x for x, _ in pts) / len(pts)
+    my = sum(y for _, y in pts) / len(pts)
+    var = sum((x - mx) ** 2 for x, _ in pts)
+    c = sum((x - mx) * (y - my) for x, y in pts) / var if var else 0.0
+    c = max(0.0, min(2.0, c))
+    a = my - c * mx
+    r = sorted(ratios)[len(ratios) // 2]                  # 중앙값 (튀는 값에 덜 흔들림)
+    out = []
+    for e in rows:
+        clicks = math.exp(a + c * math.log(e["bid"]))
+        out.append({**e, "clicks": clicks, "cost": clicks * r * e["bid"]})
+    return out
+
+
+def neighbor_avg(rows: list[dict]) -> list[dict]:
+    """곡선 모양을 가정하지 않고, 입찰가 순으로 이웃 세 점의 평균으로 다듬음 (양 끝은 두 점)."""
+    rows = sorted(rows, key=lambda e: e["bid"])
+    out = []
+    for i, e in enumerate(rows):
+        win = rows[max(0, i - 1):i + 2]
+        out.append({**e, "clicks": sum(w["clicks"] for w in win) / len(win),
+                    "cost": sum(w["cost"] / w["clicks"] if w["clicks"] else 0 for w in win) / len(win)
+                    * (sum(w["clicks"] for w in win) / len(win))})
+    return out
+
+
 def optimize_bids(api, cid: str, items: list[Item], s: Settings, diagnostics: list[str]) -> int:
     """입찰가별 예상 클릭·비용(네이버 추정)으로 '예상 이익 = 클릭 × 클릭당 이익 − 비용'이 가장 큰 입찰가를 고릅니다.
     한 번에 ±30% 안에서만. 고른 개수를 돌려줍니다."""
@@ -49,11 +87,16 @@ def optimize_bids(api, cid: str, items: list[Item], s: Settings, diagnostics: li
         rows = [e for e in est if e["bid"] > 0 and e["clicks"] >= 0]
         if len(rows) < 3:
             continue
+        if SMOOTH_ESTIMATES:
+            rows = smooth(rows)
+        if NEIGHBOR_AVG:
+            rows = neighbor_avg(rows)
         best = max(rows, key=lambda e: e["clicks"] * vpc - e["cost"] * (1.1 if s.vat else 1))
         cur = min(rows, key=lambda e: abs(e["bid"] - it.bid))
         gain = (best["clicks"] * vpc - best["cost"]) - (cur["clicks"] * vpc - cur["cost"])
         it.extra["maxCpc"] = round(vpc)
-        if abs(best["bid"] - it.bid) / it.bid >= 0.05 and gain > 0:
+        cur_profit = cur["clicks"] * vpc - cur["cost"]
+        if abs(best["bid"] - it.bid) / it.bid >= 0.05 and gain > 0 and gain >= MIN_GAIN_SHARE * abs(cur_profit):
             # 판정 이름을 실제로 움직일 방향에 맞춤 (이익이 나도 낮추면 더 남으면 '감액')
             up = best["bid"] > it.bid
             if up and it.verdict != "증액":

@@ -280,8 +280,8 @@ class ReportTest(unittest.TestCase):
         self.rep = build_report(self.api, {"id": "111", "name": "샵1"}, Settings(margin=25), dt.date(2026, 11, 30))
 
     def test_period(self):
-        # 판정은 어제까지 14일 (최근 2일의 전환 지연은 계정 데이터로 보정), 최근 2일은 '집계 중' 표시
-        self.assertEqual(self.rep["period"], {"since": "2026-11-16", "until": "2026-11-29", "days": 14, "lagDays": 0})
+        # 판정은 어제까지 28일 (최근 2일의 전환 지연은 계정 데이터로 보정), 그래프는 14일, 최근 2일은 '집계 중'
+        self.assertEqual(self.rep["period"], {"since": "2026-11-02", "until": "2026-11-29", "days": 28, "lagDays": 0})
         self.assertEqual(len(self.rep["daily"]), 14)
         self.assertEqual(self.rep["daily"][-1]["date"], "2026-11-29")
         self.assertEqual([r.get("partial", False) for r in self.rep["daily"][-3:]], [False, True, True])
@@ -742,7 +742,7 @@ class ConversionBasisTest(unittest.TestCase):
         self.assertEqual(rep["convBasis"]["basis"], "purchase")
         good = next(i for i in rep["items"] if i["id"] == "kw-good")
         self.assertEqual((good["conv"], good["sales"]), (20, 900000))       # 회원가입 5건은 빠짐
-        self.assertEqual(api.report_days["AD_CONVERSION_DETAIL"][0], "2026-11-16")
+        self.assertEqual(api.report_days["AD_CONVERSION_DETAIL"][0], "2026-11-02")
         self.assertEqual(api.report_days["AD_CONVERSION_DETAIL"][-1], "2026-11-29")
         self.assertEqual(api.report_days["EXPKEYWORD"], ["2026-11-29", "2026-11-28", "2026-11-27"])
 
@@ -1025,7 +1025,7 @@ class EffectivenessTest(unittest.TestCase):
         self.assertEqual(rep["baseline"]["since"], "2026-10-02")
         self.assertEqual(rep["baseline"]["until"], "2026-10-31")
         self.assertEqual(rep["baseline"]["perDay"]["cost"], round(421500 / 30))
-        self.assertEqual(rep["recentPerDay"]["cost"], round(421500 / 14))
+        self.assertEqual(rep["recentPerDay"]["cost"], round(421500 / 28))
         fresh = build_report(api, {"id": "1", "name": "샵"}, Settings(), dt.date(2026, 11, 30))
         add_baseline(api, fresh, "2026-11-25", Settings())                      # 시작 14일 전이면 비교 안 함
         self.assertNotIn("baseline", fresh)

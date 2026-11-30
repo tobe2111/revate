@@ -17,7 +17,8 @@ from optimize import (ab_tests, assign_experiment, backtest, budget_exhaustion, 
 from tracking import assess
 
 KEYWORD_CAMPAIGN_TYPES = {"WEB_SITE", "POWER_CONTENTS", "BRAND_SEARCH", "PLACE"}
-PERIOD_DAYS = 14          # 판정에 쓰는 기간 (14일)
+PERIOD_DAYS = 28          # 판정에 쓰는 기간. 시뮬레이션에서 14·21·28·42일 중 28일이 가장 안정적 (SIMULATION.md)
+CHART_DAYS = 14           # 일별 그래프·어제·주간 비교에 쓰는 기간
 LAG_DAYS = 2              # 전환이 늦게 잡히는 최근 일수
 # 전환 지연을 다루는 방법 (시뮬레이션으로 비교해 'correct' 를 기본으로 정함 — naverads/SIMULATION.md)
 #   correct: 최근 2일도 쓰되, 그 계정에서 최근 며칠 클릭당 매출이 평소보다 덜 잡힌 비율만큼 보정
@@ -399,7 +400,7 @@ def build_report(api: NaverAds, client: dict, s: Settings, today: dt.date, *,
     until = last_day - dt.timedelta(days=lag)
     since = since or until - dt.timedelta(days=PERIOD_DAYS - 1)
     days = (until - since).days + 1
-    daily_since = since if kind == "monthly" else last_day - dt.timedelta(days=PERIOD_DAYS - 1)
+    daily_since = since if kind == "monthly" else last_day - dt.timedelta(days=CHART_DAYS - 1)
     d = lambda x: x.isoformat()
 
     campaigns = [c for c in api.campaigns(cid) if _active(c)]
