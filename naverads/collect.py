@@ -5,7 +5,7 @@ from __future__ import annotations
 import datetime as dt
 
 from alerts import find_alerts
-from ai import suggest_ad_copy
+from ai import classify_search_terms, suggest_ad_copy
 from analyze import (TARGET_CPC_SHARE, Item, bid_in_range, Settings, analyze, evaluate, judge_efficiency, rule_summary, shrink_and_judge,
                      verdict_summary, won)
 from insights import (winning_ads, breakdown_rows, low_ctr_ads, negative_candidates, parse_search_terms,
@@ -371,8 +371,37 @@ def _extras(api, cid, s, result, daily, camp_name, group_names, product_items, t
         items = [it.to_dict() for it in result["items"]]
         return negative_candidates(terms, items, group_names, s)
     neg = soft("검색어 분석", negatives) or []
+    # AI 가 검색어 '뜻'을 읽어 사려는 사람이 아닌 것(정보 탐색 · 다른 뜻)을 찾음 — 정해진 단어 목록으로는 못 잡는 것.
+    # 제외 키워드 후보에 '사람이 확인'(kind=ai)으로만 올리고 자동 등록하지 않음. 새 키워드 후보에서는 뺌.
+    ai_flag: dict[str, dict] = {}
+    if terms and use_ai:
+        def intents():
+            spent: dict[str, float] = {}
+            for x in terms:
+                spent[x["term"]] = spent.get(x["term"], 0) + x["cost"]
+            already = {n["term"] for n in neg}
+            cands = [k for k, v in sorted(spent.items(), key=lambda kv: -kv[1]) if v > 0 and k not in already]
+            kws = [it.name for it in sorted(result["items"], key=lambda i: -i.cost) if it.level == "keyword"]
+            return classify_search_terms(cands, kws, brand)
+        ai_flag = soft("검색어 뜻 분석", intents) or {}
+        if ai_flag:
+            acc: dict[tuple[str, str], list[float]] = {}
+            for x in terms:
+                if x["term"] in ai_flag:
+                    a = acc.setdefault((x["adgroup"], x["term"]), [0.0, 0.0])
+                    a[0] += x["cost"]; a[1] += x["clk"]
+            for (gid, term), (cost, clk) in sorted(acc.items(), key=lambda kv: -kv[1][0]):
+                if clk <= 0:
+                    continue
+                camp, gname = group_names.get(gid, ("", ""))
+                f = ai_flag[term]
+                neg.append({"term": term, "campaign": camp, "adgroup": gname, "adgroupId": gid,
+                            "cost": round(cost * (1.1 if s.vat else 1)), "clk": round(clk), "kind": "ai",
+                            "reason": f"AI 판단: {'정보만 찾는 검색어' if f['intent'] == 'info' else '광고주 상품과 다른 뜻'}"
+                                      f" ({f['why']}) — 사람이 확인"})
     if terms:
         pos = positive_candidates(terms, [it.to_dict() for it in result["items"]], group_names)
+        pos = [p for p in pos if p["term"] not in ai_flag]
         if pos:
             out["positiveKeywords"] = pos
             insights.append({"type": "expand", "title": f"새 키워드로 등록해볼 검색어 {len(pos)}개",

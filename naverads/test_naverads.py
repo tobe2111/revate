@@ -573,6 +573,22 @@ class InsightsTest(unittest.TestCase):
         self.assertEqual(set(terms), {"텀블러 무료 나눔", "텀블러 도매"})   # 등록 키워드 '유어팀 텀블러' 는 제외
         self.assertEqual((terms["텀블러 무료 나눔"]["clk"], terms["텀블러 무료 나눔"]["cost"]), (24, 12000))
 
+    def test_ai_search_intent_goes_to_review_not_auto(self):
+        import collect
+        from unittest import mock
+        seen = {}
+
+        def fake(terms, kws, business=""):
+            seen["terms"] = terms
+            return {"유어팀 텀블러": {"intent": "info", "why": "후기만 찾음"}}
+        with mock.patch.object(collect, "classify_search_terms", fake):
+            rep = build_report(FakeAPI(), {"id": "1", "name": "샵"}, Settings(margin=25), dt.date(2026, 11, 30), use_ai=True)
+        self.assertNotIn("텀블러 무료 나눔", seen["terms"])           # 규칙으로 이미 잡은 건 AI 에 안 보냄
+        got = {n["term"]: n for n in rep["negativeKeywords"]}
+        self.assertEqual(got["유어팀 텀블러"]["kind"], "ai")              # 자동 등록(junk) 아님 — 사람이 확인
+        self.assertIn("정보만 찾는", got["유어팀 텀블러"]["reason"])
+        self.assertNotIn("유어팀 텀블러", [p["term"] for p in rep.get("positiveKeywords", [])])
+
     def test_parse_search_terms_rejects_garbage(self):
         self.assertEqual(parse_search_terms([["x"], ["grp-1", "검색어", "1", "2"]]), [])
 

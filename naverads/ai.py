@@ -182,3 +182,51 @@ def suggest_ad_copy(candidates: list[dict], winners: list[dict] | None = None) -
         if ok:
             out[ad["adId"]] = ok[:3]
     return out
+
+
+INTENT_SYSTEM = """당신은 네이버 검색광고를 운영하는 한국 퍼포먼스 마케터입니다.
+광고주가 산 키워드와, 그 광고가 실제로 노출된 '손님의 검색어'를 보고 각 검색어를 분류합니다.
+- buy: 이 광고주의 상품·서비스를 사거나 문의할 가능성이 있음 (가격·추천·구매·지역+업종·브랜드 비교 등 포함)
+- info: 사려는 게 아니라 정보만 찾음 (단점, 뜻, 사이즈표, 만드는 법, 후기 모음, 고장 수리법 등)
+- unrelated: 광고주 상품과 다른 뜻 (동음이의어, 다른 업종, 회사 채용·주가 등)
+확실하지 않으면 buy 로 둡니다 — 잘못 막으면 손님을 잃기 때문입니다. why 는 15자 이내 한국어."""
+
+INTENT_SCHEMA = {
+    "type": "object",
+    "properties": {"terms": {"type": "array", "items": {
+        "type": "object",
+        "properties": {"term": {"type": "string"}, "intent": {"type": "string", "enum": ["buy", "info", "unrelated"]},
+                       "why": {"type": "string"}},
+        "required": ["term", "intent", "why"], "additionalProperties": False}}},
+    "required": ["terms"], "additionalProperties": False,
+}
+INTENT_MAX_TERMS = 60
+
+
+def classify_search_terms(terms: list[str], keywords: list[str], business: str = "") -> dict[str, dict]:
+    """{검색어: {intent, why}} — info · unrelated 만 돌려줌 (사람이 보고 제외 키워드로 막을지 정하는 후보).
+    키가 없거나 실패하면 {}. 받은 목록에 없는 검색어는 버림."""
+    terms = [t for t in dict.fromkeys(terms) if t][:INTENT_MAX_TERMS]
+    if not terms or not os.environ.get("ANTHROPIC_API_KEY"):
+        return {}
+    try:
+        import anthropic
+    except ImportError:
+        return {}
+    brief = {"광고주": business, "광고주가 산 키워드(예)": keywords[:40], "검색어": terms}
+    try:
+        resp = anthropic.Anthropic().beta.messages.create(
+            model=MODEL, max_tokens=4000, system=INTENT_SYSTEM,
+            output_config={"effort": "low", "format": {"type": "json_schema", "schema": INTENT_SCHEMA}},
+            **_fallback_args(),
+            messages=[{"role": "user", "content": "검색어를 분류해 주세요.\n" + json.dumps(brief, ensure_ascii=False)}],
+        )
+        if resp.stop_reason in ("refusal", "max_tokens"):
+            return {}
+        data = json.loads(next(b.text for b in resp.content if b.type == "text"))
+    except Exception as e:  # noqa: BLE001 — AI 가 실패해도 리포트는 나감
+        print(f"  검색어 분류 실패: {type(e).__name__}", flush=True)
+        return {}
+    allowed = set(terms)
+    return {x["term"]: {"intent": x["intent"], "why": str(x.get("why", ""))[:30]}
+            for x in data.get("terms", []) if x.get("term") in allowed and x.get("intent") in ("info", "unrelated")}
