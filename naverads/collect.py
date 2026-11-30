@@ -13,7 +13,7 @@ from insights import (winning_ads, breakdown_rows, low_ctr_ads, negative_candida
 from conversions import BASIS_NAMES, aggregate, parse_rows as parse_conv, trustworthy
 from conversions import apply as apply_conv
 from naver_api import NaverAds, NaverAdsError, to_num
-from optimize import (extension_audit, brand_audit, structure_audit, ab_tests, assign_experiment, backtest, budget_exhaustion, low_quality, optimize_bids,
+from optimize import (review_audit, review_block, extension_audit, brand_audit, structure_audit, ab_tests, assign_experiment, backtest, budget_exhaustion, low_quality, optimize_bids,
                       positive_candidates)
 from tracking import assess
 
@@ -255,7 +255,8 @@ def suggest_bids(api: NaverAds, cid: str, items: list[Item], s: Settings) -> Non
 def _extras(api, cid, s, result, daily, camp_name, group_names, product_items, text_ads,
             since: str, until: str, until_date: dt.date, use_ai: bool, diagnostics: list[str],
             campaigns: list[dict] | None = None, conv=None, camp_items=None, do_backtest: bool = False,
-            today: dt.date | None = None, lag_info: dict | None = None, brand: str = "") -> dict:
+            today: dt.date | None = None, lag_info: dict | None = None, brand: str = "",
+            blocked: list[dict] | None = None) -> dict:
     """요일·시간대·기기 / 쇼핑 상품 / 광고 문구 / 제외 키워드. 하나가 실패해도 나머지는 계속."""
     profit_mode = result["mode"] == "profit"
     insights: list[dict] = []
@@ -416,6 +417,7 @@ def _extras(api, cid, s, result, daily, camp_name, group_names, product_items, t
     struct = soft("계정 구조 점검", lambda: structure_audit(result["items"], text_ads, campaigns or [])) or []
     struct += soft("확장소재 점검", lambda: extension_audit(api, cid, result["items"])) or []
     struct += soft("업체명 키워드 점검", lambda: brand_audit(result["items"], brand)) or []
+    struct = review_audit(blocked or []) + struct      # 노출 자체가 안 되는 문제가 가장 급함
     if struct:
         out["structure"] = struct
         insights += struct
@@ -486,6 +488,7 @@ def build_report(api: NaverAds, client: dict, s: Settings, today: dt.date, *,
     landing_urls: list[str] = []
     ads_failed = False
     diagnostics: list[str] = []
+    blocked: list[dict] = []           # 네이버 검수 보류로 노출 안 되는 키워드·소재
     for c in campaigns:
         keyword_type = c.get("campaignTp") in KEYWORD_CAMPAIGN_TYPES
         for g in api.adgroups(cid, c["nccCampaignId"]):
@@ -497,6 +500,9 @@ def build_report(api: NaverAds, client: dict, s: Settings, today: dt.date, *,
                 try:
                     for a in api.ads(cid, g["nccAdgroupId"]):
                         if not _active(a):
+                            continue
+                        if review_block(a):
+                            blocked.append({"kind": "ad", "name": a.get("nccAdId", ""), "adgroup": gname})
                             continue
                         ad, ref = a.get("ad") or {}, a.get("referenceData") or {}
                         for dev in ("pc", "mobile"):          # 광고가 연결된 페이지 (전환 추적 점검용)
@@ -518,6 +524,8 @@ def build_report(api: NaverAds, client: dict, s: Settings, today: dt.date, *,
             if kws:
                 for k in kws:
                     existing_kw.add(k.get("keyword", "").replace(" ", ""))
+                    if review_block(k):
+                        blocked.append({"kind": "keyword", "name": k.get("keyword", ""), "adgroup": gname})
                     kw_items.append(Item(
                         id=k["nccKeywordId"], name=k.get("keyword", ""), level="keyword",
                         campaign=camp_name[c["nccCampaignId"]], adgroup=gname,
@@ -622,7 +630,7 @@ def build_report(api: NaverAds, client: dict, s: Settings, today: dt.date, *,
         extra = _extras(api, cid, s, result, daily, camp_name, group_names, product_items, text_ads,
                         d(since), d(until), last_day, use_ai, diagnostics, campaigns=campaigns, conv=conv,
                         camp_items=camp_items, do_backtest=backtest_today, today=today, lag_info=lag_info,
-                        brand=client.get("name", ""))
+                        brand=client.get("name", ""), blocked=blocked)
         try:
             extra["tracking"] = assess(landing_urls, result["mode"] == "profit")
         except Exception as e:  # noqa: BLE001

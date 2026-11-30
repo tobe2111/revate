@@ -377,6 +377,31 @@ def brand_audit(items: list[Item], brand: str) -> list[dict]:
                        "광고를 띄워 손님을 가져갈 수 있습니다. 업체명 · 상호 · 대표 상품명 키워드를 낮은 입찰가로 등록하는 것을 추천합니다."}]
 
 
+def review_block(obj: dict) -> str:
+    """네이버 검수에서 막혀 노출되지 않는 키워드·소재인지. 사용자가 직접 끈 것(userLock)은 빼고 봅니다.
+    필드 이름·값은 네이버가 바꿀 수 있어 'REJECT' 글자가 들어 있는지만 넓게 봅니다."""
+    if obj.get("userLock"):
+        return ""
+    s = " ".join(str(obj.get(k, "")) for k in ("inspectStatus", "statusReason")).upper()
+    return "검수 보류" if "REJECT" in s else ""
+
+
+def review_audit(blocked: list[dict]) -> list[dict]:
+    """검수 보류로 광고가 안 나가는 키워드·소재. 광고비가 0이라 다른 점검에는 안 잡히는 사각지대."""
+    if not blocked:
+        return []
+    kws = [b for b in blocked if b["kind"] == "keyword"]
+    ads = [b for b in blocked if b["kind"] == "ad"]
+    parts = []
+    if kws:
+        parts.append(f"키워드 {len(kws)}개 (예: {', '.join(b['name'] for b in kws[:5])})")
+    if ads:
+        parts.append(f"광고 문구 {len(ads)}개 (광고그룹: {', '.join(sorted({b['adgroup'] for b in ads})[:5])})")
+    return [{"type": "structure", "title": f"네이버 검수에서 막혀 노출되지 않는 항목 {len(blocked)}개",
+             "detail": " · ".join(parts) + ". 등록은 돼 있지만 광고가 나가지 않습니다. 네이버 광고 관리 화면에서 "
+                       "'검수 보류' 사유를 확인하고 문구나 연결 페이지를 고친 뒤 다시 검수를 요청하세요."}]
+
+
 def structure_audit(items: list[Item], text_ads: list[dict], campaigns: list[dict]) -> list[dict]:
     """성과 숫자와 별개로 계정 '짜임새'의 흔한 문제. 실제 계정에서 자주 보이고 고치기 쉬운 것만."""
     out = []

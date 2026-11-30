@@ -938,6 +938,19 @@ class OptimizeTest(unittest.TestCase):
         self.assertEqual(low_quality([kw("k5", "저상 침대", 1000, 40, 3, "g3")],
                                      [{"adgroupId": "g3", "headline": "{keyword:침대} 특가"}])[0]["cause"], "landing")
 
+    def test_review_blocked_items_are_reported(self):
+        from optimize import review_audit, review_block
+        self.assertEqual(review_block({"status": "ELIGIBLE", "statusReason": "ELIGIBLE"}), "")
+        self.assertEqual(review_block({"inspectStatus": "REJECTED"}), "검수 보류")
+        self.assertEqual(review_block({"statusReason": "KEYWORD_REJECTED"}), "검수 보류")
+        self.assertEqual(review_block({"inspectStatus": "REJECTED", "userLock": True}), "")   # 직접 끈 건 제외
+        self.assertEqual(review_audit([]), [])
+        out = review_audit([{"kind": "keyword", "name": "원목침대", "adgroup": "침대"},
+                            {"kind": "ad", "name": "nad-1", "adgroup": "소파"}])
+        self.assertIn("2개", out[0]["title"])
+        self.assertIn("원목침대", out[0]["detail"])
+        self.assertIn("소파", out[0]["detail"])
+
     def test_ab_tests_do_not_mix_same_named_groups(self):
         from optimize import ab_tests
         ads = [{"adId": "a", "adgroup": "기본 그룹", "adgroupId": "grp-1", "campaign": "c1", "headline": "A", "imp": 5000, "clk": 300},
