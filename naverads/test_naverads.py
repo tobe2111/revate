@@ -1409,6 +1409,27 @@ class ConsultTest(unittest.TestCase):
         self.assertIn("허수", md)
         self.assertNotIn("네이버", md)
 
+    def test_naver_media_hour_and_low_ctr(self):
+        import tempfile
+        from consult import consult, to_markdown
+        rows = [["캠페인", "광고그룹", "키워드", "일별", "매체이름", "시간대", "노출수", "클릭수", "총비용(VAT포함,원)",
+                 "전환수", "전환매출액(원)", "평균노출순위"]]
+        for d in range(14):
+            day = f"2026.11.{d + 1:02d}."
+            rows.append(["파워링크", "침대", "원목침대", day, "네이버 통합검색", "10시~11시", 800, 30, 30000, 2, 200000, 2.0])
+            rows.append(["파워링크", "침대", "원목침대", day, "콘텐츠 매체 - 블로그", "21시~22시", 900, 12, 9000, 0, 0, 3.0])
+            rows.append(["파워링크", "침대", "침대", day, "네이버 통합검색", "10시~11시", 3000, 2, 1000, 0, 0, 8.0])
+        with tempfile.TemporaryDirectory() as tmp:
+            res = consult(self._csv(tmp, "m.csv", rows), 25)
+        kinds = {x["type"] for x in res["insights"]}
+        self.assertIn("media", kinds)
+        self.assertIn("hour", kinds)
+        media = next(x for x in res["insights"] if x["type"] == "media")
+        self.assertIn("콘텐츠 매체", media["title"] + media["detail"])
+        self.assertIn("매체에서", media["detail"])
+        self.assertEqual([x["name"] for x in res["lowCtr"]], ["침대"])
+        self.assertIn("품질지수", to_markdown(res))
+
     def test_missing_columns_explains(self):
         import tempfile
         from consult import consult

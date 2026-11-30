@@ -67,7 +67,7 @@ def segment_insights(rows: list[dict], kind: str, s: Settings) -> list[dict]:
     if avg <= 0:
         return []
     be = 1 / (s.margin / 100)
-    label = {"weekday": "요일", "hour": "시간대", "device": "기기", "placement": "노출 지면"}[kind]
+    label = {"weekday": "요일", "hour": "시간대", "device": "기기", "placement": "노출 지면", "media": "매체", "region": "지역"}[kind]
     fmt = (lambda k: f"{k}요일") if kind == "weekday" else (lambda k: f"{k}시") if kind == "hour" else (lambda k: k)
     weight = lambda r: round(max(0.5, min(1.5, r["roas"] / avg)) * 100)
     bad = [r for r in rows if r["cost"] / total >= MIN_SHARE and r["roas"] < avg * 0.7]

@@ -35,7 +35,10 @@ COLS = {
     "campaign": [(["캠페인"], ["id", "유형"])],
     "adgroup": [(["광고그룹"], ["id"])],
     "keyword": [(["키워드"], ["id", "확장"]), (["소재"], ["id", "유형"]), (["상품명"], ["id"])],   # 쇼핑검색은 소재(상품)
-    "device": [(["pc", "모바일"], []), (["기기"], []), (["매체"], ["코드"])],
+    "device": [(["pc", "모바일"], []), (["기기"], [])],
+    "media": [(["검색/콘텐츠"], []), (["매체이름"], []), (["매체명"], []), (["매체"], ["코드", "pc", "모바일"])],
+    "hour": [(["시간대"], [])],
+    "region": [(["지역"], [])],
     "imp": [(["노출수"], [])],
     "clk": [(["클릭수"], [])],
     "cost": [(["총비용"], []), (["광고비"], ["수익률"])],
@@ -143,9 +146,11 @@ def load_report(path) -> dict:
         parts = [load_report(p) for p in path]
         out = parts[0]
         for p in parts[1:]:
-            for key, src, in (("items", p["items"]), ("daily", p["daily"]), ("device", p["device"])):
+            pairs = [(out["items"], p["items"]), (out["daily"], p["daily"])]
+            pairs += [(out["segments"].setdefault(kind, {}), seg) for kind, seg in p["segments"].items()]
+            for dst_all, src in pairs:
                 for k, v in src.items():
-                    dst = out[key].setdefault(k, {kk: 0.0 for kk in v})
+                    dst = dst_all.setdefault(k, {kk: 0.0 for kk in v})
                     for kk, vv in v.items():
                         dst[kk] = dst.get(kk, 0.0) + vv
             if p["platform"] != out["platform"]:
@@ -164,7 +169,7 @@ def load_report(path) -> dict:
     g = lambda r, k: r[col[k]] if k in col and col[k] < len(r) else None
     items: dict[tuple, dict] = {}
     daily: dict[str, dict] = {}
-    device: dict[str, dict] = {}
+    segments: dict[str, dict[str, dict]] = {}
     for r in rows[hi + 1:]:
         if not r or is_total_row(r):
             continue
@@ -190,14 +195,21 @@ def load_report(path) -> dict:
             dd = daily.setdefault(d, {"cost": 0.0, "sales": 0.0, "clk": 0.0, "conv": 0.0})
             for k in dd:
                 dd[k] += rec[k]
-        dev = str(g(r, "device") or "").strip()
-        if coupang and dev:
-            dev = "비검색 영역" if "비검색" in dev else "검색 영역" if "검색" in dev else dev
-        if dev:
-            dv = device.setdefault(dev, {"salesAmt": 0.0, "clkCnt": 0.0, "ccnt": 0.0, "convAmt": 0.0})
+        for kind in ("device", "media", "hour", "region"):
+            v = str(g(r, kind) or "").strip()
+            if not v or v == "-":
+                continue
+            if kind == "device" and coupang:
+                v = "비검색 영역" if "비검색" in v else "검색 영역" if "검색" in v else v
+            if kind == "hour":          # '00시~01시', '0', '00' → '0'
+                m = re.match(r"\s*(\d{1,2})", v)
+                if not m:
+                    continue
+                v = str(int(m.group(1)))
+            dv = segments.setdefault(kind, {}).setdefault(v, {"salesAmt": 0.0, "clkCnt": 0.0, "ccnt": 0.0, "convAmt": 0.0})
             dv["salesAmt"] += cost; dv["clkCnt"] += clk; dv["ccnt"] += rec["conv"]; dv["convAmt"] += sales
     level = "keyword" if "keyword" in col else "adgroup"
-    return {"items": items, "daily": daily, "device": device, "level": level, "vatIncluded": vat_included,
+    return {"items": items, "daily": daily, "segments": segments, "level": level, "vatIncluded": vat_included,
             "platform": "coupang" if coupang else "naver", "hasDirect": "sales" in col and "allSales" in col,
             "columns": sorted(col)}
 
@@ -291,6 +303,34 @@ def concentration(items) -> dict | None:
     return {"top5Share": round(sum(it.cost for it in top) / total, 3), "count": len(items)}
 
 
+def media_leak(raw: dict[str, dict], s: Settings) -> list[dict]:
+    """콘텐츠·파트너 매체(블로그·카페·제휴 사이트 등)에서 돈은 나가는데 전환이 한 건도 없을 때."""
+    out = []
+    total = sum(to_num(v["salesAmt"]) for v in raw.values()) or 1
+    for name, v in raw.items():
+        cost = to_num(v["salesAmt"]) * (1.1 if s.vat else 1)
+        if to_num(v["convAmt"]) <= 0 and to_num(v["clkCnt"]) >= 30 and to_num(v["salesAmt"]) / total >= 0.03 \
+                and re.search(r"콘텐츠|파트너|블로그|카페|제휴|content", name, re.I):
+            out.append({"type": "media", "title": f"매체: '{name}'에서 매출 0",
+                        "detail": f"클릭 {round(to_num(v['clkCnt'])):,}회, 광고비 {won(cost)}를 썼지만 전환이 없습니다. "
+                                  "광고그룹 설정 → 매체에서 빼는 것을 검토하세요."})
+    return out
+
+
+def low_ctr_keywords(items) -> list[dict]:
+    """노출은 많은데 클릭이 유난히 적은 키워드 — 광고 문구가 검색 의도와 안 맞거나 순위가 너무 낮음.
+    비용은 거의 안 들지만 품질지수를 깎아 다른 키워드 단가까지 올림."""
+    imp = sum(it.imp for it in items)
+    clk = sum(it.clk for it in items)
+    if imp < 5000 or not clk:
+        return []
+    avg = clk / imp
+    out = [{"name": it.name, "group": it.adgroup, "imp": round(it.imp), "ctr": round(it.clk / it.imp, 4),
+            "rank": round(it.rank, 1)}
+           for it in items if it.imp >= 2000 and it.clk / it.imp < avg * 0.3]
+    return sorted(out, key=lambda x: -x["imp"])[:8]
+
+
 def first_actions(a: dict) -> list[str]:
     """보고서 맨 위 '가장 먼저 할 일' — 돈이 큰 순서로 최대 3개."""
     acts = []   # (금액, 문장)
@@ -353,9 +393,22 @@ def consult(report_path, margin: float, *, organic: float = 0, name: str = "", t
     if result["mode"] == "profit":
         if len(daily) >= 7:
             insights += segment_insights(weekday_rows(daily, s), "weekday", s)
-        if rep["device"]:
-            kind = "placement" if rep["platform"] == "coupang" else "device"
-            insights += segment_insights(breakdown_rows(rep["device"], s, kind), kind, s)
+        for kind, raw in rep["segments"].items():
+            shown_kind = "placement" if kind == "device" and rep["platform"] == "coupang" else kind
+            found = segment_insights(breakdown_rows(raw, s, shown_kind), shown_kind, s)
+            if kind == "media":      # 네이버는 매체별 가중치가 없음 → 광고그룹 '매체 설정'에서 끄기
+                for x in found:
+                    x["detail"] = re.sub(r"네이버 광고 매체 입찰 가중치를 .*추천합니다\.",
+                                         "광고그룹 설정 → 매체에서 이 매체(특히 콘텐츠·파트너 매체)를 빼는 것을 검토하세요.", x["detail"])
+                    x["detail"] = re.sub(r"매체 입찰 가중치를 .*올려볼 만합니다\.", "이 매체는 유지하세요.", x["detail"])
+            if kind == "region":
+                for x in found:
+                    x["detail"] = re.sub(r"네이버 광고 지역 입찰 가중치를 .*추천합니다\.",
+                                         "광고그룹 설정 → 지역에서 이 지역을 빼거나 따로 낮은 입찰 그룹으로 나누는 것을 검토하세요.", x["detail"])
+            insights += found
+    if not any(x["type"] == "media" for x in insights) and "media" in rep["segments"]:
+        insights += media_leak(rep["segments"]["media"], s)
+    low_ctr = low_ctr_keywords(result["items"])
     if rep["platform"] == "coupang":     # 쿠팡에는 요일·지면 입찰 가중치 기능이 없음 → 예산·지면 설정으로 안내
         for x in insights:
             x["detail"] = (x["detail"].replace("네이버 광고 ", "")
@@ -395,7 +448,7 @@ def consult(report_path, margin: float, *, organic: float = 0, name: str = "", t
                     "profit": round(it.profit)}
                    for it in result["items"] if it.cost > 0 and it.profit < 0
                    and it.extra.get("shownSales", 0) / it.cost >= be > it.real_roas]
-    out = {"platform": rep["platform"], "hasDirect": rep["hasDirect"],
+    out = {"lowCtr": low_ctr if rep["platform"] == "naver" else [], "platform": rep["platform"], "hasDirect": rep["hasDirect"],
            "shownSales": round(shown), "fakeShare": round(1 - t["sales"] / shown, 3) if shown and rep["hasDirect"] else 0,
            "hiddenLoss": sorted(hidden_loss, key=lambda x: x["profit"])[:10],
            "sales1": round(sum(a["sales1"] for a in rep["items"].values())),"brand": brand_split(result["items"], words), "trend": trend(daily, s), "tail": long_tail(result["items"]),
@@ -435,6 +488,9 @@ def to_markdown(a: dict) -> str:
             L.append(f"- 이 중 **광고한 그 상품이 실제로 팔린 매출은 {won(t['sales'])}** — 나머지 {pct(a['fakeShare'])}는 "
                      + ("다른 상품 구매·클릭 후 며칠 지난 구매까지 광고 덕으로 잡힌 '허수'입니다" if cp else
                         "광고를 본 뒤 나중에 다른 경로로 산 '간접 전환'이라 광고 효과로 보기 어렵습니다"))
+        elif not cp and not a.get("hasDirect"):
+            L.append("- ⚠️ 이 보고서의 전환매출에는 '간접 전환'(광고를 본 뒤 며칠 지나 다른 경로로 산 것)이 섞여 있어 실제보다 좋게 보일 수 "
+                     "있습니다. 보고서에 '직접전환매출액' 열을 넣어 다시 받으면 더 정확해집니다.")
         elif cp and not a.get("hasDirect"):
             L.append("- ⚠️ 보고서에 '직접 전환매출' 열이 없어 쿠팡 표시 매출(허수 포함)로 계산했습니다. 실제는 이보다 나쁩니다.")
         L += [
@@ -503,8 +559,14 @@ def to_markdown(a: dict) -> str:
               "평균 1위 근처인데 손해인 키워드입니다. 2~3위로 내리면 클릭은 조금 줄지만 클릭 단가는 크게 내려가는 경우가 많습니다.", "",
               "| 키워드 | 평균 순위 | 클릭 단가 | 광고비 | 실제 이익 |", "|---|---:|---:|---:|---:|"]
         L += [f"| {r['name']} | {r['rank']}위 | {won(r['cpc'])} | {won(r['cost'])} | {won(r['profit'])} |" for r in a["rankPremium"]] + [""]
+    if a.get("lowCtr"):
+        L += ["## 노출은 많은데 클릭이 거의 없는 키워드", "",
+              "돈은 거의 안 들지만, 네이버가 '광고 품질이 낮다'고 보고 품질지수(광고 품질 점수)를 깎습니다. "
+              "품질지수가 낮으면 같은 순위에도 클릭 단가가 비싸집니다. 광고 문구에 이 키워드를 넣거나, 맞지 않으면 빼세요.", "",
+              "| 키워드 | 그룹 | 노출 | 클릭률 | 평균 순위 |", "|---|---|---:|---:|---:|"]
+        L += [f"| {x['name']} | {x['group']} | {x['imp']:,} | {x['ctr'] * 100:.2f}% | {x['rank'] or '-'} |" for x in a["lowCtr"]] + [""]
     if a["insights"]:
-        L += [f"## 요일·{'노출 지면' if cp else '기기'}", ""] + [f"- **{x['title']}** — {x['detail']}" for x in a["insights"]] + [""]
+        L += [f"## 요일·{'노출 지면' if cp else '기기·매체·시간대'}", ""] + [f"- **{x['title']}** — {x['detail']}" for x in a["insights"]] + [""]
     if a["negatives"]:
         L += ["## 제외 키워드 후보 (실제 검색어)", "", "| 검색어 | 클릭 | 광고비 | 이유 |", "|---|---:|---:|---|"]
         L += [f"| {n['term']} | {n['clk']:,} | {won(n['cost'])} | {n['reason']} |" for n in a["negatives"][:20]] + [""]
