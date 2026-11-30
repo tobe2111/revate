@@ -37,7 +37,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from ai import write_comment                      # noqa: E402
 from calibrate import tune                         # noqa: E402
 from channels import attach as attach_channels, fetch_store   # noqa: E402
-from analyze import Settings, rule_summary         # noqa: E402
+from analyze import Settings, rule_summary, won    # noqa: E402
 from collect import PERIOD_DAYS, add_baseline, build_monthly, build_report, previous_month   # noqa: E402
 from mailer import (Mailer, build_html, build_monthly_html, build_monthly_text,  # noqa: E402
                     build_text, message)
@@ -160,8 +160,9 @@ def main() -> None:
     else:
         targets = clients[:3]   # 미리보기: 앞의 3곳만 분석
 
+    acts: list[dict] = []
     if dash:
-        auto_tune(dash, configs, today)
+        acts = auto_tune(dash, configs, today)
 
     only = {x.strip() for x in os.environ.get("ONLY", "").split(",") if x.strip()}
     if only:
@@ -219,6 +220,10 @@ def main() -> None:
                 auto_line = run_autopilot(dash, client["id"])
                 if auto_line:
                     lines = [auto_line] + list(lines)
+            if today.weekday() == 0:                               # 월요일: 주간 마케터 보고를 맨 위에
+                wk = weekly_lines(acts, client["id"], today)
+                if wk:
+                    lines = wk + list(lines)
             link = f"{dash.url}/ads/r/{conf.get('token', '')}"
             emails = [e.strip() for e in str(conf.get("email", "")).replace(";", ",").split(",") if e.strip()]
             if mode == "test":
@@ -283,13 +288,14 @@ def main() -> None:
         sys.exit(1)
 
 
-def auto_tune(dash, configs: dict, today: dt.date) -> None:
-    """실행한 조치의 결과로 고객사별 판정 기준을 다듬습니다. 실패해도 리포트는 계속."""
-    try:
-        acts = dash.actions((today - dt.timedelta(days=120)).isoformat())
-    except Exception as e:  # noqa: BLE001
-        log(f"기준값 자동 조정 건너뜀 ({type(e).__name__})")
-        return
+def auto_tune(dash, configs: dict, today: dt.date, acts: list[dict] | None = None) -> list[dict]:
+    """실행한 조치의 결과로 고객사별 판정 기준을 다듬습니다. 실패해도 리포트는 계속. 읽은 조치 목록을 돌려줌."""
+    if acts is None:
+        try:
+            acts = dash.actions((today - dt.timedelta(days=120)).isoformat())
+        except Exception as e:  # noqa: BLE001
+            log(f"기준값 자동 조정 건너뜀 ({type(e).__name__})")
+            return []
     by_client: dict[str, list[dict]] = {}
     for a in acts:
         by_client.setdefault(str(a.get("customerId")), []).append(a)
@@ -306,6 +312,33 @@ def auto_tune(dash, configs: dict, today: dt.date) -> None:
             except Exception as e:  # noqa: BLE001
                 log(f"기준값 저장 실패 ({type(e).__name__})")
     log(f"기준값 자동 조정: 측정된 조치 {sum(1 for a in acts if a.get('after'))}건, 조정된 고객 {changed}곳")
+    return acts
+
+
+OP_NAMES = {"bid_down": "입찰가 낮춤", "bid_up": "입찰가 올림", "off": "끄기", "negative": "제외 키워드", "add_keyword": "새 키워드",
+            "add_ad": "새 문구", "budget_up": "예산 올림"}
+
+
+def weekly_lines(acts: list[dict], cid: str, today: dt.date) -> list[str]:
+    """월요일 '주간 마케터 보고': 지난 7일 한 조치와, 효과를 잰 조치들의 실제 결과. 할 말이 없으면 []."""
+    mine = [a for a in acts if str(a.get("customerId")) == str(cid)]
+    since = (today - dt.timedelta(days=7)).isoformat()
+    week = [a for a in mine if str(a.get("doneAt", ""))[:10] >= since]
+    out = []
+    if week:
+        cnt: dict[str, int] = {}
+        for a in week:
+            k = OP_NAMES.get(a.get("action"), "기타")
+            cnt[k] = cnt.get(k, 0) + 1
+        out.append(f"[주간 보고] 지난 7일 조치 {len(week)}개 — " + ", ".join(f"{k} {v}" for k, v in sorted(cnt.items(), key=lambda kv: -kv[1])))
+    measured = [a for a in mine if a.get("after") and a.get("before")]
+    if measured:
+        gain = sum(float(a["after"].get("profitPerDay", 0)) - float(a["before"].get("profitPerDay", 0)) for a in measured)
+        saved = sum(float(a["before"].get("costPerDay", 0)) - float(a["after"].get("costPerDay", 0)) for a in measured)
+        out.append(f"[주간 보고] 효과를 잰 조치 {len(measured)}개: 하루 이익 {'+' if gain >= 0 else '−'}{won(abs(gain))}"
+                   f" (한 달이면 약 {won(abs(gain) * 30)} {'더 남음' if gain >= 0 else '줄어듦'})"
+                   + (f", 하루 광고비 {won(saved)} 절약" if saved > 0 else ""))
+    return out
 
 
 AUTOPILOT_TASKS = (("undo", "역효과 난 조치 되돌림"), ("bids", "입찰가 조정"), ("abtest", "진 광고 문구 끔"),
