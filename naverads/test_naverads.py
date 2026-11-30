@@ -1496,6 +1496,46 @@ class ConsultTest(unittest.TestCase):
             res2 = consult(self._csv(tmp, "g2.csv", only_total), 25)
         self.assertIn("구매완료 전환매출액'을 추가해", to_markdown(res2))
 
+    def test_names_cannot_break_tables(self):
+        import tempfile
+        from consult import consult, to_markdown
+        rows = self._report_rows()
+        for r in rows[3:-1]:
+            if r[2] == "침대 공짜":
+                r[2] = "침대|공짜\n특가"
+        with tempfile.TemporaryDirectory() as tmp:
+            md = to_markdown(consult(self._csv(tmp, "r.csv", rows), 25))
+        for line in md.splitlines():
+            if line.startswith("| 침대"):
+                self.assertEqual(line.count("|"), 9)          # 8칸 표 — 칸이 밀리지 않음
+
+    def test_fuzz_messy_reports_never_crash(self):
+        """제멋대로 생긴 보고서 150개 — 설명하는 오류(SystemExit)로 멈추거나 분석되거나, 둘 중 하나여야 함."""
+        import random
+        import tempfile
+        from consult import combined_markdown, consult_many, md_to_html
+        heads = {"nav": ["캠페인", "광고그룹", "키워드", "일별", "PC/모바일 매체", "매체이름", "시간대", "캠페인유형",
+                         "노출수", "클릭수", "총비용(VAT포함,원)", "전환수", "전환매출액(원)", "직접전환매출액(원)", "평균노출순위"],
+                 "gfa": ["일자", "캠페인", "광고그룹", "소재", "연령", "성별", "게재위치", "노출", "클릭", "총비용",
+                         "총 전환매출액", "구매완료 전환매출액", "장바구니 전환 매출액", "조회 후 전환매출"],
+                 "cp": ["날짜", "캠페인명", "광고집행 상품명", "광고 노출 지면", "키워드", "노출수", "클릭수", "광고비",
+                        "총 전환매출액(14일)", "직접 전환매출액(14일)"]}
+        junk = ["", "-", "NaN", "1e300", -5, "1,234원", "침대|중고", "합계 계산기", "00시~01시", "2026.11.03.", None]
+        with tempfile.TemporaryDirectory() as tmp:
+            for seed in range(150):
+                rnd = random.Random(seed)
+                kind = rnd.choice(sorted(heads))
+                cols = [c for c in heads[kind] if rnd.random() < 0.7]
+                rows = [cols] + [[rnd.choice(junk + [rnd.randint(0, 9999)]) for _ in cols] for _ in range(rnd.randint(0, 30))]
+                path = self._csv(tmp, f"{seed}.csv", [["" if c is None else c for c in r] for r in rows], enc="utf-8")
+                try:
+                    res = consult_many([path], 25)
+                    md_to_html(combined_markdown(res), "t")
+                    for r in res:
+                        self.assertLess(abs(r["totals"]["cost"]), 1e13)
+                except SystemExit:
+                    pass
+
     def test_missing_columns_explains(self):
         import tempfile
         from consult import consult

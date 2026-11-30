@@ -131,6 +131,11 @@ def num(v) -> float:
     return to_num(v)
 
 
+def clean(v) -> str:
+    """이름 칸: 표를 깨는 '|'·줄바꿈을 없애고 너무 긴 이름은 자름."""
+    return re.sub(r"\s+", " ", str(v or "").replace("|", "/")).strip()[:120]
+
+
 def norm(h) -> str:
     return re.sub(r"\s+", "", str(h or "")).replace("（", "(").replace("）", ")").lower()
 
@@ -245,9 +250,9 @@ def load_report(path, platform: str | None = None) -> dict:
         rec = {"imp": imp, "clk": clk, "cost": cost, "conv": num(g(r, "conv")), "sales": sales,
                "allSales": all_sales,
                "rankW": num(g(r, "rank")) * imp, "sales1": num(g(r, "sales1"))}
-        camp = str(g(r, "campaign") or "").strip() or "(캠페인 없음)"
-        grp = str(g(r, "adgroup") or "").strip() or "(광고그룹 없음)"
-        kw = str(g(r, "keyword") or "").strip()
+        camp = clean(g(r, "campaign")) or "(캠페인 없음)"
+        grp = clean(g(r, "adgroup")) or "(광고그룹 없음)"
+        kw = clean(g(r, "keyword"))
         if coupang and kw in ("", "-"):
             kw = f"{grp} · 비검색 영역"
         key = (camp, grp, kw or grp)
@@ -261,7 +266,7 @@ def load_report(path, platform: str | None = None) -> dict:
             for k in dd:
                 dd[k] += rec[k]
         for kind in ("device", "media", "hour", "region", "age", "gender"):
-            v = str(g(r, kind) or "").strip()
+            v = clean(g(r, kind))
             if not v or v == "-":
                 continue
             if kind == "device" and coupang:
@@ -289,7 +294,7 @@ def load_terms(path: str) -> list[dict]:
         if not r or is_total_row(r):
             continue
         g = lambda k: r[col[k]] if k in col and col[k] < len(r) else None
-        term = str(g("term") or "").strip()
+        term = clean(g("term"))
         if term:
             out.append({"term": term, "adgroup": str(g("adgroup") or "").strip(), "campaign": str(g("campaign") or "").strip(),
                         "clk": num(g("clk")), "imp": num(g("imp")), "cost": num(g("cost"))})
