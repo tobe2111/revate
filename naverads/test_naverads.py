@@ -1430,6 +1430,51 @@ class ConsultTest(unittest.TestCase):
         self.assertEqual([x["name"] for x in res["lowCtr"]], ["침대"])
         self.assertIn("품질지수", to_markdown(res))
 
+    def _gfa_rows(self):
+        rows = [["일자", "캠페인", "광고그룹", "소재", "연령", "성별", "노출", "클릭", "총비용",
+                 "클릭 후 전환수", "클릭 후 전환매출", "조회 후 전환매출"]]
+        for d in range(14):
+            day = f"2026-11-{d + 1:02d}"
+            rows.append([day, "ADVoost 쇼핑", "자동", "침대 이미지A", "25-34", "여성", 20000, 120, 30000, 2, 220000, 300000])
+            rows.append([day, "리타겟팅", "방문자", "매트리스 영상", "45-54", "남성", 15000, 80, 25000, 0, 0, 400000])
+        return rows
+
+    def test_gfa_click_through_only(self):
+        import tempfile
+        from consult import consult, to_markdown
+        with tempfile.TemporaryDirectory() as tmp:
+            res = consult(self._csv(tmp, "g.csv", self._gfa_rows()), 25)
+        self.assertEqual(res["platform"], "gfa")
+        self.assertEqual(res["totals"]["sales"], 14 * 220000)                  # 인정 = 클릭 후 전환만
+        self.assertEqual(res["shownSales"], 14 * (220000 + 300000 + 400000))  # 화면 = 클릭 후 + 조회 후
+        self.assertEqual({x["type"] for x in res["types"]}, {"ADVoost", "GFA"})
+        by = {i["name"]: i for i in res["items"]}
+        self.assertIn(by["매트리스 영상"]["verdict"], ("중단 검토", "감액"))
+        self.assertIn("소재", by["매트리스 영상"]["action"] + by["매트리스 영상"]["action"].replace("입찰가", "소재"))
+        self.assertIn("매트리스 영상", [h["name"] for h in res["hiddenLoss"]])   # 조회 후 전환 때문에 좋아 보였던 소재
+        md = to_markdown(res)
+        self.assertIn("조회 후 전환", md)
+        self.assertIn("ADVoost", md)
+        self.assertNotIn("입찰 가중치", md)                                    # GFA 엔 가중치가 없음
+
+    def test_naver_ad_types_and_combined_channels(self):
+        import tempfile
+        from consult import combined_markdown, consult_many
+        rows = self._report_rows()[:-1]
+        rows[2].append("캠페인유형")
+        for r in rows[3:]:
+            r.append("쇼핑검색" if r[2] == "침대 공짜" else "파워링크")
+        with tempfile.TemporaryDirectory() as tmp:
+            n = self._csv(tmp, "n.csv", rows)
+            g = self._csv(tmp, "g.csv", self._gfa_rows())
+            res = consult_many([g, n], 25, name="우리가구")
+        self.assertEqual([r["platform"] for r in res], ["naver", "gfa"])
+        self.assertEqual({x["type"] for x in res[0]["types"]}, {"파워링크", "쇼핑검색"})
+        md = combined_markdown(res)
+        self.assertIn("채널별 한눈에", md)
+        self.assertIn("## 우리가구 님 네이버 검색광고 무료 진단", md)
+        self.assertIn("쇼핑검색은 키워드를 직접 고르지 않아", md)
+
     def test_missing_columns_explains(self):
         import tempfile
         from consult import consult
