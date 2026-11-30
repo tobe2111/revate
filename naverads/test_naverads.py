@@ -1066,6 +1066,62 @@ class FuzzTest(unittest.TestCase):
         self.assertEqual(to_num(" 1,200 "), 1200.0)
 
 
+class AccountsTest(unittest.TestCase):
+    """대행사 키 하나 / 광고 계정마다 키 / 둘 다."""
+
+    def make(self, linked):
+        made = []
+
+        class Api(FakeAPI):
+            def __init__(self, key, sec, cid):
+                super().__init__()
+                self.key, self.cid = key, cid
+                made.append(self)
+
+            def clients(self):
+                return linked
+        return Api, made
+
+    def test_agency_key_with_clients(self):
+        from accounts import load_accounts
+        Api, made = self.make([{"id": "111", "name": "샵1", "loginId": "s1"}])
+        acc = load_accounts({"NAVER_API_KEY": "k", "NAVER_SECRET_KEY": "s", "NAVER_CUSTOMER_ID": "9"}, make=Api)
+        self.assertEqual([c["id"] for c in acc.clients], ["111"])
+        self.assertIs(acc.api_for("111"), made[0])
+
+    def test_empty_links_means_own_account(self):
+        from accounts import load_accounts
+        Api, _ = self.make([])
+        acc = load_accounts({"NAVER_API_KEY": "k", "NAVER_SECRET_KEY": "s", "NAVER_CUSTOMER_ID": "2345678"}, make=Api)
+        self.assertEqual([c["id"] for c in acc.clients], ["2345678"])
+        self.assertTrue(any("하나만" in n for n in acc.notes))
+
+    def test_per_account_keys(self):
+        from accounts import load_accounts
+        Api, made = self.make([])
+        raw = json.dumps([{"name": "가게A", "customerId": "111", "apiKey": "ka", "secret": "sa"},
+                          {"name": "가게B", "customerId": "222", "apiKey": "kb", "secret": "sb"},
+                          {"name": "빠짐", "customerId": "333"}])
+        acc = load_accounts({"NAVER_ACCOUNTS": raw}, make=Api)
+        self.assertEqual([(c["id"], c["name"]) for c in acc.clients], [("111", "가게A"), ("222", "가게B")])
+        self.assertEqual(acc.api_for("222").key, "kb")
+        self.assertTrue(any("3번째" in n for n in acc.notes))
+        self.assertNotIn("sb", " ".join(acc.notes))                    # 키 값은 남기지 않음
+
+    def test_both_and_bad_json(self):
+        from accounts import load_accounts
+        Api, made = self.make([{"id": "111", "name": "", "loginId": ""}])
+        acc = load_accounts({"NAVER_API_KEY": "k", "NAVER_SECRET_KEY": "s", "NAVER_CUSTOMER_ID": "9",
+                             "NAVER_ACCOUNTS": json.dumps([{"name": "가게A", "customerId": "111", "apiKey": "ka", "secret": "sa"}])},
+                            make=Api)
+        self.assertEqual([(c["id"], c["name"]) for c in acc.clients], [("111", "가게A")])
+        self.assertEqual(acc.api_for("111").key, "ka")                 # 계정 키가 우선
+        self.assertTrue(load_accounts({"NAVER_ACCOUNTS": "[깨짐", "NAVER_API_KEY": "k", "NAVER_SECRET_KEY": "s",
+                                       "NAVER_CUSTOMER_ID": "9"}, make=Api).notes)
+        with self.assertRaises(SystemExit):
+            load_accounts({}, make=Api)
+
+
 class WatchTest(unittest.TestCase):
     def api(self, today_cost, today_clk, biz=1_000_000):
         class Api(FakeAPI):
