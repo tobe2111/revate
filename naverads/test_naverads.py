@@ -971,6 +971,18 @@ class OptimizeTest(unittest.TestCase):
         self.assertEqual(got["침대 쿠션"]["kind"], "review")
         self.assertEqual(got["중고 침대 매입"]["kind"], "review")      # '중고'는 업체가 사는 말 → 자동 등록 대상(junk)이 아님
 
+    def test_ab_tests_keep_loser_that_sells_more(self):
+        from optimize import ab_tests
+        win = {"adId": "nad-w", "adgroupId": "g1", "adgroup": "g", "campaign": "c", "headline": "자극적 제목",
+               "imp": 10000, "clk": 500, "conv": 2, "sales": 100000}
+        lose = {"adId": "nad-l", "adgroupId": "g1", "adgroup": "g", "campaign": "c", "headline": "정직한 제목",
+                "imp": 10000, "clk": 300, "conv": 6, "sales": 400000}
+        self.assertEqual(ab_tests([win, lose]), [])                     # 덜 눌려도 더 팔면 끄지 않음
+        poor = {**lose, "conv": 1, "sales": 30000}
+        self.assertEqual([x["loserAdId"] for x in ab_tests([win, poor])], ["nad-l"])
+        nosale = {**lose, "conv": 0, "sales": 0}
+        self.assertEqual([x["loserAdId"] for x in ab_tests([win, nosale])], ["nad-l"])
+
     def test_ab_tests_do_not_mix_same_named_groups(self):
         from optimize import ab_tests
         ads = [{"adId": "a", "adgroup": "기본 그룹", "adgroupId": "grp-1", "campaign": "c1", "headline": "A", "imp": 5000, "clk": 300},
@@ -1068,6 +1080,9 @@ class ReviewFixesTest(unittest.TestCase):
         hourly = {"c": {f"{h:02d}": {"impCnt": 1} for h in range(9, 17)}}
         self.assertEqual(budget_exhaustion(camps, hourly, {"c": 8500}, {}), [])        # 85% 사용 → 아직 아님
         self.assertEqual(len(budget_exhaustion(camps, hourly, {"c": 9500}, {})), 1)
+        self.assertFalse(budget_exhaustion(camps, hourly, {"c": 9500}, {})[0]["steady"])            # 7일 자료 없음
+        self.assertFalse(budget_exhaustion(camps, hourly, {"c": 9500}, {}, {"c": 4000})[0]["steady"])  # 어제만 반짝
+        self.assertTrue(budget_exhaustion(camps, hourly, {"c": 9500}, {}, {"c": 9000})[0]["steady"])   # 늘 모자람
 
     def test_no_noop_bid_suggestion(self):
         from collect import suggest_bids

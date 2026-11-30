@@ -15,6 +15,7 @@ from naver_api import NaverAdsError, to_num
 BID_GRID = (0.7, 0.85, 1.0, 1.15, 1.3)
 MAX_BID_OPT = 60          # 고객사당 입찰가 최적화할 키워드 수 (호출 수 제한)
 LOW_QI = 3                # 품질지수(1~7 막대) 이 이하면 낮음
+BUDGET_STEADY_SHARE = 0.8  # 최근 7일 하루 평균이 예산의 이 비율 이상이면 '늘 모자람'
 BUDGET_STOP_HOUR = 21     # 이 시각 전에 광고가 멈췄으면 '예산 소진'
 
 
@@ -128,7 +129,9 @@ def optimize_bids(api, cid: str, items: list[Item], s: Settings, diagnostics: li
 
 # ───────── 2. 예산 소진 ─────────
 def budget_exhaustion(campaigns: list[dict], hourly: dict[str, dict[str, dict]], yesterday_cost: dict[str, float],
-                      camp_verdict: dict[str, str]) -> list[dict]:
+                      camp_verdict: dict[str, str], week_avg: dict[str, float] | None = None) -> list[dict]:
+    """어제 예산이 저녁 전에 바닥난 캠페인. steady = 최근 7일 하루 평균도 예산의 80% 이상 (하루 반짝이 아니라 늘 모자람).
+    자동 운영은 steady 인 것만 예산을 올림 — 휴일 하루 몰린 것으로 예산을 영영 올리지 않게."""
     out = []
     for c in campaigns:
         cid = c.get("nccCampaignId")
@@ -144,8 +147,11 @@ def budget_exhaustion(campaigns: list[dict], hourly: dict[str, dict[str, dict]],
             v = camp_verdict.get(cid, "")
             rec = ("이 캠페인은 이익이 나고 있어 하루 예산을 늘리는 것을 추천합니다." if v in ("증액", "유지")
                    else "이익이 나지 않는 캠페인이라 예산을 늘리기보다 키워드부터 정리하세요.")
+            avg = (week_avg or {}).get(cid)
+            steady = avg is not None and avg >= budget * BUDGET_STEADY_SHARE
             out.append({"campaignId": cid, "campaign": c.get("name", ""), "budget": round(budget),
-                        "spent": round(spent), "stopHour": last + 1, "verdict": v,
+                        "spent": round(spent), "stopHour": last + 1, "verdict": v, "steady": steady,
+                        "weekAvg": round(avg) if avg is not None else None,
                         "title": f"'{c.get('name', '')}' 예산이 {last + 1}시쯤 바닥남",
                         "detail": f"하루 예산 {won(budget)} 중 {won(spent)} 사용 후 {last + 1}시 이후 광고가 꺼졌습니다. "
                                   f"저녁 시간 손님을 놓치고 있습니다. {rec}"})
@@ -225,6 +231,15 @@ def positive_candidates(terms: list[dict], items: list[dict], group_names: dict[
 
 
 # ───────── 5. 광고 문구 A/B 판정 ─────────
+def _sells_better(lose: dict, win: dict) -> bool:
+    """진 문구가 노출 1회당 매출(없으면 전환 수)이 이긴 문구 이상이면 True. 전환이 하나도 없으면 비교 안 함."""
+    key = "sales" if (lose.get("sales") or win.get("sales")) else "conv"
+    lv, wv = lose.get(key) or 0, win.get(key) or 0
+    if not lv:
+        return False
+    return lv / lose["imp"] >= wv / win["imp"]
+
+
 def ab_tests(ads: list[dict]) -> list[dict]:
     """같은 광고그룹의 문구끼리 클릭률을 비교 (두 비율 z 검정, 95% 신뢰). 확실히 진 문구는 끄기 추천."""
     by: dict[str, list[dict]] = {}
@@ -242,6 +257,10 @@ def ab_tests(ads: list[dict]) -> list[dict]:
             p = (x1 + x2) / (n1 + n2)
             se = math.sqrt(p * (1 - p) * (1 / n1 + 1 / n2)) if 0 < p < 1 else 0
             z = (x1 / n1 - x2 / n2) / se if se else 0
+            # 클릭률만 보면 '눌리기만 하고 안 팔리는' 자극적인 문구가 이김. 진 문구가 노출당 전환(매출)이
+            # 같거나 더 많으면 끄지 않음 — 목표는 클릭이 아니라 이익.
+            if _sells_better(lose, win):
+                continue
             if z >= 1.96 and n2 >= 500:
                 out.append({"adgroup": win["adgroup"], "adgroupId": win.get("adgroupId", ""), "campaign": win["campaign"], "winner": win["headline"],
                             "winnerCtr": round(x1 / n1, 4), "loserAdId": lose["adId"], "loser": lose["headline"],

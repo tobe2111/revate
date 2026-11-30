@@ -26,6 +26,7 @@ LAG_DAYS = 2              # 전환이 늦게 잡히는 최근 일수
 #   correct: 최근 2일도 쓰되, 그 계정에서 최근 며칠 클릭당 매출이 평소보다 덜 잡힌 비율만큼 보정
 #   exclude: 최근 2일을 판정에서 뺌   none: 아무것도 안 함
 LAG_MODE = "correct"
+BUDGET_WEEK = 7           # 예산이 '늘 모자란지' 볼 최근 일수
 SEARCH_TERM_DAYS = 3      # 검색어 보고서를 볼 최근 일수
 TABLE_LIMIT = 300         # 보고서에 담을 최대 줄 수 (광고비 큰 순)
 
@@ -331,6 +332,8 @@ def _extras(api, cid, s, result, daily, camp_name, group_names, product_items, t
             for a in text_ads:
                 a["imp"] = to_num((ast.get(a["adId"]) or {}).get("impCnt"))
                 a["clk"] = to_num((ast.get(a["adId"]) or {}).get("clkCnt"))
+                a["conv"] = to_num((ast.get(a["adId"]) or {}).get("ccnt"))
+                a["sales"] = to_num((ast.get(a["adId"]) or {}).get("convAmt"))
             cands = low_ctr_ads(text_ads)
             # 문구를 더 잘 쓰게: 그 광고그룹에서 클릭이 많은 키워드(제목에 넣으면 품질지수↑)와 이 계정에서 잘 눌린 문구
             kws: dict[str, list] = {}
@@ -406,8 +409,10 @@ def _extras(api, cid, s, result, daily, camp_name, group_names, product_items, t
             hourly = api.stats_breakdown_by_id(cid, ids, day, day, "hh24")
             ycost = {k: to_num(v.get("salesAmt"))        # 하루 예산과 같은 기준(부가세 빼고)으로 비교
                      for k, v in api.stats(cid, ids, day, day).items()}
+            wk = (until_date - dt.timedelta(days=BUDGET_WEEK - 1)).isoformat()
+            week = {k: to_num(v.get("salesAmt")) / BUDGET_WEEK for k, v in api.stats(cid, ids, wk, day).items()}
             verdicts = {c.id: c.verdict for c in (camp_items or [])}
-            return budget_exhaustion(campaigns, hourly, ycost, verdicts)
+            return budget_exhaustion(campaigns, hourly, ycost, verdicts, week)
         b = soft("예산 소진 확인", budget) or []
         if b:
             out["budgetLimited"] = b
