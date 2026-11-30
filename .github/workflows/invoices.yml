@@ -19,7 +19,7 @@ jobs:
   check:
     if: github.repository == 'tobe2111/revate'
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
         with:
@@ -27,8 +27,17 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+      - name: 보안메일 여는 브라우저 준비 (사업자등록번호가 등록돼 있을 때만)
+        env:
+          BIZ_NO: ${{ secrets.BIZ_NO }}
+        run: |
+          if [ -n "$BIZ_NO" ]; then
+            pip install --quiet playwright
+            python -m playwright install --with-deps chromium > /dev/null
+          fi
       - name: 계산서 메일 확인
         env:
+          BIZ_NO: ${{ secrets.BIZ_NO }}
           SMTP_USER: ${{ secrets.SMTP_USER }}
           SMTP_PASS: ${{ secrets.SMTP_PASS }}
           MAILER_URL: ${{ secrets.MAILER_URL }}
