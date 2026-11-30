@@ -345,8 +345,12 @@ def _extras(api, cid, s, result, daily, camp_name, group_names, product_items, t
                 c["keywords"] = [i.name for i in top]
             winners = winning_ads(text_ads)
             sugg = suggest_ad_copy(cands, winners) if use_ai else {}
+            per_group: dict[str, int] = {}
+            for a in text_ads:
+                per_group[a.get("adgroupId", "")] = per_group.get(a.get("adgroupId", ""), 0) + 1
             return [{k: c.get(k, "") for k in ("adId", "adgroupId", "campaign", "adgroup", "headline", "description", "ctr", "groupCtr")}
-                    | {"suggestions": sugg.get(c["adId"], [])} for c in cands]
+                    | {"suggestions": sugg.get(c["adId"], []), "groupAds": per_group.get(c.get("adgroupId", ""), 0)}
+                    for c in cands]
         ad_copy = soft("광고 문구 분석", copy) or []
         if ad_copy:
             out["adCopy"] = ad_copy
