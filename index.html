@@ -157,7 +157,7 @@
                             <span id="sentCount" class="text-sm text-gray-500"></span>
                             <button id="invoiceCheckBtn"
                                     class="text-sm text-emerald-700 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 rounded px-3 py-1.5 transition"
-                                    title="메일함에서 국세청 세금계산서 메일을 찾아 '계산서 수령'으로 자동 표시">
+                                    title="다음 메일 청구서 함 목록을 붙여넣어 '계산서 수령'으로 한 번에 표시">
                                 <i class="fas fa-file-invoice mr-1"></i>계산서 확인
                             </button>
                             <button id="mailerBtn"
@@ -175,15 +175,38 @@
                         </div>
                     </div>
 
+                    <div id="invoicePanel" class="hidden bg-emerald-50/60 border border-emerald-200 rounded-xl p-5 mb-6">
+                        <div class="flex items-start justify-between gap-3 mb-2">
+                            <p class="text-base font-bold text-slate-800">
+                                <i class="fas fa-file-invoice mr-1.5 text-emerald-600"></i>세금계산서 확인
+                            </p>
+                            <button id="invoiceClose" class="text-slate-400 hover:text-slate-600 text-lg leading-none px-1" title="닫기">
+                                <i class="fas fa-times"></i>
+                            </button>
+                        </div>
+                        <ol class="text-sm text-slate-600 mb-3 list-decimal pl-5 space-y-0.5">
+                            <li>다음 메일(jiwon@ur-team.com)에서 <b>청구서</b> 함을 엽니다.</li>
+                            <li>목록 화면에서 <b>Ctrl+A</b>(전체 선택) → <b>Ctrl+C</b>(복사). 지난달 계산서는 날짜를 보고 자동으로 빠집니다.</li>
+                            <li>아래 칸에 붙여넣고 (Ctrl+V) [확인]을 누르면, 계산서를 발행한 회사가 <b>계산서 수령</b>으로 바뀝니다.</li>
+                        </ol>
+                        <textarea id="invoicePaste" rows="5" placeholder="예) 국세청  청구서  리스터코퍼레이션 (호자 인터내셔널->리스터코퍼레이션)"
+                                  class="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm bg-white focus:outline-none focus:ring-2 focus:ring-emerald-400"></textarea>
+                        <div class="flex items-center justify-end gap-2 mt-2">
+                            <button id="invoiceApply" class="bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-bold rounded-lg px-5 py-2">
+                                <i class="fas fa-check mr-1"></i>확인
+                            </button>
+                        </div>
+                        <div id="invoiceResult" class="text-sm mt-3"></div>
+                    </div>
+
                     <div id="mailerPanel" class="hidden bg-slate-50 border border-slate-200 rounded-xl p-5 mb-6">
                         <div class="flex items-start justify-between gap-3 mb-3">
                             <div>
                                 <p class="text-base font-bold text-slate-800">
-                                    <i class="fas fa-paper-plane mr-1.5 text-rose-500"></i>메일 자동 발송 · 계산서 확인 설정
+                                    <i class="fas fa-paper-plane mr-1.5 text-rose-500"></i>메일 자동 발송 설정
                                 </p>
                                 <p class="text-sm text-slate-500 mt-0.5">
-                                    처음 한 번만 하면 됩니다. 연결하면 [메일] 버튼을 누를 때 지메일 창 없이 바로 발송되고 (상세 내역 이미지 첨부),
-                                    [계산서 확인]으로 메일함의 세금계산서 메일을 자동으로 찾습니다.
+                                    처음 한 번만 하면 됩니다. 연결하면 [메일] 버튼을 누를 때 지메일 창 없이 바로 발송됩니다. (상세 내역 이미지 자동 첨부)
                                 </p>
                             </div>
                             <span id="mailerState" class="shrink-0 text-xs font-bold rounded-full px-2.5 py-1"></span>
@@ -351,7 +374,6 @@ function doPost(e) {
       return out({ ok: true, email: from });
     }
     if (req.action === 'send') return out(sendMail(req));
-    if (req.action === 'checkInvoices') return out(checkInvoices(req));
     return out({ ok: false, error: '알 수 없는 요청' });
   } catch (err) {
     return out({ ok: false, error: String(err) });
@@ -371,29 +393,6 @@ function sendMail(req) {
   }
   GmailApp.sendEmail(req.to, req.subject, req.body, opts);
   return { ok: true, from: opts.from || Session.getEffectiveUser().getEmail() };
-}
-
-// 메일함에서 세금계산서 메일 찾기 (정산 월 다음 달 1일 이후 받은 메일, 다음 메일에서 전달된 것 포함)
-function checkInvoices(req) {
-  // 국세청 전자세금계산서 메일: 보낸사람 '국세청', 제목 '받는회사 (발행회사->받는회사)' 형태
-  const query = '(국세청 OR hometax OR 세금계산서) after:' + req.after + ' -in:sent';
-  const msgs = [];
-  GmailApp.search(query, 0, 300).forEach(function (t) {
-    t.getMessages().forEach(function (m) {
-      const text = (m.getSubject() + ' ' + m.getFrom() + ' ' + m.getPlainBody().slice(0, 5000)).replace(/\s/g, '');
-      msgs.push({ text: text, subject: m.getSubject(), date: m.getDate().toISOString(), link: 'https://mail.google.com/mail/#all/' + t.getId() });
-    });
-  });
-  const found = {};
-  (req.accounts || []).forEach(function (a) {
-    for (var i = 0; i < a.names.length; i++) {
-      const key = String(a.names[i]).replace(/\(주\)|（주）|㈜|주식회사|\s/g, '');
-      if (key.length < 2) continue;
-      const hit = msgs.find(function (m) { return m.text.indexOf(key) >= 0; });
-      if (hit) { found[a.account] = { subject: hit.subject, date: hit.date, link: hit.link, matched: a.names[i] }; break; }
-    }
-  });
-  return { ok: true, found: found, scanned: msgs.length };
 }
 </script>
 
@@ -1741,45 +1740,89 @@ function checkInvoices(req) {
         });
         renderMailerState();
 
-        // ----- 세금계산서 확인: 메일함에서 '세금계산서' 메일을 찾아 회사 이름과 맞으면 '계산서 수령' 표시 -----
-        document.getElementById('invoiceCheckBtn').addEventListener('click', async e => {
+        // ----- 세금계산서 확인: 다음 메일 '청구서' 함 목록을 붙여넣으면 발행 회사를 찾아 '계산서 수령' 표시 -----
+        // 국세청 메일 제목 형태: "리스터코퍼레이션 (호자 인터내셔널->리스터코퍼레이션)"  → 괄호 안 화살표 앞이 발행 회사
+        const invoicePanel = document.getElementById('invoicePanel');
+        document.getElementById('invoiceCheckBtn').addEventListener('click', () => {
+            invoicePanel.classList.toggle('hidden');
+            if (!invoicePanel.classList.contains('hidden')) {
+                document.getElementById('invoiceResult').innerHTML = '';
+                document.getElementById('invoicePaste').focus();
+            }
+        });
+        document.getElementById('invoiceClose').addEventListener('click', () => invoicePanel.classList.add('hidden'));
+
+        function normCompany(n) {
+            return String(n || '').replace(/\(주\)|（주）|㈜|주식회사|\(유\)|유한회사|\s/g, '').toLowerCase();
+        }
+
+        // 붙여넣은 목록에서 발행 회사 이름 뽑기
+        //  - 국세청: "리스터코퍼레이션 (호자 인터내셔널->리스터코퍼레이션)"
+        //  - 팝빌 등: "[애드서포터]에서 전자세금계산서가 발행 되었습니다."
+        // 메일 아래 줄의 날짜(26.09.30 형식)가 cutoff 이전이면 지난 달 계산서로 보고 제외 (시간만 있으면 오늘 메일)
+        function parseInvoiceIssuers(text, cutoff) {
+            const found = new Map();   // 발행회사 → 날짜
+            let pending = [];
+            const flush = date => {
+                pending.forEach(n => { if (!date || !cutoff || date >= cutoff) found.set(n, date); });
+                pending = [];
+            };
+            text.split('\n').forEach(raw => {
+                const line = raw.trim();
+                const d = line.match(/^(\d{2})\.(\d{2})\.(\d{2})(\s|$)/);
+                if (d) { flush('20' + d[1] + '/' + d[2] + '/' + d[3]); return; }
+                if (/^\d{1,2}:\d{2}$/.test(line)) { flush(null); return; }
+                const names = [];
+                let m;
+                const re1 = /\s\((.+?)\s*->/g;
+                while ((m = re1.exec(' ' + line)) !== null) names.push(m[1].trim());
+                const re2 = /\[([^\[\]]+)\]\s*에서\s*전자\s*\(?세금\)?\s*계산서/g;
+                while ((m = re2.exec(line)) !== null) names.push(m[1].trim());
+                if (names.length) { flush(null); pending = names; }
+            });
+            flush(null);
+            return [...found.keys()];
+        }
+
+        document.getElementById('invoiceApply').addEventListener('click', () => {
             if (!lastResults) return;
-            if (!getMailer()) {
-                alert('계산서 확인은 메일함을 읽어야 해서 [메일 자동 발송] 연결이 필요합니다. 설정 화면을 열어드릴게요.');
-                document.getElementById('mailerBtn').click();
+            // 정산 월 다음 달 1일 이전 날짜의 메일은 지난 계산서로 보고 제외
+            const month = document.getElementById('settleMonth').value;
+            let cutoff = null;
+            if (month) {
+                let [y, mo] = month.split('-').map(Number);
+                mo += 1; if (mo === 13) { mo = 1; y += 1; }
+                cutoff = y + '/' + String(mo).padStart(2, '0') + '/01';
+            }
+            const issuers = parseInvoiceIssuers(document.getElementById('invoicePaste').value, cutoff);
+            const out = document.getElementById('invoiceResult');
+            if (issuers.length === 0) {
+                out.innerHTML = '<p class="text-red-600">국세청 계산서 제목을 찾지 못했습니다. 청구서 함의 목록을 그대로 복사해서 붙여넣어 주세요.</p>';
                 return;
             }
-            const month = document.getElementById('settleMonth').value;
-            if (!month) { alert('정산 월을 먼저 선택해주세요.'); return; }
-            // 정산 월 다음 달 1일 이후 받은 메일만 (지난달 계산서와 헷갈리지 않게)
-            let [y, m] = month.split('-').map(Number);
-            m += 1; if (m === 13) { m = 1; y += 1; }
-            const after = y + '/' + String(m).padStart(2, '0') + '/01';
-
             const groups = mergeGroups();
-            const targets = lastResults.accounts.filter(a => getStatus(a.accountName) !== 'invoiced');
-            if (targets.length === 0) { showToast('모든 회사가 이미 계산서 수령 상태입니다.', 'ok'); return; }
-            const accounts = targets.map(a => ({
-                account: a.accountName,
-                names: [a.accountName, getAgency(a.accountName), ...(groups[a.accountName] || [])].filter(Boolean)
-            }));
+            const matched = [], unmatched = [];
+            issuers.forEach(iss => {
+                const k = normCompany(iss);
+                if (k.length < 2) return;
+                const acc = lastResults.accounts.find(a =>
+                    [a.accountName, getAgency(a.accountName), ...(groups[a.accountName] || [])]
+                        .filter(Boolean).map(normCompany)
+                        .some(n => n.length >= 2 && (n === k || n.includes(k) || k.includes(n))));
+                if (acc) matched.push([iss, acc.accountName]); else unmatched.push(iss);
+            });
+            const done = [...new Set(matched.map(x => x[1]))];
+            done.forEach(n => { setStatus(n, 'invoiced'); refreshSentUI(n); });
 
-            const btn = e.currentTarget;
-            const orig = btn.innerHTML;
-            btn.disabled = true;
-            btn.innerHTML = '<i class="fas fa-spinner fa-spin mr-1"></i>메일함 확인 중';
-            try {
-                const r = await callMailer({ action: 'checkInvoices', after, accounts });
-                const names = Object.keys(r.found);
-                names.forEach(n => { setStatus(n, 'invoiced'); refreshSentUI(n); });
-                showToast(names.length
-                    ? `✅ 계산서 ${names.length}건 확인: ${names.join(', ')}`
-                    : `아직 새로 확인된 계산서가 없습니다. (${after} 이후 국세청 계산서 메일 ${r.scanned}통 확인)`, 'ok');
-            } catch (err) {
-                showToast('❌ 계산서 확인 실패: ' + err.message, 'err');
-            }
-            btn.disabled = false;
-            btn.innerHTML = orig;
+            out.innerHTML =
+                (matched.length
+                    ? `<p class="font-bold text-emerald-700 mb-1">✅ 계산서 수령으로 표시: ${done.length}곳</p>
+                       <p class="text-slate-600 mb-2">${matched.map(([iss, acc]) => escapeHtml(iss) + (normCompany(iss) === normCompany(acc) ? '' : ' → ' + escapeHtml(acc))).join(', ')}</p>`
+                    : '<p class="text-slate-600 mb-2">이번 정산 결과에 있는 회사와 맞는 계산서가 없습니다.</p>') +
+                (unmatched.length
+                    ? `<p class="text-amber-700">⚠️ 정산 결과에서 못 찾은 발행 회사 ${unmatched.length}곳: ${unmatched.map(escapeHtml).join(', ')}<br>
+                       <span class="text-xs text-slate-500">이름이 다르게 등록된 회사면 진행 상태 버튼을 직접 눌러 표시하세요.</span></p>`
+                    : '');
         });
 
         // ===== 대행사 이름 (묶음 대표 회사별, 브라우저 저장) =====
