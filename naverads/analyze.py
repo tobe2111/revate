@@ -273,6 +273,7 @@ def judge_efficiency(items: list[Item], s: Settings) -> None:
         it.action = s.action_text(it.verdict)
 
 
+NO_RAISE_ON_LOSS = False  # 실험: 이번 기간 손해면 보정값이 좋아도 증액 안 함 — 새 시장에서 이익 −4%/−12% 라 끔 (SIMULATION.md)
 HISTORY_WEIGHT = 0.5        # 앞 기간 자료를 이만큼만 믿음 (오래된 자료라)
 ZERO_SALES_EVIDENCE = 3.0   # 매출 0 으로 '끄기'를 말하려면 평소 구매율로 기대 구매가 이만큼은 돼야 함
 
@@ -312,12 +313,15 @@ def shrink_and_judge(items: list[Item], s: Settings) -> None:
         it.real_roas = v_hat * it.clk / it.cost
         before = it.verdict
         verdict = judge(it, s)
+        rescue_note = ""
         if verdict == "중단 검토" and it.real <= 0 and h_real > 0:
             # 이번 기간엔 매출 0 이지만 앞 기간엔 팔렸음 → '매출 0 = 끄기' 대신 보정한 ROAS 로 판단
+            # 단, 매출이 갑자기 0 이 된 건 품절 · 랜딩 고장 같은 이상일 수 있어 올리지는 않음 (최대 '유지')
             ratio = it.real_roas / it.be if it.be else 0
-            verdict = ("증액" if ratio >= s.up_line else "유지" if ratio >= 1 else
-                       "감액" if ratio >= s.down_ratio else "중단 검토")
-        extra = []
+            verdict = "유지" if ratio >= 1 else "감액" if ratio >= s.down_ratio else "중단 검토"
+            if ratio >= 1:
+                rescue_note = "이번 기간 매출 0 — 앞 기간엔 팔렸으니 품절 · 랜딩 페이지 · 전환 추적을 먼저 확인"
+        extra = [rescue_note] if rescue_note else []
         # 클릭 1번이 벌어오는 이익(보정값). 이게 최소 입찰가로도 남는 수준이면 '끄기'보다 '입찰가 낮추기'가 낫다.
         vpc = v_hat * s.margin_for(it) / 100
         it.extra["vpc"] = vpc
@@ -331,6 +335,9 @@ def shrink_and_judge(items: list[Item], s: Settings) -> None:
         if verdict == "중단 검토" and it.level == "keyword" and vpc >= MIN_WORKABLE_CPC:
             verdict = "감액"
             extra.append(f"끄기보다 입찰가를 낮추는 게 나음 (클릭당 남길 수 있는 돈 약 {round(vpc):,}원)")
+        if NO_RAISE_ON_LOSS and verdict == "증액" and it.profit < 0:
+            verdict = "유지"
+            extra.append("보정하면 좋아 보이지만 이번 기간 실제로는 손해 — 올리지 않고 지켜봄")
         if before != verdict and abs(it.real_roas - raw) > 0.05:
             extra.append(f"표본 보정 (실측 {pct(raw)} → 보정 {pct(it.real_roas)})")
         set_verdict(it, verdict, s, *extra)

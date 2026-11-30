@@ -1750,6 +1750,18 @@ class HistoryTest(unittest.TestCase):
         self.assertIn(u.verdict, ("유지", "증액", "감액"))
         self.assertEqual(u.profit, -6000)                                              # 보여주는 이익은 이번 기간 그대로
 
+    def test_zero_sales_now_never_raises_even_with_good_history(self):
+        s = Settings(margin=25)
+        good = Item(id="g", name="g", level="keyword", campaign="c", adgroup="a", clk=1000, cost=100000, sales=500000, conv=5)
+        zero = Item(id="z", name="z", level="keyword", campaign="c", adgroup="a", clk=200, cost=100000, sales=0, conv=0,
+                    extra={"histClk": 300, "histSales": 3000000})
+        analyze([good, zero], s)
+        self.assertEqual(zero.verdict, "유지")                 # 보정으로 좋아 보여도 '증액' 은 아님
+        self.assertIn("품절", zero.note)
+        other = Item(id="o", name="o", level="keyword", campaign="c", adgroup="a", clk=200, cost=100000, sales=0, conv=0)
+        analyze([Item(id="g2", name="g", level="keyword", campaign="c", adgroup="a", clk=1000, cost=100000, sales=500000, conv=5), other], s)
+        self.assertNotIn("품절", other.note)                    # 다른 키워드로 메모가 새지 않음
+
     def test_report_attaches_previous_period(self):
         api = FakeAPI()
         rep = build_report(api, {"id": "111", "name": "샵1"}, Settings(margin=25), dt.date(2026, 11, 30))
