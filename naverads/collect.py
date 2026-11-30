@@ -13,7 +13,7 @@ from insights import (winning_ads, breakdown_rows, low_ctr_ads, negative_candida
 from conversions import BASIS_NAMES, aggregate, parse_rows as parse_conv, trustworthy
 from conversions import apply as apply_conv
 from naver_api import NaverAds, NaverAdsError, to_num
-from optimize import (review_audit, review_block, extension_audit, brand_audit, structure_audit, ab_tests, assign_experiment, backtest, budget_exhaustion, low_quality, optimize_bids,
+from optimize import (competition_alert, silent_audit, review_audit, review_block, extension_audit, brand_audit, structure_audit, ab_tests, assign_experiment, backtest, budget_exhaustion, low_quality, optimize_bids,
                       positive_candidates)
 from tracking import assess
 
@@ -257,7 +257,7 @@ def _extras(api, cid, s, result, daily, camp_name, group_names, product_items, t
             since: str, until: str, until_date: dt.date, use_ai: bool, diagnostics: list[str],
             campaigns: list[dict] | None = None, conv=None, camp_items=None, do_backtest: bool = False,
             today: dt.date | None = None, lag_info: dict | None = None, brand: str = "",
-            blocked: list[dict] | None = None) -> dict:
+            blocked: list[dict] | None = None, silent: list[Item] | None = None) -> dict:
     """요일·시간대·기기 / 쇼핑 상품 / 광고 문구 / 제외 키워드. 하나가 실패해도 나머지는 계속."""
     profit_mode = result["mode"] == "profit"
     insights: list[dict] = []
@@ -429,6 +429,8 @@ def _extras(api, cid, s, result, daily, camp_name, group_names, product_items, t
     struct += soft("확장소재 점검", lambda: extension_audit(api, cid, result["items"])) or []
     struct += soft("업체명 키워드 점검", lambda: brand_audit(result["items"], brand)) or []
     struct = review_audit(blocked or []) + struct      # 노출 자체가 안 되는 문제가 가장 급함
+    struct += silent_audit(silent or [])
+    struct += competition_alert(result["items"])
     if struct:
         out["structure"] = struct
         insights += struct
@@ -467,6 +469,8 @@ def soft_history(api, cid, items, since: dt.date, conv, diagnostics: list[str]) 
         if v:
             it.extra["histClk"] = to_num(v.get("clkCnt"))
             it.extra["histSales"] = to_num(v.get("convAmt")) * scale
+            it.extra["histRank"] = to_num(v.get("avgRnk"))
+            it.extra["histCost"] = to_num(v.get("salesAmt"))
 
 
 def build_report(api: NaverAds, client: dict, s: Settings, today: dt.date, *,
@@ -543,7 +547,10 @@ def build_report(api: NaverAds, client: dict, s: Settings, today: dt.date, *,
                         bid=to_num(g.get("bidAmt") if k.get("useGroupBidAmt") else k.get("bidAmt")),
                         campaign_id=c["nccCampaignId"], adgroup_id=g["nccAdgroupId"],
                         use_group_bid=bool(k.get("useGroupBidAmt")),
-                        extra={"qi": (k.get("nccQi") or {}).get("qiGrade")},
+                        extra={"qi": (k.get("nccQi") or {}).get("qiGrade"),
+                               # 사람이 일부러 끈 것(키워드 · 그룹 · 캠페인)과 검수 보류는 '노출 0' 점검에서 뺌
+                               "off": bool(k.get("userLock") or g.get("userLock") or c.get("userLock") or review_block(k)),
+                               "regTm": str(k.get("regTm") or "")[:10]},
                     ))
             else:   # 쇼핑검색 등 키워드가 없는 광고그룹은 그룹 단위로 판단
                 group_items.append(Item(id=g["nccAdgroupId"], name=gname, level="adgroup",
@@ -554,7 +561,11 @@ def build_report(api: NaverAds, client: dict, s: Settings, today: dt.date, *,
     # 기간 성과
     targets = kw_items + group_items
     st = api.stats(cid, [i.id for i in targets], d(since), d(until)) if targets else {}
-    items = [it for it in (_fill(i, st.get(i.id)) for i in targets) if _has_activity(it)]
+    filled = [_fill(i, st.get(i.id)) for i in targets]
+    items = [it for it in filled if _has_activity(it)]
+    # 기간 내내 한 번도 노출되지 않은 키워드 (기간 시작 전에 등록됐고, 켜져 있는데도)
+    silent = [it for it in filled if it.level == "keyword" and not _has_activity(it) and not it.extra.get("off")
+              and (not it.extra.get("regTm") or it.extra["regTm"] < d(since))]
     conv = ConvBasis(api, cid, s, since, until, last_day, kind, diagnostics)
     conv.apply_items(items)
     lag_info = None
@@ -641,7 +652,7 @@ def build_report(api: NaverAds, client: dict, s: Settings, today: dt.date, *,
         extra = _extras(api, cid, s, result, daily, camp_name, group_names, product_items, text_ads,
                         d(since), d(until), last_day, use_ai, diagnostics, campaigns=campaigns, conv=conv,
                         camp_items=camp_items, do_backtest=backtest_today, today=today, lag_info=lag_info,
-                        brand=client.get("name", ""), blocked=blocked)
+                        brand=client.get("name", ""), blocked=blocked, silent=silent)
         try:
             extra["tracking"] = assess(landing_urls, result["mode"] == "profit")
         except Exception as e:  # noqa: BLE001

@@ -423,6 +423,49 @@ def review_audit(blocked: list[dict]) -> list[dict]:
                        "'검수 보류' 사유를 확인하고 문구나 연결 페이지를 고친 뒤 다시 검수를 요청하세요."}]
 
 
+COMP_MIN_CLK = 20         # 두 기간 모두 클릭이 이 이상인 키워드만 (우연한 흔들림 제외)
+COMP_CPC_UP = 1.15        # 클릭당 비용이 15% 넘게 오르고
+COMP_RANK_DROP = 1.0      # 평균 순위가 1칸 넘게 밀렸으면 '경쟁이 세짐'
+
+
+def competition_alert(items: list[Item]) -> list[dict]:
+    """경쟁사가 들어왔거나 입찰가를 올린 키워드: 클릭당 비용은 올랐는데 순위는 밀림.
+    (내가 입찰가를 내리면 비용도 내려가고, 올리면 순위가 오르므로 '비용↑ + 순위↓'는 내 조정으로는 잘 안 생김)"""
+    hit = []
+    for it in items:
+        e = it.extra
+        h_clk, h_cost, h_rank = e.get("histClk") or 0, e.get("histCost") or 0, e.get("histRank") or 0
+        if it.level != "keyword" or it.clk < COMP_MIN_CLK or h_clk < COMP_MIN_CLK or not (it.rank and h_rank):
+            continue
+        cpc, h_cpc = it.cost / it.clk, h_cost / h_clk
+        if h_cpc > 0 and cpc >= h_cpc * COMP_CPC_UP and it.rank - h_rank > COMP_RANK_DROP:
+            hit.append((it, cpc / h_cpc, h_rank))
+    if not hit:
+        return []
+    hit.sort(key=lambda x: -x[0].cost)
+    ex = ", ".join(f"'{it.name}' {h:.1f}위→{it.rank:.1f}위 (클릭당 +{(r - 1) * 100:.0f}%)" for it, r, h in hit[:3])
+    good = sum(1 for it, _, _ in hit if it.verdict in ("증액", "유지"))
+    return [{"type": "competition", "title": f"경쟁이 세진 키워드 {len(hit)}개",
+             "detail": f"클릭당 비용은 올랐는데 순위는 밀렸습니다 — 경쟁사가 새로 들어왔거나 입찰가를 올린 신호입니다. 예) {ex}. "
+                       + (f"그중 {good}개는 아직 이익이 나니 순위를 지킬 가치가 있습니다(입찰가는 매주 이익 기준으로 자동 조정). " if good else "")
+                       + "이익이 안 나는 키워드는 무리해서 따라가지 마세요."}]
+
+
+SILENT_MIN = 5            # 노출 0 키워드가 이만큼 넘을 때만 알림 (한두 개는 흔함)
+
+
+def silent_audit(silent: list[Item]) -> list[dict]:
+    """4주 동안 켜져 있는데 한 번도 노출되지 않은 키워드. 검색하는 사람이 거의 없거나, 입찰가가 최소 노출선 아래.
+    광고비는 0이라 손해는 없지만 계정이 지저분해지고, 놓친 기회(입찰가가 너무 낮은 좋은 키워드)일 수 있음."""
+    if len(silent) < SILENT_MIN:
+        return []
+    groups = sorted({it.adgroup for it in silent})
+    return [{"type": "structure", "title": f"4주 동안 한 번도 노출되지 않은 키워드 {len(silent)}개",
+             "detail": f"예) {', '.join(it.name for it in silent[:5])} (광고그룹: {', '.join(groups[:3])}). "
+                       "검색하는 사람이 거의 없거나 입찰가가 최소 노출선보다 낮은 경우입니다. 꼭 필요한 말이면 입찰가를 확인하고, "
+                       "아니면 정리하세요 — 키워드가 적고 깔끔해야 문구가 키워드와 잘 맞아 품질지수도 오릅니다."}]
+
+
 def structure_audit(items: list[Item], text_ads: list[dict], campaigns: list[dict]) -> list[dict]:
     """성과 숫자와 별개로 계정 '짜임새'의 흔한 문제. 실제 계정에서 자주 보이고 고치기 쉬운 것만."""
     out = []
