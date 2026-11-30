@@ -1822,5 +1822,23 @@ class GoalTest(unittest.TestCase):
         self.assertGreater(run("growth"), run("profit"))
 
 
+class WeeklyMarketerTest(unittest.TestCase):
+    def test_weekly_lines(self):
+        from run import weekly_lines
+        today = dt.date(2026, 11, 30)
+        acts = [{"customerId": "1", "action": "bid_down", "doneAt": "2026-11-27T01:00:00Z", "before": {}, "after": None},
+                {"customerId": "1", "action": "negative", "doneAt": "2026-11-28T01:00:00Z", "before": {}, "after": None},
+                {"customerId": "1", "action": "bid_down", "doneAt": "2026-10-01T01:00:00Z",
+                 "before": {"costPerDay": 5000, "profitPerDay": -1000}, "after": {"costPerDay": 3000, "profitPerDay": 500}},
+                {"customerId": "2", "action": "off", "doneAt": "2026-11-29T01:00:00Z", "before": {}, "after": None}]
+        lines = weekly_lines(acts, "1", today)
+        self.assertIn("지난 7일 조치 2개", lines[0])
+        self.assertIn("입찰가 낮춤 1", lines[0])
+        self.assertIn("하루 이익 +1,500원", lines[1])
+        self.assertIn("45,000원 더 남음", lines[1])
+        self.assertIn("2,000원 절약", lines[1])
+        self.assertEqual(weekly_lines(acts, "9", today), [])
+
+
 if __name__ == "__main__":
     unittest.main()
