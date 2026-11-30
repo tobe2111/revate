@@ -803,6 +803,13 @@
                 localStorage.setItem(AGENCY_KEY, JSON.stringify(agencies));
             }
 
+            const emails = loadJSON(EMAIL_KEY);
+            if (emails[from] !== undefined) {
+                if (emails[to] === undefined) emails[to] = emails[from];
+                delete emails[from];
+                localStorage.setItem(EMAIL_KEY, JSON.stringify(emails));
+            }
+
             const titles = loadJSON(TITLE_KEY);
             if (titles[from] !== undefined) {
                 if (titles[to] === undefined) titles[to] = titles[from];
@@ -1186,17 +1193,17 @@
                     <td class="px-3 py-3 whitespace-nowrap text-right font-bold text-green-600">${Math.floor(acc.totalPayout).toLocaleString('ko-KR')}</td>
                     <td class="px-3 py-3 whitespace-nowrap text-right">${deltaHtml}</td>
                     <td class="px-3 py-3 whitespace-nowrap text-center">
-                        <button class="copy-btn text-xs text-blue-600 bg-blue-50 hover:bg-blue-100 border border-blue-200 rounded-lg px-2.5 py-1.5 transition font-medium">
-                            <i class="fas fa-copy mr-1"></i>복사
-                        </button>
+                        <button class="copy-btn" data-account="${escapeHtml(acc.accountName)}"></button>
                     </td>
                     <td class="px-3 py-3 whitespace-nowrap text-center">
                         <button class="sent-btn" data-account="${escapeHtml(acc.accountName)}"></button>
                     </td>
                 `;
+                renderCopyBtn(row.querySelector('.copy-btn'), acc.accountName);
                 row.querySelector('.copy-btn').addEventListener('click', e => {
                     e.stopPropagation();
-                    copyNotice(acc, e.currentTarget);
+                    if (getEmail(acc.accountName)) sendNoticeMail(acc, e.currentTarget);
+                    else copyNotice(acc, e.currentTarget);
                 });
                 const sentBtn = row.querySelector('.sent-btn');
                 renderSentBadge(sentBtn, getStatus(acc.accountName));
@@ -1435,6 +1442,54 @@
             updateSentCount();
         }
 
+        // ===== 메일로 받는 회사 (회사별 메일 주소, 브라우저 저장) =====
+        // 주소가 저장된 회사는 카톡 복사 대신 "메일" 버튼 → 지메일 새 메일 창이 내용이 채워진 채로 열림
+        const EMAIL_KEY = 'contactEmails';
+        const DEFAULT_EMAILS = [['호자', 'hojasales@gmail.com']];   // 이름에 '호자'가 들어간 회사 (호자인터내셔널)
+
+        function getEmail(accountName) {
+            const all = loadJSON(EMAIL_KEY);
+            if (accountName in all) return all[accountName];
+            const d = DEFAULT_EMAILS.find(([k]) => String(accountName).includes(k));
+            return d ? d[1] : '';
+        }
+
+        function setEmail(accountName, email) {
+            const all = loadJSON(EMAIL_KEY);
+            all[accountName] = (email || '').trim();   // 빈 값도 저장 → "메일 안 씀"으로 기억
+            localStorage.setItem(EMAIL_KEY, JSON.stringify(all));
+        }
+
+        // 결과 표의 버튼: 메일 주소가 있으면 "메일", 없으면 카톡용 "복사"
+        function renderCopyBtn(btn, accountName) {
+            const email = getEmail(accountName);
+            btn.innerHTML = email ? '<i class="fas fa-envelope mr-1"></i>메일' : '<i class="fas fa-copy mr-1"></i>복사';
+            btn.title = email || '안내문 복사 (카톡용)';
+            btn.className = 'copy-btn text-xs rounded-lg px-2.5 py-1.5 transition font-medium ' + (email
+                ? 'text-white bg-rose-500 hover:bg-rose-600'
+                : 'text-blue-600 bg-blue-50 hover:bg-blue-100 border border-blue-200');
+        }
+
+        function sendNoticeMail(acc, btn) {
+            const to = getEmail(acc.accountName);
+            if (!to) { alert('메일 주소를 먼저 입력해주세요.'); return; }
+            const month = document.getElementById('settleMonth').value;
+            const monthLabel = month ? parseInt(month.split('-')[1], 10) + '월' : '';
+            const subject = `[${acc.accountName}] ${monthLabel} 정산 안내`.replace('  ', ' ');
+            const url = 'https://mail.google.com/mail/?view=cm&fs=1' +
+                        '&to=' + encodeURIComponent(to) +
+                        '&su=' + encodeURIComponent(subject) +
+                        '&body=' + encodeURIComponent(buildNotice(acc));
+            window.open(url, '_blank');
+            if (getStatus(acc.accountName) === 'none') setStatus(acc.accountName, 'sent');
+            refreshSentUI(acc.accountName);
+            if (btn) {
+                const orig = btn.innerHTML;
+                btn.innerHTML = '<i class="fas fa-check mr-1"></i>메일 창 열림';
+                setTimeout(() => { btn.innerHTML = orig; }, 1500);
+            }
+        }
+
         // ===== 대행사 이름 (묶음 대표 회사별, 브라우저 저장) =====
         const AGENCY_KEY = 'agencyNames';
 
@@ -1491,12 +1546,19 @@
                     <label class="text-xs text-slate-400">대행사</label>
                     <input type="text" id="agencyInput" value="${escapeHtml(agency)}" placeholder="(없으면 비워두기)"
                            class="w-36 border border-slate-300 rounded-lg px-2 py-1.5 text-sm focus:outline-none focus:ring-2 focus:ring-blue-300">
+                    <label class="text-xs text-slate-400 ml-2">메일</label>
+                    <input type="email" id="emailInput" value="${escapeHtml(getEmail(acc.accountName))}" placeholder="메일로 받는 곳만 입력"
+                           class="w-48 border border-slate-300 rounded-lg px-2 py-1.5 text-sm focus:outline-none focus:ring-2 focus:ring-blue-300">
                     <label class="text-xs text-slate-400 ml-2">호칭</label>
                     <input type="text" id="noticeTitle" list="titleOptions" value="${escapeHtml(getTitle(acc.accountName))}"
                            class="w-24 border border-slate-300 rounded-lg px-2 py-1.5 text-sm text-center focus:outline-none focus:ring-2 focus:ring-blue-300">
                     <button id="noticeBtn"
                             class="text-sm bg-blue-50 text-blue-700 hover:bg-blue-100 border border-blue-200 rounded-lg px-3 py-1.5 transition font-medium whitespace-nowrap">
                         <i class="fas fa-copy mr-1"></i>안내문 복사
+                    </button>
+                    <button id="mailBtn"
+                            class="${getEmail(acc.accountName) ? '' : 'hidden '}text-sm bg-rose-500 text-white hover:bg-rose-600 rounded-lg px-3 py-1.5 transition font-medium whitespace-nowrap">
+                        <i class="fas fa-envelope mr-1"></i>메일 보내기
                     </button>
                     <button id="captureBtn"
                             class="text-sm bg-slate-800 text-white hover:bg-slate-700 rounded-lg px-3 py-1.5 transition font-medium whitespace-nowrap">
@@ -1537,6 +1599,23 @@
             });
             document.getElementById('captureBtn').addEventListener('click', e =>
                 captureDetails(acc, e.currentTarget));
+
+            const emailInput = document.getElementById('emailInput');
+            const mailBtn = document.getElementById('mailBtn');
+            emailInput.addEventListener('change', () => {
+                setEmail(acc.accountName, emailInput.value);
+                mailBtn.classList.toggle('hidden', !emailInput.value.trim());
+                document.querySelectorAll('.copy-btn[data-account]').forEach(b => {
+                    if (b.dataset.account === acc.accountName) renderCopyBtn(b, acc.accountName);
+                });
+            });
+            emailInput.addEventListener('input', () =>
+                mailBtn.classList.toggle('hidden', !emailInput.value.trim()));
+            mailBtn.addEventListener('click', e => {
+                setEmail(acc.accountName, emailInput.value);
+                setTitle(acc.accountName, titleInput.value);
+                sendNoticeMail(acc, e.currentTarget);
+            });
         }
 
         // 상세 내역을 그림 파일(PNG)로 저장
@@ -1614,7 +1693,7 @@
         });
 
         // ===== 백업 저장 / 불러오기 =====
-        const BACKUP_KEYS = ['settlementHistory', 'settleRateOverridesV2', 'recipientTitles', 'sentStatus', 'companyAliases', 'unnamedAccounts', 'noticeLines', 'agencyNames'];
+        const BACKUP_KEYS = ['settlementHistory', 'settleRateOverridesV2', 'recipientTitles', 'sentStatus', 'companyAliases', 'unnamedAccounts', 'noticeLines', 'agencyNames', 'contactEmails'];
 
         const LAST_BACKUP_KEY = 'lastBackupDate';
 
