@@ -255,6 +255,7 @@ def judge_efficiency(items: list[Item], s: Settings) -> None:
         it.action = s.action_text(it.verdict)
 
 
+HISTORY_WEIGHT = 0.5        # 앞 기간 자료를 이만큼만 믿음 (오래된 자료라)
 ZERO_SALES_EVIDENCE = 3.0   # 매출 0 으로 '끄기'를 말하려면 평소 구매율로 기대 구매가 이만큼은 돼야 함
 
 
@@ -284,12 +285,20 @@ def shrink_and_judge(items: list[Item], s: Settings) -> None:
         else:
             prior = acct_real / acct_clk if acct_clk else 0
             prior_cvr = acct_conv / acct_clk if acct_clk and acct_conv > 0 else None
-        v_hat = (it.real + k * prior) / (it.clk + k)
+        # 바로 앞 기간의 클릭·매출도 반쯤 보탬 (collect.soft_history) — 클릭당 매출은 입찰가와 거의 무관
+        h_clk = it.extra.get("histClk", 0) * HISTORY_WEIGHT
+        h_real = it.extra.get("histSales", 0) * (1 - s.organic / 100) * (1 - s.refund / 100) * HISTORY_WEIGHT
+        v_hat = (it.real + h_real + k * prior) / (it.clk + h_clk + k)
         raw = it.real_roas
         it.extra["rawRoas"] = round(raw, 3)
         it.real_roas = v_hat * it.clk / it.cost
         before = it.verdict
         verdict = judge(it, s)
+        if verdict == "중단 검토" and it.real <= 0 and h_real > 0:
+            # 이번 기간엔 매출 0 이지만 앞 기간엔 팔렸음 → '매출 0 = 끄기' 대신 보정한 ROAS 로 판단
+            ratio = it.real_roas / it.be if it.be else 0
+            verdict = ("증액" if ratio >= s.up_ratio else "유지" if ratio >= 1 else
+                       "감액" if ratio >= s.down_ratio else "중단 검토")
         extra = []
         # 클릭 1번이 벌어오는 이익(보정값). 이게 최소 입찰가로도 남는 수준이면 '끄기'보다 '입찰가 낮추기'가 낫다.
         vpc = v_hat * s.margin_for(it) / 100
