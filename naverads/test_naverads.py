@@ -984,6 +984,29 @@ class OptimizeTest(unittest.TestCase):
         nosale = {**lose, "conv": 0, "sales": 0}
         self.assertEqual([x["loserAdId"] for x in ab_tests([win, nosale])], ["nad-l"])
 
+    def test_silent_keywords(self):
+        from optimize import silent_audit
+        kw = lambda i: Item(id=f"nkw-{i}", name=f"키워드{i}", level="keyword", adgroup="그룹")
+        self.assertEqual(silent_audit([kw(i) for i in range(4)]), [])        # 몇 개는 흔함 — 말하지 않음
+        out = silent_audit([kw(i) for i in range(7)])
+        self.assertIn("7개", out[0]["title"])
+        self.assertIn("키워드0", out[0]["detail"])
+
+    def test_competition_alert(self):
+        from optimize import competition_alert
+        def kw(name, clk, cost, rank, h_clk, h_cost, h_rank, verdict="유지"):
+            return Item(id=name, name=name, level="keyword", clk=clk, cost=cost, rank=rank, verdict=verdict,
+                        extra={"histClk": h_clk, "histCost": h_cost, "histRank": h_rank})
+        items = [kw("경쟁", 100, 60000, 4.0, 100, 50000, 2.0),        # 클릭당 500→600, 2위→4위
+                 kw("내가내림", 100, 40000, 4.0, 100, 50000, 2.0),    # 비용도 내려감 → 내 조정
+                 kw("내가올림", 100, 60000, 1.5, 100, 50000, 2.0),    # 순위 오름 → 내 조정
+                 kw("적음", 10, 6000, 4.0, 10, 5000, 2.0)]           # 클릭 적음 → 판단 안 함
+        out = competition_alert(items)
+        self.assertEqual(len(out), 1)
+        self.assertIn("1개", out[0]["title"])
+        self.assertIn("'경쟁' 2.0위→4.0위", out[0]["detail"])
+        self.assertEqual(competition_alert([items[1], items[2]]), [])
+
     def test_ab_tests_do_not_mix_same_named_groups(self):
         from optimize import ab_tests
         ads = [{"adId": "a", "adgroup": "기본 그룹", "adgroupId": "grp-1", "campaign": "c1", "headline": "A", "imp": 5000, "clk": 300},
