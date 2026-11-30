@@ -150,3 +150,9 @@ python naverads/consult.py --report 키워드보고서.xlsx --margin 25 --name "
 
 결과: `결과/report.html` (업체에 보낼 웹페이지 — 브라우저에서 인쇄하면 PDF), `결과/report.md`, `결과/analysis.json` (숫자 전체).
 업체 파일은 저장소에 올리지 마세요.
+
+## 키를 넣은 뒤 가장 먼저: 연결 점검
+Actions → '네이버 광고 AI 리포트' → Run workflow → mode **check**.
+아무것도 바꾸거나 보내지 않고, 설정값·네이버 키·광고 계정별 캠페인/성과/전환 상세 보고서/비즈머니·홈페이지 연동·메일 로그인·AI 키를
+✅/⚠️/❌ 로 점검해 실행 화면(Summary)에 '고칠 방법'과 함께 적습니다. 모두 ✅ 면 dry-run → test → send 순서로.
+

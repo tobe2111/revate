@@ -9,11 +9,11 @@ on:
   workflow_dispatch:
     inputs:
       mode:
-        description: "dry-run = 앞의 3곳 분석만(업로드·메일 없음) / test = 모든 메일을 보고 주소로 / send = 실제 발송"
+        description: "check = 키·연결 점검만(가장 먼저) / dry-run = 앞의 3곳 분석만(업로드·메일 없음) / test = 모든 메일을 보고 주소로 / send = 실제 발송"
         required: true
-        default: dry-run
+        default: check
         type: choice
-        options: [dry-run, test, send]
+        options: [check, dry-run, test, send]
       only:
         description: "특정 고객 번호만 (비워두면 전체, 쉼표로 여러 개)"
         required: false
@@ -74,9 +74,24 @@ jobs:
         if: steps.done.outputs.cache-hit != 'true'
         run: python -m unittest naverads/test_naverads.py
 
+      - name: 연결 점검 (아무것도 바꾸거나 보내지 않음)
+        if: env.MODE == 'check'
+        env:
+          NAVER_API_KEY: ${{ secrets.NAVER_API_KEY }}
+          NAVER_SECRET_KEY: ${{ secrets.NAVER_SECRET_KEY }}
+          NAVER_CUSTOMER_ID: ${{ secrets.NAVER_CUSTOMER_ID }}
+          NAVER_ACCOUNTS: ${{ secrets.NAVER_ACCOUNTS }}
+          DASHBOARD_URL: ${{ secrets.DASHBOARD_URL }}
+          DASHBOARD_TOKEN: ${{ secrets.DASHBOARD_TOKEN }}
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          SMTP_USER: ${{ secrets.SMTP_USER }}
+          SMTP_PASS: ${{ secrets.SMTP_PASS }}
+          REPORT_TO: ${{ secrets.REPORT_TO }}
+        run: python naverads/check.py
+
       - name: 리포트 만들기·보내기
         id: run
-        if: steps.done.outputs.cache-hit != 'true'
+        if: steps.done.outputs.cache-hit != 'true' && env.MODE != 'check'
         env:
           ONLY: ${{ inputs.only }}
           MONTH: ${{ inputs.month }}

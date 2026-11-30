@@ -1665,5 +1665,53 @@ class ReviewFix2Test(unittest.TestCase):
 
 
 
+class ConnectionCheckTest(unittest.TestCase):
+    """키를 넣은 뒤 돌리는 연결 점검 — 아무것도 바꾸지 않고 ✅/❌ 와 고칠 방법을 알려줌."""
+    ENV = {"NAVER_API_KEY": "k", "NAVER_SECRET_KEY": "s", "NAVER_CUSTOMER_ID": "1"}
+
+    def test_missing_settings_are_listed_with_how_to(self):
+        from check import FAIL, check_secrets, render
+        rows = check_secrets({"DASHBOARD_URL": "https://homepage.ur-team.com"})
+        bad = [r for r in rows if r[0] == FAIL]
+        self.assertTrue(any("DASHBOARD_TOKEN" in r[1] and "/super/ads" in r[2] for r in bad))
+        self.assertTrue(any("workers.dev" in r[2] for r in bad))
+        self.assertIn("고칠 것", render(rows))
+
+    def test_naver_ok_path_reads_only(self):
+        from check import FAIL, check_naver
+
+        class Api(FakeAPI):
+            def __init__(self, *a):
+                super().__init__()
+
+            def stat_reports(self, cid, tp, days, wait=180.0):
+                return {}
+
+            def request(self, method, path, *a, **k):
+                if method != "GET":
+                    raise AssertionError("점검은 읽기만 해야 함")
+                return super().request(method, path, *a, **k)
+        rows = check_naver(self.ENV, make=Api, today=dt.date(2026, 11, 30))
+        self.assertFalse([r for r in rows if r[0] == FAIL], rows)
+        self.assertTrue(any("캠페인" in r[1] for r in rows))
+        text = "\n".join(r[2] for r in rows)
+        self.assertNotIn("shop1", text)          # 고객 정보 안 적음
+
+    def test_wrong_key_explains_fix(self):
+        from check import FAIL, check_naver
+        from naver_api import NaverAdsError
+
+        class Bad(FakeAPI):
+            def __init__(self, *a):
+                super().__init__()
+
+            def clients(self):
+                raise NaverAdsError(401, "secret-ish body")
+        rows = check_naver(self.ENV, make=Bad)
+        self.assertEqual(rows[0][0], FAIL)
+        self.assertIn("SA API 사용 관리", rows[0][2])
+        self.assertNotIn("secret-ish", rows[0][2])
+
+
 if __name__ == "__main__":
     unittest.main()
