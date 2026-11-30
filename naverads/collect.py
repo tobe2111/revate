@@ -6,7 +6,7 @@ import datetime as dt
 
 from alerts import find_alerts
 from ai import suggest_ad_copy
-from analyze import (TARGET_CPC_SHARE, Item, bid_in_range, Settings, analyze, evaluate, judge_efficiency, rule_summary,
+from analyze import (TARGET_CPC_SHARE, Item, bid_in_range, Settings, analyze, evaluate, judge_efficiency, rule_summary, shrink_and_judge,
                      verdict_summary, won)
 from insights import (winning_ads, breakdown_rows, low_ctr_ads, negative_candidates, parse_search_terms,
                       segment_insights, weekday_rows, hour_blocks)
@@ -315,6 +315,8 @@ def _extras(api, cid, s, result, daily, camp_name, group_names, product_items, t
                 evaluate(it, s)
             if not profit_mode:
                 judge_efficiency(items, s)
+            else:   # 키워드와 같은 통계 보정 — 클릭 몇 번에 우연히 안 팔린 상품을 '중단 검토'로 보지 않게 (자동 운영이 끄는 근거)
+                shrink_and_judge(items, s)
             items.sort(key=lambda it: it.cost, reverse=True)
             return items
         prods = soft("쇼핑 상품 분석", products) or []
