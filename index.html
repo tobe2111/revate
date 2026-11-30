@@ -160,6 +160,11 @@
                                     title="다음 메일 청구서 함 목록을 붙여넣어 '계산서 수령'으로 한 번에 표시">
                                 <i class="fas fa-file-invoice mr-1"></i>계산서 확인
                             </button>
+                            <button id="payoutBtn"
+                                    class="text-sm text-violet-700 bg-violet-50 hover:bg-violet-100 border border-violet-200 rounded px-3 py-1.5 transition"
+                                    title="계산서를 받은 회사 이체 목록 (은행 대량이체 엑셀)">
+                                <i class="fas fa-money-bill-transfer mr-1"></i>지급 목록
+                            </button>
                             <button id="mailerBtn"
                                     class="text-sm text-gray-600 hover:text-blue-600 border border-gray-300 hover:border-blue-400 rounded px-3 py-1.5 transition">
                                 <i class="fas fa-envelope mr-1"></i>메일 자동 발송
@@ -172,6 +177,47 @@
                                     class="text-sm text-gray-600 hover:text-blue-600 border border-gray-300 hover:border-blue-400 rounded px-3 py-1.5 transition">
                                 <i class="fas fa-download mr-1"></i>CSV 다운로드
                             </button>
+                        </div>
+                    </div>
+
+                    <div id="payoutPanel" class="hidden bg-violet-50/60 border border-violet-200 rounded-xl p-5 mb-6">
+                        <div class="flex items-start justify-between gap-3 mb-2">
+                            <div>
+                                <p class="text-base font-bold text-slate-800">
+                                    <i class="fas fa-money-bill-transfer mr-1.5 text-violet-600"></i>지급 목록 (계산서 받은 회사)
+                                </p>
+                                <p class="text-sm text-slate-500 mt-0.5">계좌는 한 번 입력하면 저장됩니다. 체크한 회사로 <b>은행 대량이체 엑셀</b>을 만들고, 이체 후 [지급 완료로 표시]를 누르세요.</p>
+                            </div>
+                            <button id="payoutClose" class="text-slate-400 hover:text-slate-600 text-lg leading-none px-1" title="닫기">
+                                <i class="fas fa-times"></i>
+                            </button>
+                        </div>
+                        <div class="overflow-x-auto bg-white border border-slate-200 rounded-lg">
+                            <table class="min-w-full text-sm">
+                                <thead class="bg-slate-50 text-xs text-slate-500">
+                                    <tr>
+                                        <th class="px-2 py-2 w-8"><input type="checkbox" id="payoutAll" class="w-4 h-4 accent-violet-600"></th>
+                                        <th class="px-2 py-2 text-left">회사</th>
+                                        <th class="px-2 py-2 text-right">지급액 (VAT 포함)</th>
+                                        <th class="px-2 py-2 text-left">은행</th>
+                                        <th class="px-2 py-2 text-left">계좌번호</th>
+                                        <th class="px-2 py-2 text-left">예금주</th>
+                                        <th class="px-2 py-2 text-left">상태</th>
+                                    </tr>
+                                </thead>
+                                <tbody id="payoutBody" class="divide-y divide-slate-100"></tbody>
+                            </table>
+                        </div>
+                        <div class="flex flex-wrap items-center justify-between gap-2 mt-3">
+                            <span id="payoutSum" class="text-sm font-bold text-slate-700"></span>
+                            <div class="flex items-center gap-2">
+                                <button id="payoutExcel" class="text-sm font-bold text-violet-700 bg-white border border-violet-300 hover:bg-violet-50 rounded-lg px-4 py-2">
+                                    <i class="fas fa-file-excel mr-1"></i>이체 엑셀 받기
+                                </button>
+                                <button id="payoutDone" class="text-sm font-bold text-white bg-violet-600 hover:bg-violet-700 rounded-lg px-4 py-2">
+                                    <i class="fas fa-check mr-1"></i>선택한 회사 지급 완료로 표시
+                                </button>
+                            </div>
                         </div>
                     </div>
 
@@ -247,7 +293,24 @@
                                 </div>
                                 <p id="mailerMsg" class="text-sm mt-2"></p>
                             </li>
+                            <li class="bg-white border border-slate-200 rounded-lg p-3">
+                                <p class="font-bold mb-2"><span class="text-rose-500">5</span> 자동 알림 (GitHub이 평일 오전 9시쯤 처리)</p>
+                                <label class="flex items-center gap-2 mb-1.5">
+                                    <input type="checkbox" id="autoRemindOn" class="w-4 h-4 accent-rose-500">
+                                    <span>매월 <input type="number" id="autoRemindDay" min="1" max="28" class="w-14 border border-slate-300 rounded px-1.5 py-0.5 text-center">일 이후,
+                                        계산서를 안 보낸 <b>메일 업체</b>에 재안내 메일 자동 발송 (1번만)</span>
+                                </label>
+                                <label class="flex items-center gap-2">
+                                    <input type="checkbox" id="autoSummaryOn" class="w-4 h-4 accent-rose-500">
+                                    <span>매일 아침 <b>정산 요약 메일</b> 받기 (지급 대기 · 금액 다름 · 계산서 대기 · 카톡 재안내 필요)</span>
+                                </label>
+                                <p class="text-xs text-slate-500 mt-1.5">카톡 업체는 자동 발송이 안 돼서 요약 메일에 "카톡으로 다시 안내 필요" 목록으로 알려드립니다.</p>
+                            </li>
                         </ol>
+                        <p id="gsUpdateNote" class="hidden mt-3 text-sm font-medium text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2">
+                            ⚠️ 앱스 스크립트 코드가 새로 바뀌었습니다. [코드 복사] → 앱스 스크립트에 전체 붙여넣기 → <b>SECRET 비밀번호 다시 입력</b> → 저장 →
+                            [배포] → [배포 관리] → 연필 → 버전 "새 버전" → [배포] 를 한 번 해주세요. (주소는 그대로입니다)
+                        </p>
                     </div>
 
                     <div id="tplPanel" class="hidden bg-slate-50 border border-slate-200 rounded-xl p-4 mb-6">
@@ -349,6 +412,7 @@
         </div>
     </div>
 
+    <datalist id="bankList"></datalist>
     <datalist id="titleOptions">
         <option value="대표님"></option>
         <option value="팀장님"></option>
@@ -358,8 +422,8 @@
         <option value="담당자님"></option>
     </datalist>
 
-    <script type="text/plain" id="gsCode">// ===== 마케팅 정산 계산기 · 메일 자동 발송 + 세금계산서 확인 =====
-// 아래 따옴표 안의 비밀번호를 원하는 값으로 바꾸세요. (정산 사이트에도 똑같이 입력)
+    <script type="text/plain" id="gsCode">// ===== 마케팅 정산 계산기 · 메일 자동 발송 / 진행 상태 저장 / 계산서 금액 대조 / 재안내 / 요약 메일 =====
+// 아래 따옴표 안의 비밀번호를 원하는 값으로 바꾸세요. (정산 사이트·GitHub 비밀값에도 똑같이 입력)
 const SECRET = '여기에-비밀번호-입력';
 // 보내는 사람 주소 (지메일에 '다른 주소로 보내기'로 등록된 주소면 이 주소로 발송됩니다)
 const FROM = 'jiwon@ur-team.com';
@@ -370,14 +434,17 @@ function doPost(e) {
   if (SECRET.indexOf('여기에') === 0) return out({ ok: false, error: '앱스 스크립트 맨 위 SECRET 비밀번호를 먼저 바꿔주세요' });
   if (req.secret !== SECRET) return out({ ok: false, error: '비밀번호가 맞지 않습니다' });
   try {
-    if (req.action === 'ping') {
-      const from = (FROM && GmailApp.getAliases().indexOf(FROM) >= 0) ? FROM : Session.getEffectiveUser().getEmail();
-      return out({ ok: true, email: from });
+    switch (req.action) {
+      case 'ping':         return out({ ok: true, email: fromAddress(), version: 2 });
+      case 'send':         return out(sendMail(req));
+      case 'saveInvoices': return out(saveInvoices(req));
+      case 'getInvoices':  return out({ ok: true, invoices: loadInvoices() });
+      case 'getState':     return out({ ok: true, state: loadBig('state') || null });
+      case 'saveState':    saveBig('state', req.state); return out({ ok: true });
+      case 'saveMonth':    saveBig('snapshot', req.snapshot); return out({ ok: true });
+      case 'daily':        return out(daily(req.force));
+      default:             return out({ ok: false, error: '알 수 없는 요청' });
     }
-    if (req.action === 'send') return out(sendMail(req));
-    if (req.action === 'saveInvoices') return out(saveInvoices(req));
-    if (req.action === 'getInvoices') return out({ ok: true, invoices: loadInvoices() });
-    return out({ ok: false, error: '알 수 없는 요청' });
   } catch (err) {
     return out({ ok: false, error: String(err) });
   }
@@ -387,10 +454,42 @@ function out(obj) {
   return ContentService.createTextOutput(JSON.stringify(obj)).setMimeType(ContentService.MimeType.JSON);
 }
 
-// 정산 안내 메일 발송 (상세 내역 이미지 첨부)
+function fromAddress() {
+  return (FROM && GmailApp.getAliases().indexOf(FROM) >= 0) ? FROM : Session.getEffectiveUser().getEmail();
+}
+
+function mailOpts() {
+  const o = {};
+  if (FROM && GmailApp.getAliases().indexOf(FROM) >= 0) o.from = FROM;
+  return o;
+}
+
+// ----- 큰 데이터 저장 (스크립트 속성은 한 칸에 9KB까지라 나눠서 저장) -----
+function saveBig(key, obj) {
+  const props = PropertiesService.getScriptProperties();
+  const s = JSON.stringify(obj || null);
+  const size = 8000;
+  const n = Math.ceil(s.length / size) || 1;
+  const old = Number(props.getProperty(key + '_n') || 0);
+  const data = {};
+  for (let i = 0; i < n; i++) data[key + '_' + i] = s.slice(i * size, (i + 1) * size);
+  data[key + '_n'] = String(n);
+  props.setProperties(data);
+  for (let i = n; i < old; i++) props.deleteProperty(key + '_' + i);
+}
+
+function loadBig(key) {
+  const props = PropertiesService.getScriptProperties();
+  const n = Number(props.getProperty(key + '_n') || 0);
+  if (!n) return null;
+  let s = '';
+  for (let i = 0; i < n; i++) s += props.getProperty(key + '_' + i) || '';
+  try { return JSON.parse(s); } catch (e) { return null; }
+}
+
+// ----- 정산 안내 메일 발송 (상세 내역 이미지 첨부) -----
 function sendMail(req) {
-  const opts = {};
-  if (FROM && GmailApp.getAliases().indexOf(FROM) >= 0) opts.from = FROM;
+  const opts = mailOpts();
   if (req.image) {
     opts.attachments = [Utilities.newBlob(Utilities.base64Decode(req.image), 'image/png', req.imageName || '광고비내역.png')];
   }
@@ -398,25 +497,132 @@ function sendMail(req) {
   return { ok: true, from: opts.from || Session.getEffectiveUser().getEmail() };
 }
 
-// 세금계산서 목록 보관 (GitHub 자동 실행이 다음 메일 청구서를 읽어서 보내줌, 최근 120일만 보관)
+// ----- 세금계산서 목록 (GitHub 자동 실행이 다음 메일 청구서를 읽어서 보내줌, 최근 120일) -----
 function loadInvoices() {
-  try { return JSON.parse(PropertiesService.getScriptProperties().getProperty('invoices') || '[]'); }
-  catch (e) { return []; }
+  return loadBig('invoices') || [];
 }
 
 function saveInvoices(req) {
   const list = loadInvoices();
-  const seen = {};
-  list.forEach(function (v) { seen[v.issuer + '|' + v.date] = true; });
+  const idx = {};
+  list.forEach(function (v, i) { idx[v.issuer + '|' + v.date + '|' + (v.total || '')] = i; });
   let added = 0;
   (req.invoices || []).forEach(function (v) {
-    const k = v.issuer + '|' + v.date;
-    if (!seen[k]) { seen[k] = true; list.push({ issuer: v.issuer, date: v.date }); added++; }
+    const k = v.issuer + '|' + v.date + '|' + (v.total || '');
+    if (idx[k] === undefined) { idx[k] = list.length; list.push(v); added++; }
   });
   const limit = Utilities.formatDate(new Date(Date.now() - 120 * 864e5), 'Asia/Seoul', 'yyyy/MM/dd');
   const kept = list.filter(function (v) { return v.date >= limit; });
-  PropertiesService.getScriptProperties().setProperty('invoices', JSON.stringify(kept));
+  saveBig('invoices', kept);
   return { ok: true, added: added, total: kept.length };
+}
+
+// ----- 회사 이름 맞추기 (띄어쓰기·주식회사 무시) -----
+function norm(n) {
+  return String(n || '').replace(/\(주\)|（주）|㈜|주식회사|\(유\)|유한회사|\s/g, '').toLowerCase();
+}
+
+function invoicesFor(acc, invoices, cutoff) {
+  const names = (acc.names || [acc.name]).map(norm).filter(function (n) { return n.length >= 2; });
+  return invoices.filter(function (v) {
+    if (v.date < cutoff) return false;
+    const k = norm(v.issuer);
+    return k.length >= 2 && names.some(function (n) { return n === k || n.indexOf(k) >= 0 || k.indexOf(n) >= 0; });
+  });
+}
+
+function nextMonthFirst(month) {
+  let p = month.split('-').map(Number);
+  p[1] += 1; if (p[1] === 13) { p[1] = 1; p[0] += 1; }
+  return p[0] + '/' + ('0' + p[1]).slice(-2) + '/01';
+}
+
+function won(n) { return Math.floor(n).toLocaleString('ko-KR'); }
+
+// ----- 매일 1번: 계산서 미발행 업체 재안내 + 요약 메일 (GitHub 자동 실행이 오전에 호출) -----
+function daily(force) {
+  const props = PropertiesService.getScriptProperties();
+  const today = Utilities.formatDate(new Date(), 'Asia/Seoul', 'yyyy/MM/dd');
+  if (!force && props.getProperty('dailyDone') === today) return { ok: true, skipped: true };
+
+  const snap = loadBig('snapshot');
+  const state = loadBig('state') || {};
+  if (!snap || !snap.month) { props.setProperty('dailyDone', today); return { ok: true, note: '정산 결과 없음' }; }
+
+  const settings = state.autoSettings || {};
+  const statusMap = (state.sentStatus || {})[snap.month] || {};
+  const titles = state.recipientTitles || {};
+  const cutoff = nextMonthFirst(snap.month);
+  const invoices = loadInvoices();
+  const monthLabel = Number(snap.month.split('-')[1]) + '월';
+
+  const rows = snap.accounts.map(function (a) {
+    const st = statusMap[a.name];
+    const status = st ? (typeof st === 'string' ? st : st.status) : 'none';
+    const inv = invoicesFor(a, invoices, cutoff);
+    const supply = inv.reduce(function (s, v) { return s + (v.supply || 0); }, 0);
+    const hasAmount = inv.some(function (v) { return v.supply; });
+    const expected = Math.floor(a.settlement);
+    return {
+      a: a, status: status, invoiced: status === 'invoiced' || status === 'paid' || inv.length > 0,
+      paid: status === 'paid', mismatch: hasAmount && Math.abs(supply - expected) > 10, supply: supply, expected: expected
+    };
+  });
+
+  // 1) 재안내: 매월 N일 이후, 안내는 보냈는데 계산서가 없는 '메일 업체'에 1번만
+  const reminded = JSON.parse(props.getProperty('reminded_' + snap.month) || '{}');
+  const sentNow = [];
+  const dayNum = Number(today.slice(8, 10));
+  const inNextMonth = today >= cutoff;
+  if (settings.remindOn && inNextMonth && dayNum >= Number(settings.remindDay || 25)) {
+    rows.forEach(function (r) {
+      if (r.invoiced || r.status === 'none' || !r.a.email || reminded[r.a.name]) return;
+      const vat = Math.floor(r.expected * 0.1);
+      const body = '안녕하세요 ' + (titles[r.a.name] || '대표님') + ',\n\n' +
+        monthLabel + ' 정산 건 세금계산서 발행을 아직 확인하지 못해 다시 안내드립니다.\n' +
+        '공급가 ' + won(r.expected) + '원 + 부가세 ' + won(vat) + '원 = 합계 ' + won(r.expected + vat) + '원\n\n' +
+        '세금계산서 발행해 주시면 월말 정산 도와드리겠습니다. 감사합니다 :)';
+      GmailApp.sendEmail(r.a.email, '[' + r.a.name + '] ' + monthLabel + ' 정산 세금계산서 발행 요청', body, mailOpts());
+      reminded[r.a.name] = today;
+      sentNow.push(r.a.name);
+    });
+    props.setProperty('reminded_' + snap.month, JSON.stringify(reminded));
+  }
+
+  // 2) 요약 메일 (내 메일함으로)
+  if (settings.summaryOn !== false) {
+    const total = rows.length;
+    const cnt = function (f) { return rows.filter(f).length; };
+    const notSent = rows.filter(function (r) { return r.status === 'none' && !r.invoiced; });
+    const waiting = rows.filter(function (r) { return r.status !== 'none' && !r.invoiced; });
+    const toPay = rows.filter(function (r) { return r.invoiced && !r.paid && !r.mismatch; });
+    const mism = rows.filter(function (r) { return r.mismatch; });
+    const names = function (list, f) { return list.length ? list.map(f || function (r) { return r.a.name; }).join(', ') : '없음'; };
+    const lines = [
+      monthLabel + ' 정산 현황 (' + today + ')',
+      '',
+      '· 안내 발송 ' + cnt(function (r) { return r.status !== 'none' || r.invoiced; }) + '/' + total +
+        ' · 계산서 수령 ' + cnt(function (r) { return r.invoiced; }) + '/' + total +
+        ' · 지급 완료 ' + cnt(function (r) { return r.paid; }) + '/' + total,
+      '',
+      '■ 지급 대기 (계산서 수령, 금액 일치) ' + toPay.length + '곳: ' +
+        names(toPay, function (r) { return r.a.name + ' ' + won(r.expected * 1.1) + '원'; }),
+      '■ 금액 다름 ' + mism.length + '곳: ' +
+        names(mism, function (r) { return r.a.name + ' (계산서 ' + won(r.supply) + ' / 정산 ' + won(r.expected) + ')'; }),
+      '■ 계산서 기다리는 중 ' + waiting.length + '곳: ' + names(waiting),
+      '   └ 카톡으로 다시 안내 필요: ' + names(waiting.filter(function (r) { return !r.a.email; })),
+      '■ 아직 안내 안 보냄 ' + notSent.length + '곳: ' + names(notSent),
+      sentNow.length ? '\n오늘 재안내 메일 보낸 곳: ' + sentNow.join(', ') : '',
+      '',
+      '정산 사이트: https://tobe2111.github.io/revate/'
+    ];
+    MailApp.sendEmail(settings.summaryTo || Session.getEffectiveUser().getEmail(),
+      '[정산 요약] ' + monthLabel + ' · 지급 대기 ' + toPay.length + ' · 금액 다름 ' + mism.length + ' · 계산서 대기 ' + waiting.length,
+      lines.join('\n'));
+  }
+
+  props.setProperty('dailyDone', today);
+  return { ok: true, reminded: sentNow.length };
 }
 </script>
 
@@ -1222,6 +1428,7 @@ function saveInvoices(req) {
 
                 displayResults(data, prev);
                 autoBackup();
+                pushSnapshot();
             } catch (err) {
                 showError('계산 중 오류가 발생했습니다: ' + err.message);
             }
@@ -1355,7 +1562,7 @@ function saveInvoices(req) {
                 renderSentBadge(sentBtn, getStatus(acc.accountName));
                 sentBtn.addEventListener('click', e => {
                     e.stopPropagation();
-                    const next = { none: 'sent', sent: 'invoiced', invoiced: 'none' };
+                    const next = { none: 'sent', sent: 'invoiced', invoiced: 'paid', paid: 'none' };
                     setStatus(acc.accountName, next[getStatus(acc.accountName)]);
                     refreshSentUI(acc.accountName);
                 });
@@ -1526,7 +1733,8 @@ function saveInvoices(req) {
         function getStatus(accountName) {
             const v = (loadJSON(SENT_KEY)[currentMonthKey()] || {})[accountName];
             if (!v) return 'none';
-            if (v === 'invoiced' || v.status === 'invoiced') return 'invoiced';
+            const st = typeof v === 'string' ? v : v.status;
+            if (st === 'invoiced' || st === 'paid') return st;
             return 'sent';
         }
 
@@ -1543,9 +1751,18 @@ function saveInvoices(req) {
             const styles = {
                 none:     ['미발송', 'bg-gray-100 text-gray-400 hover:bg-gray-200'],
                 sent:     ['<i class="fas fa-paper-plane mr-1"></i>안내 발송', 'bg-blue-100 text-blue-700 hover:bg-blue-200'],
-                invoiced: ['<i class="fas fa-check-circle mr-1"></i>계산서 수령', 'bg-green-100 text-green-700 hover:bg-green-200']
+                invoiced: ['<i class="fas fa-check-circle mr-1"></i>계산서 수령', 'bg-green-100 text-green-700 hover:bg-green-200'],
+                paid:     ['<i class="fas fa-won-sign mr-1"></i>지급 완료', 'bg-violet-100 text-violet-700 hover:bg-violet-200']
             };
-            const [label, cls] = styles[status];
+            let [label, cls] = styles[status] || styles.none;
+            btn.title = '누를 때마다 미발송 → 안내 발송 → 계산서 수령 → 지급 완료 순서로 바뀝니다';
+            // 계산서 금액이 정산액과 다르면 경고
+            const info = btn.dataset.account ? getInvoiceInfo(btn.dataset.account) : null;
+            if (info && info.mismatch && status === 'invoiced') {
+                label = '<i class="fas fa-triangle-exclamation mr-1"></i>금액 다름';
+                cls = 'bg-amber-100 text-amber-800 hover:bg-amber-200';
+                btn.title = `계산서 공급가 ${Math.floor(info.supply).toLocaleString('ko-KR')}원 / 정산액 ${Math.floor(info.expected).toLocaleString('ko-KR')}원 — 확인 후 지급하세요`;
+            }
             btn.innerHTML = label;
             btn.className = 'sent-btn text-xs font-bold rounded-full px-3 py-1.5 transition whitespace-nowrap ' + cls;
         }
@@ -1553,15 +1770,16 @@ function saveInvoices(req) {
         function updateSentCount() {
             if (!lastResults) return;
             const total = lastResults.accounts.length;
-            let sent = 0, invoiced = 0;
+            let sent = 0, invoiced = 0, paid = 0;
             lastResults.accounts.forEach(a => {
                 const s = getStatus(a.accountName);
                 if (s !== 'none') sent++;
-                if (s === 'invoiced') invoiced++;
+                if (s === 'invoiced' || s === 'paid') invoiced++;
+                if (s === 'paid') paid++;
             });
             const el = document.getElementById('sentCount');
-            el.textContent = `안내 ${sent}/${total} · 계산서 ${invoiced}/${total}`;
-            el.className = invoiced === total && total > 0
+            el.textContent = `안내 ${sent}/${total} · 계산서 ${invoiced}/${total} · 지급 ${paid}/${total}`;
+            el.className = paid === total && total > 0
                 ? 'text-sm font-bold text-green-600'
                 : 'text-sm text-gray-500';
         }
@@ -1750,6 +1968,8 @@ function saveInvoices(req) {
                 localStorage.setItem(MAILER_KEY, JSON.stringify({ url, secret, email: r.email || '' }));
                 msg.className = 'text-sm mt-2 text-green-700 font-medium';
                 msg.textContent = '✅ 연결됐습니다! 이제 [메일] 버튼을 누르면 ' + (r.email || '연결한 계정') + ' 으로 바로 발송됩니다.';
+                document.getElementById('gsUpdateNote').classList.toggle('hidden', !!(r.version && r.version >= 2));
+                pullState().then(() => { if (lastResults) pushSnapshot(); });
             } catch (e) {
                 msg.className = 'text-sm mt-2 text-red-600';
                 msg.textContent = '❌ 연결 실패: ' + e.message;
@@ -1841,25 +2061,54 @@ function saveInvoices(req) {
                 if (acc) matched.push([iss, acc.accountName]); else unmatched.push(iss);
             });
             const done = [...new Set(matched.map(x => x[1]))];
-            const newly = done.filter(n => getStatus(n) !== 'invoiced');
-            done.forEach(n => { setStatus(n, 'invoiced'); refreshSentUI(n); });
+            const newly = done.filter(n => getStatus(n) !== 'invoiced' && getStatus(n) !== 'paid');
+            newly.forEach(n => { setStatus(n, 'invoiced'); refreshSentUI(n); });
             return { matched, unmatched, done, newly };
         }
 
         // 자동: GitHub이 모아 둔 계산서 목록을 앱스 스크립트에서 가져와 표시
+        // ----- 계산서 금액 정보 (월별·회사별) -----
+        const INVOICE_INFO_KEY = 'invoiceInfo';
+        function getInvoiceInfo(accountName) {
+            return (loadJSON(INVOICE_INFO_KEY)[currentMonthKey()] || {})[accountName] || null;
+        }
+
+        // 자동: GitHub이 모아 둔 계산서 목록(금액 포함)을 앱스 스크립트에서 가져와 표시 + 금액 대조
         async function autoInvoiceCheck(silent) {
             if (!lastResults || !getMailer()) return null;
             const cutoff = invoiceCutoff();
             try {
                 const r = await callMailer({ action: 'getInvoices' });
-                const issuers = [...new Set((r.invoices || [])
-                    .filter(v => !cutoff || v.date >= cutoff).map(v => v.issuer))];
-                const res = applyInvoiceIssuers(issuers);
-                if (!silent || res.newly.length)
-                    showToast(res.newly.length
-                        ? `✅ 새로 확인된 계산서 ${res.newly.length}곳: ${res.newly.join(', ')}`
-                        : `새로 확인된 계산서가 없습니다. (계산서 수령 ${res.done.length}곳)`, 'ok');
-                return res;
+                const list = (r.invoices || []).filter(v => !cutoff || v.date >= cutoff);
+                const groups = mergeGroups();
+                const all = loadJSON(INVOICE_INFO_KEY);
+                const monthInfo = {};
+                const newly = [], mism = [];
+                lastResults.accounts.forEach(a => {
+                    const names = [a.accountName, getAgency(a.accountName), ...(groups[a.accountName] || [])]
+                        .filter(Boolean).map(normCompany).filter(n => n.length >= 2);
+                    const inv = list.filter(v => {
+                        const k = normCompany(v.issuer);
+                        return k.length >= 2 && names.some(n => n === k || n.includes(k) || k.includes(n));
+                    });
+                    if (!inv.length) return;
+                    const withAmt = inv.filter(v => v.supply);
+                    const supply = withAmt.reduce((t, v) => t + v.supply, 0);
+                    const expected = Math.floor(a.totalSettlement);
+                    const mismatch = withAmt.length > 0 && Math.abs(supply - expected) > 10;
+                    monthInfo[a.accountName] = { supply, expected, mismatch, count: inv.length, hasAmount: withAmt.length > 0 };
+                    if (mismatch) mism.push(a.accountName);
+                    const st = getStatus(a.accountName);
+                    if (st !== 'invoiced' && st !== 'paid') { setStatus(a.accountName, 'invoiced'); newly.push(a.accountName); }
+                });
+                all[currentMonthKey()] = monthInfo;
+                localStorage.setItem(INVOICE_INFO_KEY, JSON.stringify(all));
+                lastResults.accounts.forEach(a => refreshSentUI(a.accountName));
+                const done = Object.keys(monthInfo).length;
+                if (!silent || newly.length || mism.length)
+                    showToast((newly.length ? `✅ 새로 확인된 계산서 ${newly.length}곳: ${newly.join(', ')}` : `새로 확인된 계산서 없음 (계산서 수령 ${done}곳)`) +
+                              (mism.length ? ` · ⚠️ 금액 다름 ${mism.length}곳: ${mism.join(', ')}` : ''), mism.length ? 'err' : 'ok');
+                return { newly, done, mism };
             } catch (e) {
                 if (!silent) showToast('❌ 계산서 자동 확인 실패: ' + e.message, 'err');
                 return null;
@@ -1887,6 +2136,221 @@ function saveInvoices(req) {
                        <span class="text-xs text-slate-500">이름이 다르게 등록된 회사면 진행 상태 버튼을 직접 눌러 표시하세요.</span></p>`
                     : '');
         });
+
+        // ===== 지급 목록 (계좌 저장 + 은행 대량이체 엑셀) =====
+        const BANK_KEY = 'bankAccounts';
+        const BANKS = ['국민', '신한', '우리', '하나', '기업', '농협', '카카오뱅크', '토스뱅크', '케이뱅크', '새마을금고', '우체국', '수협', '신협', 'SC제일', '씨티', '부산', '대구', '경남', '광주', '전북', '제주', '산업'];
+        const payoutPanel = document.getElementById('payoutPanel');
+
+        function renderPayout() {
+            if (!lastResults) return;
+            const banks = loadJSON(BANK_KEY);
+            const body = document.getElementById('payoutBody');
+            body.innerHTML = '';
+            const rows = lastResults.accounts.filter(a => ['invoiced', 'paid'].includes(getStatus(a.accountName)));
+            if (!rows.length) {
+                body.innerHTML = '<tr><td colspan="7" class="px-3 py-4 text-center text-slate-400">아직 계산서를 받은 회사가 없습니다.</td></tr>';
+            }
+            rows.forEach(a => {
+                const b = banks[a.accountName] || {};
+                const st = getStatus(a.accountName);
+                const info = getInvoiceInfo(a.accountName);
+                const warn = info && info.mismatch;
+                const tr = document.createElement('tr');
+                tr.className = st === 'paid' ? 'bg-slate-50 text-slate-400' : '';
+                tr.innerHTML = `
+                    <td class="px-2 py-1.5 text-center"><input type="checkbox" class="pay-check w-4 h-4 accent-violet-600" ${st === 'paid' || warn ? '' : 'checked'}></td>
+                    <td class="px-2 py-1.5 font-medium whitespace-nowrap">${escapeHtml(a.accountName)}</td>
+                    <td class="px-2 py-1.5 text-right font-bold whitespace-nowrap">${(Math.floor(a.totalSettlement) + Math.floor(a.totalSettlement * 0.1)).toLocaleString('ko-KR')}원</td>
+                    <td class="px-2 py-1.5"><input list="bankList" class="pay-bank w-24 border border-slate-300 rounded px-1.5 py-1" value="${escapeHtml(b.bank || '')}" placeholder="은행"></td>
+                    <td class="px-2 py-1.5"><input class="pay-no w-40 border border-slate-300 rounded px-1.5 py-1" value="${escapeHtml(b.number || '')}" placeholder="숫자만"></td>
+                    <td class="px-2 py-1.5"><input class="pay-holder w-28 border border-slate-300 rounded px-1.5 py-1" value="${escapeHtml(b.holder || '')}" placeholder="예금주"></td>
+                    <td class="px-2 py-1.5 whitespace-nowrap text-xs">${st === 'paid' ? '지급 완료' : warn ? '<span class="text-amber-700 font-bold">⚠️ 금액 다름</span>' : '지급 대기'}</td>`;
+                tr.dataset.account = a.accountName;
+                tr.querySelectorAll('input:not(.pay-check)').forEach(inp => inp.addEventListener('change', () => {
+                    const all = loadJSON(BANK_KEY);
+                    all[a.accountName] = {
+                        bank: tr.querySelector('.pay-bank').value.trim(),
+                        number: tr.querySelector('.pay-no').value.replace(/[^0-9]/g, ''),
+                        holder: tr.querySelector('.pay-holder').value.trim()
+                    };
+                    tr.querySelector('.pay-no').value = all[a.accountName].number;
+                    localStorage.setItem(BANK_KEY, JSON.stringify(all));
+                }));
+                tr.querySelector('.pay-check').addEventListener('change', updatePayoutSum);
+                body.appendChild(tr);
+            });
+            updatePayoutSum();
+        }
+
+        function payoutChecked() {
+            return [...document.querySelectorAll('#payoutBody tr')].filter(tr => tr.querySelector('.pay-check')?.checked)
+                .map(tr => lastResults.accounts.find(a => a.accountName === tr.dataset.account)).filter(Boolean);
+        }
+
+        function updatePayoutSum() {
+            const list = payoutChecked();
+            const sum = list.reduce((t, a) => t + Math.floor(a.totalSettlement) + Math.floor(a.totalSettlement * 0.1), 0);
+            document.getElementById('payoutSum').textContent = `선택 ${list.length}곳 · 합계 ${sum.toLocaleString('ko-KR')}원`;
+        }
+
+        document.getElementById('payoutBtn').addEventListener('click', () => {
+            payoutPanel.classList.toggle('hidden');
+            if (!payoutPanel.classList.contains('hidden')) renderPayout();
+        });
+        document.getElementById('payoutClose').addEventListener('click', () => payoutPanel.classList.add('hidden'));
+        document.getElementById('payoutAll').addEventListener('change', function () {
+            document.querySelectorAll('#payoutBody .pay-check').forEach(cb => { cb.checked = this.checked; });
+            updatePayoutSum();
+        });
+        document.getElementById('payoutExcel').addEventListener('click', () => {
+            const list = payoutChecked();
+            if (!list.length) { alert('이체할 회사를 체크해주세요.'); return; }
+            const banks = loadJSON(BANK_KEY);
+            const missing = list.filter(a => !(banks[a.accountName] || {}).number);
+            if (missing.length && !confirm('계좌번호가 없는 회사가 있습니다: ' + missing.map(a => a.accountName).join(', ') + '\n그래도 엑셀을 만들까요?')) return;
+            const month = document.getElementById('settleMonth').value || '';
+            const monthLabel = month ? parseInt(month.split('-')[1], 10) + '월정산' : '정산';
+            const rows = [['입금은행', '입금계좌번호', '예금주', '이체금액', '받는분 통장표시', '내 통장표시', '회사']];
+            list.forEach(a => {
+                const b = banks[a.accountName] || {};
+                rows.push([b.bank || '', b.number || '', b.holder || '',
+                           Math.floor(a.totalSettlement) + Math.floor(a.totalSettlement * 0.1),
+                           '리스터' + monthLabel, a.accountName.replace(/\s/g, '').slice(0, 8), a.accountName]);
+            });
+            const ws = XLSX.utils.aoa_to_sheet(rows);
+            ws['!cols'] = [{ wch: 10 }, { wch: 18 }, { wch: 12 }, { wch: 12 }, { wch: 14 }, { wch: 14 }, { wch: 20 }];
+            const wb = XLSX.utils.book_new();
+            XLSX.utils.book_append_sheet(wb, ws, '대량이체');
+            const out = XLSX.write(wb, { bookType: 'xlsx', type: 'array' });
+            saveFile('transfer' + (month ? '-' + month : '') + '.xlsx',
+                     new Blob([out], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }));
+        });
+        document.getElementById('payoutDone').addEventListener('click', () => {
+            const list = payoutChecked().filter(a => getStatus(a.accountName) !== 'paid');
+            if (!list.length) { alert('지급 완료로 표시할 회사를 체크해주세요.'); return; }
+            if (!confirm(list.length + '곳을 지급 완료로 표시할까요?\n' + list.map(a => a.accountName).join(', '))) return;
+            list.forEach(a => { setStatus(a.accountName, 'paid'); refreshSentUI(a.accountName); });
+            renderPayout();
+            showToast(`💸 ${list.length}곳 지급 완료로 표시했습니다.`, 'ok');
+        });
+
+        // ===== 자동 알림 설정 (재안내 / 요약 메일) =====
+        const AUTO_KEY = 'autoSettings';
+        function loadAutoSettings() {
+            const a = Object.assign({ remindOn: false, remindDay: 25, summaryOn: true }, loadJSON(AUTO_KEY));
+            document.getElementById('autoRemindOn').checked = !!a.remindOn;
+            document.getElementById('autoRemindDay').value = a.remindDay;
+            document.getElementById('autoSummaryOn').checked = a.summaryOn !== false;
+        }
+        ['autoRemindOn', 'autoRemindDay', 'autoSummaryOn'].forEach(id =>
+            document.getElementById(id).addEventListener('change', () => {
+                const day = Math.min(28, Math.max(1, parseInt(document.getElementById('autoRemindDay').value, 10) || 25));
+                localStorage.setItem(AUTO_KEY, JSON.stringify({
+                    remindOn: document.getElementById('autoRemindOn').checked,
+                    remindDay: day,
+                    summaryOn: document.getElementById('autoSummaryOn').checked
+                }));
+                document.getElementById('autoRemindDay').value = day;
+                showToast('자동 알림 설정을 저장했습니다.', 'ok');
+            }));
+        loadAutoSettings();
+        document.getElementById('bankList').innerHTML = BANKS.map(b => `<option value="${b}"></option>`).join('');
+
+        // ===== 진행 상태·설정을 앱스 스크립트(구글 계정)에 저장 → 다른 컴퓨터·휴대폰에서도 같게 =====
+        const SYNC_KEYS = ['settleRateOverridesV2', 'recipientTitles', 'sentStatus', 'companyAliases', 'unnamedAccounts',
+                           'noticeLines', 'agencyNames', 'contactEmails', 'bankAccounts', 'invoiceInfo', 'autoSettings'];
+        const SYNC_AT_KEY = 'syncUpdatedAt';
+        let syncApplying = false, syncTimer = null;
+
+        // 저장할 때마다 자동으로 올리기 (1.5초 모아서)
+        const _origSetItem = Storage.prototype.setItem;
+        const _origRemoveItem = Storage.prototype.removeItem;
+        Storage.prototype.setItem = function (k, v) {
+            _origSetItem.call(this, k, v);
+            if (this === window.localStorage && SYNC_KEYS.includes(k) && !syncApplying) scheduleSync();
+        };
+        Storage.prototype.removeItem = function (k) {
+            _origRemoveItem.call(this, k);
+            if (this === window.localStorage && SYNC_KEYS.includes(k) && !syncApplying) scheduleSync();
+        };
+
+        function scheduleSync() {
+            if (!getMailer()) return;
+            clearTimeout(syncTimer);
+            syncTimer = setTimeout(pushState, 1500);
+        }
+
+        async function pushState() {
+            if (!getMailer()) return;
+            const state = { updatedAt: new Date().toISOString() };
+            SYNC_KEYS.forEach(k => { state[k] = loadJSON(k); });
+            try {
+                await callMailer({ action: 'saveState', state });
+                _origSetItem.call(localStorage, SYNC_AT_KEY, state.updatedAt);
+            } catch (e) { console.warn('상태 저장 실패', e); }
+        }
+
+        async function pullState() {
+            if (!getMailer()) return;
+            try {
+                const r = await callMailer({ action: 'getState' });
+                const server = r.state;
+                const localAt = localStorage.getItem(SYNC_AT_KEY) || '';
+                if (server && server.updatedAt && server.updatedAt > localAt) {
+                    syncApplying = true;
+                    SYNC_KEYS.forEach(k => { if (server[k] !== undefined) localStorage.setItem(k, JSON.stringify(server[k] || {})); });
+                    syncApplying = false;
+                    _origSetItem.call(localStorage, SYNC_AT_KEY, server.updatedAt);
+                    loadAutoSettings();
+                    if (rowMeta.size > 0) renderRateTable(rowMeta);
+                    if (lastResults) {
+                        document.querySelectorAll('.sent-btn[data-account]').forEach(btn =>
+                            renderSentBadge(btn, getStatus(btn.dataset.account)));
+                        document.querySelectorAll('.copy-btn[data-account]').forEach(b => renderCopyBtn(b, b.dataset.account));
+                        updateSentCount();
+                    }
+                } else if (!server || !server.updatedAt) {
+                    await pushState();   // 처음 연결: 이 브라우저의 내용을 올림
+                }
+            } catch (e) { console.warn('상태 불러오기 실패', e); }
+        }
+
+        // ===== 이번 달 정산 요약을 앱스 스크립트에 보냄 (재안내·요약 메일용) =====
+        async function pushSnapshot() {
+            if (!getMailer() || !lastResults) return;
+            const month = document.getElementById('settleMonth').value;
+            if (!month) return;
+            // 지난 달을 다시 계산한 경우엔 최신 달 요약을 덮어쓰지 않음
+            const latest = localStorage.getItem('snapshotMonth') || '';
+            if (latest && month < latest) return;
+            localStorage.setItem('snapshotMonth', month);
+            const groups = mergeGroups();
+            const snapshot = {
+                month, savedAt: new Date().toISOString(),
+                accounts: lastResults.accounts.map(a => ({
+                    name: a.accountName,
+                    settlement: a.totalSettlement,
+                    email: getEmail(a.accountName) || '',
+                    names: [a.accountName, getAgency(a.accountName), ...(groups[a.accountName] || [])].filter(Boolean)
+                }))
+            };
+            try { await callMailer({ action: 'saveMonth', snapshot }); } catch (e) { console.warn('정산 요약 저장 실패', e); }
+        }
+
+        // 앱스 스크립트 코드가 옛날 버전인지 확인
+        async function checkGsVersion() {
+            if (!getMailer()) return;
+            try {
+                const r = await callMailer({ action: 'ping' });
+                const old = !r.version || r.version < 2;
+                document.getElementById('gsUpdateNote').classList.toggle('hidden', !old);
+                if (old) showToast('⚠️ 앱스 스크립트 코드 업데이트가 필요합니다. [메일 자동 발송] 화면을 열어 안내를 따라주세요.', 'err');
+            } catch (e) { /* 무시 */ }
+        }
+
+        pullState();
+        checkGsVersion();
 
         // ===== 대행사 이름 (묶음 대표 회사별, 브라우저 저장) =====
         const AGENCY_KEY = 'agencyNames';
@@ -2006,6 +2470,7 @@ function saveInvoices(req) {
                 document.querySelectorAll('.copy-btn[data-account]').forEach(b => {
                     if (b.dataset.account === acc.accountName) renderCopyBtn(b, acc.accountName);
                 });
+                pushSnapshot();
             });
             emailInput.addEventListener('input', () =>
                 mailBtn.classList.toggle('hidden', !emailInput.value.trim()));
@@ -2095,7 +2560,7 @@ function saveInvoices(req) {
         });
 
         // ===== 백업 저장 / 불러오기 =====
-        const BACKUP_KEYS = ['settlementHistory', 'settleRateOverridesV2', 'recipientTitles', 'sentStatus', 'companyAliases', 'unnamedAccounts', 'noticeLines', 'agencyNames', 'contactEmails', 'mailerConfig'];
+        const BACKUP_KEYS = ['settlementHistory', 'settleRateOverridesV2', 'recipientTitles', 'sentStatus', 'companyAliases', 'unnamedAccounts', 'noticeLines', 'agencyNames', 'contactEmails', 'mailerConfig', 'bankAccounts', 'invoiceInfo', 'autoSettings'];
 
         const LAST_BACKUP_KEY = 'lastBackupDate';
 
