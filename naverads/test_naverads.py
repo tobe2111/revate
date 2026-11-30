@@ -579,6 +579,7 @@ class InsightsTest(unittest.TestCase):
     def test_low_ctr_ad(self):
         self.assertEqual([a["adId"] for a in self.rep["adCopy"]], ["nad-a2"])
         self.assertEqual(self.rep["adCopy"][0]["suggestions"], [])     # AI 키 없음 → 제안 없음
+        self.assertGreaterEqual(self.rep["adCopy"][0]["groupAds"], 2)      # 같은 그룹 문구 수 (자동 운영이 문구를 쌓지 않게)
 
     def test_efficiency_account_has_no_profit_insights(self):
         class NoConv(FakeAPI):
