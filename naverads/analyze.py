@@ -255,6 +255,9 @@ def judge_efficiency(items: list[Item], s: Settings) -> None:
         it.action = s.action_text(it.verdict)
 
 
+ZERO_SALES_EVIDENCE = 3.0   # 매출 0 으로 '끄기'를 말하려면 평소 구매율로 기대 구매가 이만큼은 돼야 함
+
+
 def shrink_and_judge(items: list[Item], s: Settings) -> None:
     """통계 보정(경험적 베이즈): 클릭 1번당 인정 매출을 같은 광고그룹(부족하면 캠페인·계정) 평균 쪽으로
     클릭 수에 비례해 당깁니다. 클릭 40번이면 반반, 400번이면 거의 내 숫자.
@@ -264,21 +267,23 @@ def shrink_and_judge(items: list[Item], s: Settings) -> None:
     def pool(key):
         acc: dict[str, list[float]] = {}
         for it in items:
-            a = acc.setdefault(key(it), [0.0, 0.0])
+            a = acc.setdefault(key(it), [0.0, 0.0, 0.0])
             a[0] += it.real
             a[1] += it.clk
+            a[2] += it.conv
         return acc
     by_group, by_camp = pool(lambda i: (i.campaign, i.adgroup)), pool(lambda i: i.campaign)
-    acct_real, acct_clk = sum(i.real for i in items), sum(i.clk for i in items)
+    acct_real, acct_clk, acct_conv = sum(i.real for i in items), sum(i.clk for i in items), sum(i.conv for i in items)
     for it in items:
         if it.cost <= 0 or it.clk <= 0:
             continue
-        for real, clk in (by_group[(it.campaign, it.adgroup)], by_camp[it.campaign], (acct_real, acct_clk)):
+        for real, clk, conv in (by_group[(it.campaign, it.adgroup)], by_camp[it.campaign], (acct_real, acct_clk, acct_conv)):
             if clk >= 2 * k:
-                prior = real / clk
+                prior, prior_cvr = real / clk, (conv / clk if conv > 0 else None)   # 구매 건수가 없는 데이터면 모름
                 break
         else:
             prior = acct_real / acct_clk if acct_clk else 0
+            prior_cvr = acct_conv / acct_clk if acct_clk and acct_conv > 0 else None
         v_hat = (it.real + k * prior) / (it.clk + k)
         raw = it.real_roas
         it.extra["rawRoas"] = round(raw, 3)
@@ -289,6 +294,13 @@ def shrink_and_judge(items: list[Item], s: Settings) -> None:
         # 클릭 1번이 벌어오는 이익(보정값). 이게 최소 입찰가로도 남는 수준이면 '끄기'보다 '입찰가 낮추기'가 낫다.
         vpc = v_hat * s.margin_for(it) / 100
         it.extra["vpc"] = vpc
+        # 매출 0 이 '우연'일 수 있는지: 평소 구매율이면 지금 클릭 수에서 구매가 몇 건 났어야 하나.
+        # 판정은 바꾸지 않음 — 시뮬레이션(시장 2종 × 30개)에서 이런 키워드를 '감액'으로 돌리면 이익이 약 1.8% 줄었음
+        # (매출 0 키워드를 일찍 끄는 쪽이 평균적으로 이득). 대신 근거가 약하다는 걸 정직하게 적음.
+        expected = it.clk * prior_cvr if prior_cvr is not None else None
+        if verdict == "중단 검토" and it.real <= 0 and expected is not None and expected < ZERO_SALES_EVIDENCE:
+            extra.append(f"평소 구매율이면 클릭 {round(it.clk):,}번에 {expected:.1f}건이 나는 정도라 구매 0 이 우연일 수도 있음 "
+                         "— 끄기 전 1주 더 지켜보거나 입찰가를 먼저 낮춰도 됨")
         if verdict == "중단 검토" and it.level == "keyword" and vpc >= MIN_WORKABLE_CPC:
             verdict = "감액"
             extra.append(f"끄기보다 입찰가를 낮추는 게 나음 (클릭당 남길 수 있는 돈 약 {round(vpc):,}원)")

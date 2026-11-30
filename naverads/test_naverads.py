@@ -273,6 +273,21 @@ class AnalyzeTest(unittest.TestCase):
         text = "\n".join(rule_summary(res, s, "키워드"))
         self.assertIn("끄기를 검토할 키워드 1개", text)
 
+    def test_zero_sales_needs_evidence_before_off(self):
+        s = Settings(margin=25)
+        # 그룹 평균 구매율 1% — 클릭 100번에 구매 0 은 우연일 수 있음(기대 1건) → 그렇다고 적음
+        good = Item(id="g", name="g", level="keyword", campaign="c", adgroup="a", clk=2000, cost=200000, sales=2000000, conv=20)
+        few = Item(id="f", name="f", level="keyword", campaign="c", adgroup="a", clk=100, cost=10000, sales=0, conv=0)
+        analyze([good, few], s)
+        self.assertIn(few.verdict, ("중단 검토", "감액"))        # 판정은 시뮬레이션 근거대로 유지
+        self.assertIn("우연일 수도", few.note)
+        # 클릭 400번(기대 4건)인데 0 이면 끄기 검토
+        good2 = Item(id="g", name="g", level="keyword", campaign="c", adgroup="a", clk=2000, cost=200000, sales=2000000, conv=20)
+        many = Item(id="m", name="m", level="keyword", campaign="c", adgroup="a", clk=400, cost=40000, sales=0, conv=0)
+        analyze([good2, many], s)
+        self.assertEqual(many.verdict, "중단 검토")
+        self.assertNotIn("우연일 수도", many.note)
+
 
 class ReportTest(unittest.TestCase):
     def setUp(self):
