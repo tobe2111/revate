@@ -1375,6 +1375,16 @@ class ConsultTest(unittest.TestCase):
         self.assertIn("가장 먼저 할 일", md)
         self.assertIn("1위를 지키느라", md)
 
+    def test_shopping_report_uses_product_column(self):
+        import tempfile
+        from consult import consult
+        rows = [["캠페인", "광고그룹", "소재", "노출수", "클릭수", "총비용(VAT포함,원)", "전환수", "전환매출액(원)"],
+                ["쇼핑", "침대", "원목 퀸 침대 A", 3000, 80, 40000, 2, 300000],
+                ["쇼핑", "침대", "원목 퀸 침대 B", 2000, 60, 30000, 0, 0]]
+        with tempfile.TemporaryDirectory() as tmp:
+            res = consult(self._csv(tmp, "s.csv", rows), 25)
+        self.assertEqual(sorted(i["name"] for i in res["items"]), ["원목 퀸 침대 A", "원목 퀸 침대 B"])
+
     def test_missing_columns_explains(self):
         import tempfile
         from consult import consult
