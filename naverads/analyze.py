@@ -20,6 +20,8 @@ VERDICT_ACTION = {
 }
 MIN_WORKABLE_CPC = 100     # 클릭당 이익이 이 이상이면 입찰가를 낮춰 살릴 수 있다고 봄 (최소 입찰가 70원)
 TARGET_CPC_SHARE = 0.75    # 목표 클릭 단가 = 클릭당 이익의 75% (나머지가 남는 돈)
+GROWTH_CPC_SHARE = 0.95    # 매출 성장 목표: 클릭당 이익의 95% 까지 써서 판매량을 늘림 (손익분기 바로 아래 여유)
+GROWTH_UP_RATIO = 1.1      # 매출 성장 목표: 손익분기의 1.1배만 넘어도 증액
 VERDICT_ORDER = ["중단 검토", "감액", "증액", "유지", "판단 보류"]
 
 
@@ -38,6 +40,7 @@ class Settings:
     product_margins: dict = field(default_factory=dict)   # 상품명 → 마진 % (마진 계산기에서 가져옴)
     prior_clicks: int = 40     # 통계 보정 세기: 클릭이 이만큼일 때 내 성과와 그룹 평균을 반반 믿음
     experiment: bool = False   # 효과 검증 실험(실험군/대조군) 켜기
+    goal: str = "profit"       # profit = 이익 최대 / growth = 매출 성장 (손익분기까지는 키움)
 
     def margin_for(self, item: "Item") -> float:
         if item.level == "product" and self.product_margins:
@@ -86,7 +89,22 @@ class Settings:
             conv_basis=d.get("convBasis") if d.get("convBasis") in ("all", "purchase", "purchase_direct") else "purchase",
             product_margins=d.get("productMargins") if isinstance(d.get("productMargins"), dict) else {},
             experiment=bool(d.get("experiment", False)),
+            goal="growth" if d.get("goal") == "growth" else "profit",
         )
+
+    @property
+    def growth(self) -> bool:
+        return self.goal == "growth"
+
+    @property
+    def up_line(self) -> float:
+        """증액 기준. 매출 성장 목표면 손익분기를 조금만 넘어도 키움 (이익을 남기기보다 판매량을 늘림)."""
+        return min(self.up_ratio, GROWTH_UP_RATIO) if self.growth else self.up_ratio
+
+    @property
+    def cpc_share(self) -> float:
+        """목표 클릭 단가 = 클릭당 이익 × 이 비율. 성장 목표면 남길 몫을 줄이고 더 많이 삼."""
+        return GROWTH_CPC_SHARE if self.growth else TARGET_CPC_SHARE
 
 
 @dataclass
@@ -180,7 +198,7 @@ def judge(item: Item, s: Settings) -> str:
     ratio = item.real_roas / item.be
     if not enough and ratio < 1:
         return "판단 보류"
-    if ratio >= s.up_ratio:
+    if ratio >= s.up_line:
         return "증액"
     if ratio >= 1.0:
         return "유지"
@@ -297,7 +315,7 @@ def shrink_and_judge(items: list[Item], s: Settings) -> None:
         if verdict == "중단 검토" and it.real <= 0 and h_real > 0:
             # 이번 기간엔 매출 0 이지만 앞 기간엔 팔렸음 → '매출 0 = 끄기' 대신 보정한 ROAS 로 판단
             ratio = it.real_roas / it.be if it.be else 0
-            verdict = ("증액" if ratio >= s.up_ratio else "유지" if ratio >= 1 else
+            verdict = ("증액" if ratio >= s.up_line else "유지" if ratio >= 1 else
                        "감액" if ratio >= s.down_ratio else "중단 검토")
         extra = []
         # 클릭 1번이 벌어오는 이익(보정값). 이게 최소 입찰가로도 남는 수준이면 '끄기'보다 '입찰가 낮추기'가 낫다.

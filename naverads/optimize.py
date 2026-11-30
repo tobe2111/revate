@@ -93,18 +93,28 @@ def optimize_bids(api, cid: str, items: list[Item], s: Settings, diagnostics: li
         if it.profit < 0:
             # 지금 손해 중인 키워드는 네이버 예상치가 '올려라'라고 해도 올리지 않음 (예상치 오차로 손해를 키우지 않게)
             rows = [e for e in rows if e["bid"] <= it.bid * 1.01] or rows
-        best = max(rows, key=profit)
+        if s.growth:
+            # 매출 성장: 손해 보지 않는(예상 이익 ≥ 0) 입찰가 중 클릭이 가장 많은 것. 없으면 이익이 가장 큰 것
+            ok = [e for e in rows if profit(e) >= 0]
+            best = max(ok, key=lambda e: (e["clicks"], profit(e))) if ok else max(rows, key=profit)
+        else:
+            best = max(rows, key=profit)
         cur = min(rows, key=lambda e: abs(e["bid"] - it.bid))
         gain = profit(best) - profit(cur)
         it.extra["maxCpc"] = round(vpc)
-        if (abs(best["bid"] - it.bid) / it.bid >= 0.05 and gain > 0 and gain >= MIN_GAIN_SHARE * abs(profit(cur))
+        if (abs(best["bid"] - it.bid) / it.bid >= 0.05 and (gain > 0 or (s.growth and profit(best) >= 0
+                                                                        and best["clicks"] > cur["clicks"]))
+                and (s.growth or gain >= MIN_GAIN_SHARE * abs(profit(cur)))
                 and best["bid"] != it.bid):
             # 판정 이름을 실제로 움직일 방향에 맞춤 (이익이 나도 낮추면 더 남으면 '감액')
             up = best["bid"] > it.bid
             notes = []
             if not up and it.verdict in ("증액", "유지"):
                 notes.append("이익은 나지만 입찰가를 낮추면 더 남음")
-            notes.append(f"예상 이익이 가장 큰 입찰가 (네이버 추정 기준 약 {won(gain)} 더 남음, 손익분기 클릭 단가 {won(vpc)})")
+            if s.growth:
+                notes.append(f"손해 없이 클릭이 가장 많은 입찰가 (매출 성장 목표 · 네이버 추정 기준, 손익분기 클릭 단가 {won(vpc)})")
+            else:
+                notes.append(f"예상 이익이 가장 큰 입찰가 (네이버 추정 기준 약 {won(gain)} 더 남음, 손익분기 클릭 단가 {won(vpc)})")
             set_verdict(it, "증액" if up else "감액", s, *notes)      # 앞선 '3위 예상…' 같은 메모는 버리고 새로 씀
             it.suggested_bid = best["bid"]
             it.action = f"입찰가 {round(it.bid):,}원 → {round(best['bid']):,}원"

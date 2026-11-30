@@ -226,7 +226,7 @@ def suggest_bids(api: NaverAds, cid: str, items: list[Item], s: Settings) -> Non
         if vpc and it.clk >= 10 and it.cost > 0:
             # 공식: 목표 클릭 단가 = 클릭당 이익 × 75%. 지금 클릭 단가와의 비율만큼 입찰가를 옮김 (판정 방향, ±30%)
             cur_cpc = it.cost / it.clk
-            target = vpc * TARGET_CPC_SHARE
+            target = vpc * s.cpc_share
             f = target / cur_cpc
             f = max(0.7, min(0.95, f)) if it.verdict == "감액" else max(1.05, min(1.3, f))
             it.suggested_bid = bid_in_range(it.bid, f)
@@ -643,7 +643,7 @@ def build_report(api: NaverAds, client: dict, s: Settings, today: dt.date, *,
         "convBasis": {"basis": conv.basis, "name": BASIS_NAMES[conv.basis]},
         **({"lagCorrection": lag_info} if lag_info else {}),
         "settings": {"margin": s.margin, "organic": s.organic, "minClicks": s.min_clicks, "vat": s.vat,
-                     "upRatio": s.up_ratio, "downRatio": s.down_ratio, "step": s.step},
+                     "upRatio": s.up_ratio, "downRatio": s.down_ratio, "step": s.step, "goal": s.goal},
         **result,
         "itemCount": len(all_items),
         "items": [it.to_dict() for it in all_items[:TABLE_LIMIT]],
