@@ -419,6 +419,7 @@ def run_autopilot(dash, cid: str) -> str:
     """홈페이지의 자동 운영을 일마다 한 번씩 부름 (네이버 호출 한도 때문에 나눔). 한 일을 한 줄로 돌려줌.
     무엇을 할지·안전장치(±30%·7일·대조군·이상 신호 날 쉼)는 홈페이지가 판단. 로그에는 개수만."""
     done, rest = [], []
+    held = 0          # 광고비 안전 한도에 걸려 멈춘 조치 (고객 확인 필요)
     for task, label in AUTOPILOT_TASKS:
         # 입찰가는 홈페이지가 한 번에 15개까지만 바꿈(네이버 호출 한도) — 남은 게 있고 진척이 있으면 몇 번 더 부름.
         # 키워드마다 7일 잠금이 있어 여러 번 불러도 한 키워드는 주 1회만 바뀜.
@@ -434,17 +435,20 @@ def run_autopilot(dash, cid: str) -> str:
             if r.get("skipped") and "이상 신호" in str(r["skipped"]):
                 return "자동 운영: 오늘은 이상 신호가 있어 아무것도 바꾸지 않았습니다."
             n += len(r.get("done") or [])
+            held += sum(1 for x in r.get("skipped") or [] if isinstance(x, dict) and x.get("guard"))
             if not (r.get("remaining") and r.get("done")):
                 break
         if n:
             done.append(f"{label} {n}개")
         if r.get("remaining"):
             rest.append(f"입찰가 {r['remaining']}개는 다음 실행 때")
-    log(f"  자동 운영: {', '.join(done) or '바꿀 것 없음'}")
+    log(f"  자동 운영: {', '.join(done) or '바꿀 것 없음'}" + (f" · 한도로 멈춤 {held}개" if held else ""))
+    hold_line = (f" 광고비 안전 한도에 걸려 멈춘 조치 {held}개는 하지 않았습니다 — 늘리거나 줄이는 폭을 키우려면 "
+                 "설정에서 한도를 바꾸거나 대시보드에서 직접 적용해 주세요.") if held else ""
     if not done:
-        return ""
+        return ("자동 운영:" + hold_line) if held else ""
     return "자동 운영이 오늘 한 일: " + ", ".join(done) + (f" ({', '.join(rest)})" if rest else "") \
-        + ". 대시보드의 조치 기록에서 확인하고 되돌릴 수 있습니다."
+        + ". 대시보드의 조치 기록에서 확인하고 되돌릴 수 있습니다." + hold_line
 
 
 def alimtalk_lines(report: dict, lines: list[str]) -> list[str]:
