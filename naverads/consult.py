@@ -736,8 +736,9 @@ def combined_markdown(results: list[dict]) -> str:
     worst = min(results, key=lambda r: r["totals"]["profit"])
     if best is not worst and worst["totals"]["profit"] < 0 < best["totals"]["profit"]:
         L += [f"- 돈을 버는 채널은 **{CHANNEL[best['platform']]}**, 손해 보는 채널은 **{CHANNEL[worst['platform']]}**입니다. "
-              f"{CHANNEL[worst['platform']]}의 '가장 먼저 할 일'부터 처리하고, 아낀 예산은 {CHANNEL[best['platform']]}의 "
-              "'더 키울' 항목으로 옮기는 것을 추천합니다.", ""]
+              f"{CHANNEL[worst['platform']]}의 '가장 먼저 할 일'부터 처리하세요. 다만 채널마다 역할이 다릅니다 "
+              "(검색광고 = 이미 사려는 손님, GFA = 처음 보는 손님을 데려옴, 쿠팡 = 쿠팡 안 구매). "
+              "한 채널을 통째로 끄기보다, 아낀 예산을 잘 되는 채널의 '더 키울' 항목으로 10~20%씩 옮겨 2주씩 확인하는 것을 추천합니다.", ""]
     for r in results:
         sub = to_markdown(r).splitlines()
         sub = [("#" + line) if line.startswith("#") else line for line in sub]   # 한 단계씩 내림
