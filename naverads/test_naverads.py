@@ -1616,6 +1616,26 @@ class ConsultTest(unittest.TestCase):
         self.assertEqual(c["untouched"]["count"], 2)        # 그대로인 두 키워드 = 바깥 변화 기준
         self.assertIn("조정 효과", md)
 
+    def test_coupang_target_roas_converts_break_even_to_screen_terms(self):
+        import tempfile
+        from consult import consult, to_markdown
+        rows = [["날짜", "캠페인명", "광고집행 상품명", "키워드", "노출수", "클릭수", "광고비", "총 전환매출액(14일)", "직접 전환매출액(14일)"]]
+        for d in range(14):
+            # 화면 ROAS 600% (= 60,000/10,000), 그중 실제(직접)는 절반 → 실제 ROAS 300%/1.1
+            rows.append([f"202611{d + 1:02d}", "매출최적화", "침대", "kw", 2000, 40, 10000, 60000, 30000])
+        with tempfile.TemporaryDirectory() as tmp:
+            r = consult(self._csv(tmp, "c.csv", rows), 20)
+        t = r["targetRoas"][0]
+        # 손익분기 500% × 부가세 1.1 ÷ 실제 비율 0.5 × 여유 1.1 = 1,210%
+        self.assertAlmostEqual(t["targetRoas"], 5 * 1.1 / 0.5 * 1.1, places=2)
+        self.assertTrue(t["below"])                       # 지금 화면 600% < 목표 1,210%
+        md = to_markdown(r)
+        self.assertIn("목표 광고수익률", md)
+        self.assertIn("1,210%", md)
+        with tempfile.TemporaryDirectory() as tmp:
+            g = consult(self._csv(tmp, "c.csv", rows), 20, goal="growth")
+        self.assertAlmostEqual(g["targetRoas"][0]["targetRoas"], 5 * 1.1 / 0.5, places=2)   # 성장 목표는 손익분기선
+
     def test_missing_columns_explains(self):
         import tempfile
         from consult import consult
