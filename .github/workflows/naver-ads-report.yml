@@ -18,6 +18,10 @@ on:
         description: "특정 고객 번호만 (비워두면 전체, 쉼표로 여러 개)"
         required: false
         default: ""
+      month:
+        description: "월말 보고서를 지금 만들 달 (예: 2026-11). 비워두면 매월 1일에만 자동으로 지난달"
+        required: false
+        default: ""
 
 permissions:
   contents: read
@@ -75,6 +79,7 @@ jobs:
         if: steps.done.outputs.cache-hit != 'true'
         env:
           ONLY: ${{ inputs.only }}
+          MONTH: ${{ inputs.month }}
           NAVER_API_KEY: ${{ secrets.NAVER_API_KEY }}
           NAVER_SECRET_KEY: ${{ secrets.NAVER_SECRET_KEY }}
           NAVER_CUSTOMER_ID: ${{ secrets.NAVER_CUSTOMER_ID }}

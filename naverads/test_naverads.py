@@ -298,5 +298,90 @@ class AICommentTest(unittest.TestCase):
         self.assertIsNone(text)
 
 
+class FrequencyMonthlyTest(unittest.TestCase):
+    def test_mail_day(self):
+        import run
+        mon, tue = dt.date(2026, 11, 30), dt.date(2026, 12, 1)
+        high = [{"level": "높음"}]
+        self.assertTrue(run.is_mail_day("daily", tue, []))
+        self.assertTrue(run.is_mail_day("weekly", mon, []))
+        self.assertFalse(run.is_mail_day("weekly", tue, []))
+        self.assertTrue(run.is_mail_day("weekly", tue, high))        # 급한 신호는 바로
+        self.assertFalse(run.is_mail_day("monthly", mon, [{"level": "주의"}]))
+        self.assertTrue(run.is_mail_day("monthly", tue, high))
+        self.assertTrue(run.is_mail_day("이상한값", tue, []))
+
+    def test_monthly_target(self):
+        import run
+        from unittest import mock
+        with mock.patch.dict("os.environ", {"MONTH": "", "MONTHLY": ""}):
+            self.assertEqual(run.monthly_target(dt.date(2026, 12, 1)), (2026, 11))
+            self.assertEqual(run.monthly_target(dt.date(2027, 1, 1)), (2026, 12))
+            self.assertIsNone(run.monthly_target(dt.date(2026, 12, 2)))
+        with mock.patch.dict("os.environ", {"MONTH": "2026-10"}):
+            self.assertEqual(run.monthly_target(dt.date(2026, 12, 2)), (2026, 10))
+
+    def test_monthly_report(self):
+        from collect import build_monthly
+        api = FakeAPI()
+        rep = build_monthly(api, {"id": "1", "name": "샵"}, Settings(), 2026, 2)
+        self.assertEqual(rep["kind"], "monthly")
+        self.assertEqual(rep["month"], "2026-02")
+        self.assertEqual(rep["period"], {"since": "2026-02-01", "until": "2026-02-28", "days": 28})
+        self.assertEqual(len(rep["daily"]), 28)
+        self.assertEqual(rep["prevMonth"]["month"], "2026-01")
+        self.assertGreater(rep["prevMonth"]["cost"], 0)
+        self.assertEqual(rep["alerts"], [])
+        self.assertNotIn("_campaign_ids", rep)
+        ranges = [tr for _, tr in api.stat_calls]
+        self.assertIn({"since": "2026-01-01", "until": "2026-01-31"}, ranges)
+        from mailer import build_monthly_html, build_monthly_text
+        self.assertIn("2026년 2월", build_monthly_html(rep, "https://x/m"))
+        self.assertIn("<https://x/m>", build_monthly_text(rep, "https://x/m"))
+
+    def test_weekly_compare_in_mail(self):
+        rep = build_report(FakeAPI(), {"id": "1", "name": "샵"}, Settings(), dt.date(2026, 11, 30))
+        self.assertEqual(set(rep["weekly"]), {"this", "prev"})
+        self.assertIn("지난주와 비교", build_html(rep, "https://x", ["a"], "weekly"))
+        self.assertNotIn("지난주와 비교", build_html(rep, "https://x", ["a"]))
+
+    def test_full_run_with_monthly(self):
+        """실행 전체: 주기·월말 보고서가 업로드·메일까지 이어지는지 (가짜 네이버·홈페이지·메일)."""
+        import run
+        from unittest import mock
+        puts, sent = [], []
+
+        class FakeDash:
+            url = "https://site"
+            def __init__(self, *a): pass
+            def sync_clients(self, clients):
+                return {"added": 0, "clients": {"111": {"enabled": True, "email": "a@b.c", "token": "tok",
+                                                         "frequency": "weekly", "margin": 25}}}
+            def put_report(self, cid, rep): puts.append(("daily", cid))
+            def put_monthly(self, cid, m, rep): puts.append(("monthly", cid, m))
+
+        class FakeMailer:
+            def __init__(self, *a): pass
+            def send(self, msg, to): sent.append(msg["Subject"])
+            def close(self): pass
+
+        envs = {"MODE": "send", "NAVER_API_KEY": "k", "NAVER_SECRET_KEY": "s", "NAVER_CUSTOMER_ID": "1",
+                "DASHBOARD_URL": "u", "DASHBOARD_TOKEN": "t", "SMTP_USER": "u", "SMTP_PASS": "p",
+                "REPORT_TO": "", "MONTH": "", "MONTHLY": "", "ONLY": "", "ANTHROPIC_API_KEY": ""}
+        class Tue(dt.datetime):
+            @classmethod
+            def now(cls, tz=None): return dt.datetime(2026, 12, 1, 7, 20, tzinfo=tz)
+        with mock.patch.dict("os.environ", envs), mock.patch.object(run, "NaverAds", lambda *a, **k: FakeAPI()), \
+                mock.patch.object(run, "Dashboard", FakeDash), mock.patch.object(run, "Mailer", FakeMailer), \
+                mock.patch.object(run.dt, "datetime", Tue), mock.patch.object(run.time, "sleep", lambda s: None), \
+                mock.patch("builtins.print"):
+            run.main()
+        self.assertEqual(puts, [("daily", "111"), ("monthly", "111", "2026-11")])
+        # 12/1(화): 주간 고객은 평소엔 안 보내지만 가짜 계정 비즈머니 잔액 부족(높음)이라 바로 보냄 + 월간 보고서
+        self.assertEqual(len(sent), 2)
+        self.assertIn("확인 필요", sent[0])
+        self.assertIn("2026년 11월", sent[1])
+
+
 if __name__ == "__main__":
     unittest.main()

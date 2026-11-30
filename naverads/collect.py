@@ -37,10 +37,50 @@ def daily_profit(cost: float, sales: float, s: Settings) -> float:
     return sales * (1 - s.organic / 100) * (s.margin / 100) - cost
 
 
-def build_report(api: NaverAds, client: dict, s: Settings, today: dt.date) -> dict:
+def period_sum(rows: list[dict]) -> dict:
+    keys = ("cost", "sales", "clk", "conv", "profit")
+    return {k: round(sum(r.get(k, 0) for r in rows), 1 if k == "conv" else None) for k in keys}
+
+
+def month_range(year: int, month: int) -> tuple[dt.date, dt.date]:
+    first = dt.date(year, month, 1)
+    nxt = dt.date(year + (month == 12), month % 12 + 1, 1)
+    return first, nxt - dt.timedelta(days=1)
+
+
+def previous_month(today: dt.date) -> tuple[int, int]:
+    last = today.replace(day=1) - dt.timedelta(days=1)
+    return last.year, last.month
+
+
+def build_monthly(api: NaverAds, client: dict, s: Settings, year: int, month: int) -> dict:
+    """지난달 한 달 보고서 (월말 보고서용). 전달과 비교 숫자도 담습니다."""
+    since, until = month_range(year, month)
+    rep = build_report(api, client, s, until + dt.timedelta(days=1), since=since, until=until, kind="monthly")
+    py, pm = (year - 1, 12) if month == 1 else (year, month - 1)
+    ps, pu = month_range(py, pm)
+    ids = rep.pop("_campaign_ids")
+    pst = api.stats(client["id"], ids, ps.isoformat(), pu.isoformat()) if ids else {}
+    cost = sum(to_num(v.get("salesAmt")) for v in pst.values())
+    sales = sum(to_num(v.get("convAmt")) for v in pst.values())
+    rep["prevMonth"] = {
+        "month": f"{py}-{pm:02d}",
+        "cost": round(cost * (1.1 if s.vat else 1)), "sales": round(sales),
+        "clk": round(sum(to_num(v.get("clkCnt")) for v in pst.values())),
+        "conv": round(sum(to_num(v.get("ccnt")) for v in pst.values()), 1),
+        "profit": 0 if rep["mode"] == "efficiency" else round(daily_profit(cost, sales, s)),
+    }
+    rep["month"] = f"{year}-{month:02d}"
+    return rep
+
+
+def build_report(api: NaverAds, client: dict, s: Settings, today: dt.date, *,
+                 since: dt.date | None = None, until: dt.date | None = None, kind: str = "daily") -> dict:
+    """kind=daily: 어제까지 14일 (매일 리포트) / kind=monthly: since~until 기간 (월말 보고서)."""
     cid = client["id"]
-    until = today - dt.timedelta(days=1)
-    since = until - dt.timedelta(days=PERIOD_DAYS - 1)
+    until = until or today - dt.timedelta(days=1)
+    since = since or until - dt.timedelta(days=PERIOD_DAYS - 1)
+    days = (until - since).days + 1
     d = lambda x: x.isoformat()
 
     campaigns = [c for c in api.campaigns(cid) if _active(c)]
@@ -84,7 +124,7 @@ def build_report(api: NaverAds, client: dict, s: Settings, today: dt.date) -> di
 
     # 일별 추이 (캠페인 합계)
     daily = []
-    for i in range(PERIOD_DAYS):
+    for i in range(days):
         day = since + dt.timedelta(days=i)
         ds = api.stats(cid, list(camp_name), d(day), d(day)) if camp_name else {}
         cost = sum(to_num(v.get("salesAmt")) for v in ds.values())
@@ -98,7 +138,7 @@ def build_report(api: NaverAds, client: dict, s: Settings, today: dt.date) -> di
     # 새 키워드 추천: 잘 되는 키워드를 힌트로 연관 키워드 조회
     suggestions = []
     hints = [it.name for it in sorted(result["items"], key=lambda x: x.real, reverse=True)
-             if it.level == "keyword" and it.verdict in ("증액", "유지")][:3]
+             if it.level == "keyword" and it.verdict in ("증액", "유지")][:3] if kind == "daily" else []
     if hints:
         try:
             for r in api.related_keywords(cid, hints):
@@ -112,16 +152,21 @@ def build_report(api: NaverAds, client: dict, s: Settings, today: dt.date) -> di
         suggestions.sort(key=lambda x: x["monthly"], reverse=True)
         suggestions = suggestions[:10]
 
-    alerts = find_alerts(daily, has_conversion=result["mode"] == "profit", bizmoney=api.bizmoney(cid))
+    alerts = (find_alerts(daily, has_conversion=result["mode"] == "profit", bizmoney=api.bizmoney(cid))
+              if kind == "daily" else [])
     if result["mode"] == "efficiency":   # 이익을 모르는 계정은 일별 이익도 표시하지 않음
         for row in daily:
             row["profit"] = 0
+    # 주간 비교: 최근 7일 vs 그 전 7일
+    weekly = ({"this": period_sum(daily[-7:]), "prev": period_sum(daily[-14:-7])}
+              if kind == "daily" and len(daily) >= 14 else None)
 
     all_items: list[Item] = result.pop("items")
     return {
         "client": {"id": cid, "name": client.get("name", "")},
         "generatedAt": dt.datetime.now(dt.timezone(dt.timedelta(hours=9))).isoformat(timespec="minutes"),
-        "period": {"since": d(since), "until": d(until), "days": PERIOD_DAYS},
+        "kind": kind,
+        "period": {"since": d(since), "until": d(until), "days": days},
         "settings": {"margin": s.margin, "organic": s.organic, "minClicks": s.min_clicks, "vat": s.vat},
         **result,
         "itemCount": len(all_items),
@@ -132,4 +177,6 @@ def build_report(api: NaverAds, client: dict, s: Settings, today: dt.date) -> di
         "suggestions": suggestions,
         "alerts": alerts,
         "hints": hints,
+        "weekly": weekly,
+        **({"_campaign_ids": list(camp_name)} if kind == "monthly" else {}),
     }

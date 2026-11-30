@@ -37,8 +37,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from ai import write_comment                      # noqa: E402
 from analyze import Settings, rule_summary         # noqa: E402
-from collect import build_report                   # noqa: E402
-from mailer import Mailer, build_html, build_text, message   # noqa: E402
+from collect import build_monthly, build_report, previous_month   # noqa: E402
+from mailer import (Mailer, build_html, build_monthly_html, build_monthly_text,  # noqa: E402
+                    build_text, message)
 from naver_api import NaverAds, NaverAdsError      # noqa: E402
 
 KST = dt.timezone(dt.timedelta(hours=9))
@@ -90,6 +91,35 @@ class Dashboard:
     def put_report(self, cid: str, report: dict) -> None:
         self.call("PUT", f"/ads/api/reports/{cid}", report)
 
+    def put_monthly(self, cid: str, month: str, report: dict) -> None:
+        self.call("PUT", f"/ads/api/reports/{cid}/monthly/{month}", report)
+
+
+FREQUENCIES = ("daily", "weekly", "monthly")
+
+
+def is_mail_day(freq: str, today: dt.date, alerts: list[dict]) -> bool:
+    """매일 / 주 1회(월요일) / 월 1회(월말 보고서만). 급한 이상 신호(높음)는 주기와 상관없이 바로 보냅니다."""
+    if freq not in FREQUENCIES or freq == "daily":
+        return True
+    if any(a.get("level") == "높음" for a in alerts):
+        return True
+    return freq == "weekly" and today.weekday() == 0
+
+
+def monthly_target(today: dt.date) -> tuple[int, int] | None:
+    """매월 1일에 지난달 보고서. MONTH=YYYY-MM 이나 MONTHLY=1 로 강제할 수 있습니다."""
+    forced = os.environ.get("MONTH", "").strip()
+    if forced:
+        import re
+        mt = re.fullmatch(r"(20\d\d)-(0[1-9]|1[0-2])", forced)
+        if not mt:
+            sys.exit(f"MONTH 는 2026-11 처럼 '연도-월' 로 넣어주세요: {forced[:20]}")
+        return int(mt.group(1)), int(mt.group(2))
+    if today.day == 1 or os.environ.get("MONTHLY", "").strip() in ("1", "true"):
+        return previous_month(today)
+    return None
+
 
 def main() -> None:
     mode = os.environ.get("MODE", "send").strip() or "send"
@@ -125,6 +155,9 @@ def main() -> None:
         mailer = Mailer(env("SMTP_USER"), env("SMTP_PASS"))
     report_to = env("REPORT_TO", required=False)
 
+    month = monthly_target(today)
+    if month:
+        log(f"월말 보고서도 만듭니다: {month[0]}-{month[1]:02d}")
     results = []
     for n, client in enumerate(targets, 1):
         conf = configs.get(client["id"], {})
@@ -150,17 +183,39 @@ def main() -> None:
             emails = [e.strip() for e in str(conf.get("email", "")).replace(";", ",").split(",") if e.strip()]
             if mode == "test":
                 emails = [report_to] if report_to else []
-            if emails and report["totals"]["cost"] > 0:
-                alert_n = len(report.get("alerts", []))
-                subj = (f"[광고 리포트{' ⚠️ 확인 필요' if alert_n else ''}] {client['name']} 님 · {today:%m월 %d일}")
-                mailer.send(message(", ".join(emails), subj, build_html(report, link, lines),
+            freq = conf.get("frequency", "daily")
+            alert_n = len(report.get("alerts", []))
+            mail_day = mode == "test" or is_mail_day(freq, today, report.get("alerts", []))
+            note = ""
+            if emails and report["totals"]["cost"] > 0 and mail_day:
+                weekly = freq == "weekly" and not any(a.get("level") == "높음" for a in report.get("alerts", []))
+                kind = "주간 광고 리포트" if weekly else "광고 리포트"
+                subj = f"[{kind}{' ⚠️ 확인 필요' if alert_n else ''}] {client['name']} 님 · {today:%m월 %d일}"
+                mailer.send(message(", ".join(emails), subj,
+                                    build_html(report, link, lines, "weekly" if weekly else "daily"),
                                     build_text(report, link, lines)), emails)
-                results.append(f"{n}번째: 대시보드 갱신 + 메일 {len(emails)}통"
-                               + (f" · 이상 신호 {alert_n}건" if alert_n else "")
-                               + (" · 전환 추적 없음" if report.get("mode") == "efficiency" else ""))
+                note = f"메일 {len(emails)}통" + (" (주간)" if weekly else "")
                 time.sleep(3)
             else:
-                results.append(f"{n}번째: 대시보드 갱신 (메일 생략: {'주소 없음' if not emails else '광고비 0'})")
+                note = ("메일 생략: " + ("주소 없음" if not emails else "광고비 0" if report["totals"]["cost"] <= 0
+                                       else f"발송 주기({freq})가 아님"))
+
+            if month:   # 월말 보고서
+                mrep = build_monthly(api, client, s, *month)
+                mrep["summary"] = rule_summary({**mrep, "items": _items(mrep)}, s, "키워드")
+                dash.put_monthly(client["id"], mrep["month"], mrep)
+                mlink = f"{dash.url}/ads/r/{conf.get('token', '')}/m/{mrep['month']}"
+                if emails and mrep["totals"]["cost"] > 0:
+                    mailer.send(message(", ".join(emails),
+                                        f"[월간 광고 보고서] {client['name']} 님 · {month[0]}년 {month[1]}월",
+                                        build_monthly_html(mrep, mlink), build_monthly_text(mrep, mlink)), emails)
+                    note += " · 월간 보고서 메일"
+                    time.sleep(3)
+                else:
+                    note += " · 월간 보고서 저장"
+            results.append(f"{n}번째: 대시보드 갱신 · {note}"
+                           + (f" · 이상 신호 {alert_n}건" if alert_n else "")
+                           + (" · 전환 추적 없음" if report.get("mode") == "efficiency" else ""))
         except Exception as e:  # 한 고객 실패가 전체를 멈추지 않게
             log(f"{n}번째: 실패 {type(e).__name__}")
             traceback.print_exc(limit=2)
