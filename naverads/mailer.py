@@ -44,6 +44,12 @@ def build_html(report: dict, link: str, comment_lines: list[str]) -> str:
         f'<div style="font-size:11px;color:#64748b">{_e(it["action"])}</div></td></tr>'
         for it in actions)
     comment = "".join(f'<p style="margin:0 0 8px">{_e(l)}</p>' for l in comment_lines if l.strip())
+    alerts = "".join(
+        f'<div style="background:{"#fee2e2" if a["level"] == "높음" else "#fef3c7"};border-radius:10px;padding:10px 12px;margin-top:8px">'
+        f'<div style="font-weight:700;font-size:14px;color:{"#991b1b" if a["level"] == "높음" else "#92400e"}">⚠️ {_e(a["title"])}</div>'
+        f'<div style="font-size:13px;color:#475569;margin-top:2px">{_e(a["detail"])}</div></div>'
+        for a in report.get("alerts", []))
+    efficiency = report.get("mode") == "efficiency"
     p = report["period"]
     return f"""<!doctype html><html><body style="margin:0;background:#f1f5f9;font-family:-apple-system,'Apple SD Gothic Neo','Malgun Gothic',sans-serif;color:#1e293b">
 <div style="max-width:600px;margin:0 auto;padding:24px 12px">
@@ -53,11 +59,12 @@ def build_html(report: dict, link: str, comment_lines: list[str]) -> str:
   <div style="font-size:12px;color:#94a3b8">{p['since']} ~ {p['until']} ({p['days']}일) · 마진 {report['settings']['margin']:g}% 기준</div>
   <table style="width:100%;border-spacing:8px;margin:16px -8px 0"><tr>
    {_kpi('어제 광고비', won(y['cost']), f"클릭 {y['clk']:,}회 · 전환매출 {won(y['sales'])}")}
-   {_kpi(f"{p['days']}일 실제 남은 돈", won(t['profit']), f"광고비 {won(t['cost'])}", prof_color)}
+   {_kpi(f"{p['days']}일 광고비", won(t['cost']), f"클릭당 {won(t['cost'] / t['clk'] if t['clk'] else 0)}") if efficiency else _kpi(f"{p['days']}일 실제 남은 돈", won(t['profit']), f"광고비 {won(t['cost'])}", prof_color)}
   </tr><tr>
-   {_kpi('네이버 표시 ROAS', pct(t['roas']), f"전환매출 {won(t['sales'])}")}
-   {_kpi('손해 중인 광고비', won(report['lossCost']), f"아낄 수 있는 돈 약 {won(report['saving'])}", '#dc2626' if report['lossCost'] else '#0f172a')}
+   {_kpi('전환 추적', '설정 안 됨', '이익 계산 불가 · 효율로만 판단', '#d97706') if efficiency else _kpi('네이버 표시 ROAS', pct(t['roas']), f"전환매출 {won(t['sales'])}")}
+   {_kpi('아낄 수 있는 돈', '약 ' + won(report['saving']), '비싼 클릭 입찰가를 낮추면') if efficiency else _kpi('손해 중인 광고비', won(report['lossCost']), f"아낄 수 있는 돈 약 {won(report['saving'])}", '#dc2626' if report['lossCost'] else '#0f172a')}
   </tr></table>
+  {f'<div style="margin-top:16px">{alerts}</div>' if alerts else ''}
   <h2 style="font-size:15px;margin:20px 0 8px">💡 오늘의 코멘트</h2>
   <div style="font-size:14px;line-height:1.7;color:#334155">{comment}</div>
   {f'<h2 style="font-size:15px;margin:20px 0 4px">추천 조치</h2><table style="width:100%;border-collapse:collapse;font-size:13px">{rows}</table>' if rows else ''}
@@ -71,8 +78,9 @@ def build_html(report: dict, link: str, comment_lines: list[str]) -> str:
 
 def build_text(report: dict, link: str, comment_lines: list[str]) -> str:
     t = report["totals"]
+    alert_lines = [f"⚠️ {a['title']} — {a['detail']}" for a in report.get("alerts", [])]
     return "\n".join([
-        f"[유어팀 광고 리포트] {report['client']['name']} 님",
+        f"[유어팀 광고 리포트] {report['client']['name']} 님", *alert_lines,
         f"기간 {report['period']['since']} ~ {report['period']['until']}",
         f"광고비 {won(t['cost'])} / 실제 남은 돈 {won(t['profit'])}",
         "", *comment_lines, "", f"전체 대시보드: <{link}>", "",

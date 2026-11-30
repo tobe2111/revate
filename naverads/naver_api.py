@@ -121,6 +121,15 @@ class NaverAds:
                     out[row["id"]] = row
         return out
 
+    def bizmoney(self, cid: str) -> float | None:
+        """비즈머니 잔액(원). 조회가 안 되면 None."""
+        try:
+            res = self.get("/billing/bizmoney", cid) or {}
+        except NaverAdsError:
+            return None
+        v = res.get("bizmoney") if isinstance(res, dict) else None
+        return to_num(v) if v is not None else None
+
     def related_keywords(self, cid: str, hints: list[str]) -> list[dict]:
         """연관 키워드와 월간 검색수 (힌트는 최대 5개)."""
         hints = [h.replace(" ", "") for h in hints if h][:5]

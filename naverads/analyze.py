@@ -155,11 +155,53 @@ class Totals:
         }
 
 
+def has_conversion_data(items: list[Item]) -> bool:
+    """계정 전체에 전환 기록이 한 번이라도 있으면 전환 추적이 켜져 있다고 봅니다."""
+    return any(it.conv > 0 or it.sales > 0 for it in items)
+
+
+def judge_efficiency(items: list[Item], s: Settings) -> None:
+    """전환 추적이 없는 계정용. 이익을 알 수 없으므로 '증액·중단'은 내지 않고
+    클릭당 비용·클릭률·순위만으로 비싸게 사는 클릭을 찾아 감액을 권합니다."""
+    clk = sum(it.clk for it in items)
+    imp = sum(it.imp for it in items)
+    cost = sum(it.cost for it in items)
+    avg_cpc = cost / clk if clk else 0
+    avg_ctr = clk / imp if imp else 0
+    for it in items:
+        cpc = it.cost / it.clk if it.clk else 0
+        ctr = it.clk / it.imp if it.imp else 0
+        it.real = it.gross = it.profit = 0
+        it.real_roas = 0
+        it.be = 1 / (s.margin / 100)
+        notes = []
+        if it.cost <= 0 or it.clk < s.min_clicks:
+            it.verdict = "판단 보류"
+        elif avg_cpc and cpc > avg_cpc * 1.5 and ctr < avg_ctr:
+            it.verdict = "감액"
+            notes.append(f"클릭당 {round(cpc):,}원 (평균 {round(avg_cpc):,}원)인데 클릭률은 평균보다 낮음")
+        elif it.level == "keyword" and it.rank and it.rank <= 1.5 and avg_cpc and cpc > avg_cpc:
+            it.verdict = "감액"
+            notes.append(f"평균 {it.rank:.1f}위 유지 비용이 큼 → 2~3위로 낮춰도 됨")
+        else:
+            it.verdict = "유지"
+            if avg_ctr and ctr >= avg_ctr * 1.5 and cpc <= avg_cpc:
+                notes.append("클릭 효율 좋음")
+        notes.append("전환 추적이 없어 효율로만 판단")
+        it.note = " · ".join(notes)
+        it.action = VERDICT_ACTION[it.verdict]
+
+
 def analyze(items: list[Item], s: Settings) -> dict:
-    """여러 줄을 판정하고 합계·판정별 요약을 만듭니다."""
+    """여러 줄을 판정하고 합계·판정별 요약을 만듭니다.
+    계정에 전환 기록이 전혀 없으면 '효율 모드'(mode=efficiency)로 판단합니다."""
     tot = Totals()
+    mode = "profit" if has_conversion_data(items) or not items else "efficiency"
     for it in items:
         evaluate(it, s)
+    if mode == "efficiency":
+        judge_efficiency(items, s)
+    for it in items:
         tot.add(it)
     by_verdict = {v: {"count": 0, "cost": 0.0, "profit": 0.0} for v in VERDICT_ORDER}
     for it in items:
@@ -169,8 +211,11 @@ def analyze(items: list[Item], s: Settings) -> dict:
         b["profit"] += it.profit
     loss_cost = sum(it.cost for it in items if it.profit < 0)
     saving = by_verdict["중단 검토"]["cost"] + by_verdict["감액"]["cost"] * 0.2
+    if mode == "efficiency":
+        loss_cost = 0   # 이익을 모르므로 '손해'라고 말하지 않음
     items.sort(key=lambda it: it.cost, reverse=True)
     return {
+        "mode": mode,
         "totals": tot.to_dict(),
         "byVerdict": {k: {"count": v["count"], "cost": round(v["cost"]), "profit": round(v["profit"])}
                       for k, v in by_verdict.items()},
@@ -193,6 +238,16 @@ def rule_summary(result: dict, s: Settings, label: str = "항목") -> list[str]:
     """AI 를 쓸 수 없을 때도 보낼 수 있는 기본 요약 문장."""
     t = result["totals"]
     items: list[Item] = result["items"]
+    if result.get("mode") == "efficiency":
+        lines = [f"광고비 {won(t['cost'])}, 클릭 {t['clk']:,}회 (클릭당 {won(t['cost'] / t['clk'] if t['clk'] else 0)}).",
+                 "이 계정은 네이버 전환 추적이 설정되어 있지 않아 실제로 남은 돈을 계산할 수 없습니다. "
+                 "전환 추적(프리미엄 로그 분석)을 설정하면 키워드별 이익까지 알려드릴 수 있습니다.",
+                 "그 전까지는 클릭당 비용과 클릭률로 '비싸게 사는 클릭'만 찾아드립니다."]
+        down = [it for it in items if it.verdict == "감액"]
+        if down:
+            lines.append(f"입찰가를 낮출 {label} {len(down)}개 (광고비 {won(sum(i.cost for i in down))}) "
+                         f"예) {', '.join(it.name for it in down[:3])}")
+        return lines
     lines = [f"광고비 {won(t['cost'])}, 네이버 표시 전환매출 {won(t['sales'])} (ROAS {pct(t['roas'])})."]
     lines.append(
         f"마진 {s.margin:g}% 기준 광고로 실제 {'남은' if t['profit'] >= 0 else '손해 본'} 돈은 "

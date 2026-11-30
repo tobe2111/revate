@@ -150,10 +150,13 @@ def main() -> None:
             if mode == "test":
                 emails = [report_to] if report_to else []
             if emails and report["totals"]["cost"] > 0:
-                subj = f"[광고 리포트] {client['name']} 님 · {today:%m월 %d일}"
+                alert_n = len(report.get("alerts", []))
+                subj = (f"[광고 리포트{' ⚠️ 확인 필요' if alert_n else ''}] {client['name']} 님 · {today:%m월 %d일}")
                 mailer.send(message(", ".join(emails), subj, build_html(report, link, lines),
                                     build_text(report, link, lines)), emails)
-                results.append(f"{n}번째: 대시보드 갱신 + 메일 {len(emails)}통")
+                results.append(f"{n}번째: 대시보드 갱신 + 메일 {len(emails)}통"
+                               + (f" · 이상 신호 {alert_n}건" if alert_n else "")
+                               + (" · 전환 추적 없음" if report.get("mode") == "efficiency" else ""))
                 time.sleep(3)
             else:
                 results.append(f"{n}번째: 대시보드 갱신 (메일 생략: {'주소 없음' if not emails else '광고비 0'})")

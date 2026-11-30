@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import datetime as dt
 
+from alerts import find_alerts
 from analyze import Item, Settings, analyze, evaluate
 from naver_api import NaverAds, to_num
 
@@ -89,8 +90,9 @@ def build_report(api: NaverAds, client: dict, s: Settings, today: dt.date) -> di
         cost = sum(to_num(v.get("salesAmt")) for v in ds.values())
         sales = sum(to_num(v.get("convAmt")) for v in ds.values())
         clk = sum(to_num(v.get("clkCnt")) for v in ds.values())
+        conv = sum(to_num(v.get("ccnt")) for v in ds.values())
         daily.append({"date": d(day), "cost": round(cost * (1.1 if s.vat else 1)), "sales": round(sales),
-                      "clk": round(clk), "profit": round(daily_profit(cost, sales, s))})
+                      "clk": round(clk), "conv": round(conv, 1), "profit": round(daily_profit(cost, sales, s))})
     yesterday = daily[-1] if daily else {"cost": 0, "sales": 0, "clk": 0, "profit": 0}
 
     # 새 키워드 추천: 잘 되는 키워드를 힌트로 연관 키워드 조회
@@ -110,6 +112,11 @@ def build_report(api: NaverAds, client: dict, s: Settings, today: dt.date) -> di
         suggestions.sort(key=lambda x: x["monthly"], reverse=True)
         suggestions = suggestions[:10]
 
+    alerts = find_alerts(daily, has_conversion=result["mode"] == "profit", bizmoney=api.bizmoney(cid))
+    if result["mode"] == "efficiency":   # 이익을 모르는 계정은 일별 이익도 표시하지 않음
+        for row in daily:
+            row["profit"] = 0
+
     all_items: list[Item] = result.pop("items")
     return {
         "client": {"id": cid, "name": client.get("name", "")},
@@ -123,5 +130,6 @@ def build_report(api: NaverAds, client: dict, s: Settings, today: dt.date) -> di
         "daily": daily,
         "yesterday": yesterday,
         "suggestions": suggestions,
+        "alerts": alerts,
         "hints": hints,
     }

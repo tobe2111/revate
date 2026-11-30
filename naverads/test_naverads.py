@@ -18,6 +18,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+from alerts import find_alerts                                        # noqa: E402
 from analyze import Item, Settings, analyze, evaluate, rule_summary  # noqa: E402
 from collect import build_report                                      # noqa: E402
 from mailer import build_html, build_text                             # noqa: E402
@@ -62,6 +63,8 @@ class FakeAPI(NaverAds):
                 "cmp-2": dict(impCnt=20000, clkCnt=400, salesAmt=120000, ccnt=6, convAmt=400000),
             }
             return {"data": [{"id": i, **{f: v * k for f, v in table[i].items()}} for i in ids if i in table]}
+        if path == "/billing/bizmoney":
+            return {"bizmoney": 15000}
         if path == "/keywordstool":
             return {"keywordList": [
                 {"relKeyword": "유어팀텀블러", "monthlyPcQcCnt": 100, "monthlyMobileQcCnt": 900},
@@ -171,6 +174,73 @@ class ReportTest(unittest.TestCase):
         self.assertIn("&lt;b&gt;", html)            # 코멘트는 이스케이프
         self.assertIn("https://x/r/tok", html)
         self.assertIn("<https://x/r/tok>", build_text(self.rep, "https://x/r/tok", ["a"]))
+
+
+class EfficiencyModeTest(unittest.TestCase):
+    """전환 추적이 없는 계정은 증액·중단 없이 효율로만 판단."""
+
+    def test_no_conversion_account(self):
+        s = Settings(margin=25, min_clicks=30)
+        items = [
+            Item(id="a", name="비싼", level="keyword", imp=10000, clk=100, cost=200000, rank=3),   # 클릭당 2000, CTR 1%
+            Item(id="b", name="싼", level="keyword", imp=2000, clk=100, cost=50000, rank=3),       # 클릭당 500, CTR 5%
+            Item(id="c", name="1위", level="keyword", imp=3000, clk=100, cost=150000, rank=1.1),   # 클릭당 1500 (평균 약 1330)
+            Item(id="d", name="적음", level="keyword", imp=100, clk=5, cost=5000),
+        ]
+        res = analyze(items, s)
+        self.assertEqual(res["mode"], "efficiency")
+        v = {it.id: it.verdict for it in res["items"]}
+        self.assertEqual(v, {"a": "감액", "b": "유지", "c": "감액", "d": "판단 보류"})
+        self.assertNotIn("중단 검토", v.values())
+        self.assertEqual(res["lossCost"], 0)
+        self.assertTrue(all(it.profit == 0 for it in res["items"]))
+        text = "\n".join(rule_summary(res, s, "키워드"))
+        self.assertIn("전환 추적", text)
+        self.assertNotIn("손해", text)
+
+    def test_with_conversion_stays_profit_mode(self):
+        res = analyze([Item(id="a", name="a", level="keyword", clk=50, cost=1000, conv=1, sales=0)], Settings())
+        self.assertEqual(res["mode"], "profit")
+
+
+class AlertTest(unittest.TestCase):
+    def day(self, cost, conv=1, sales=10000, clk=10):
+        return {"date": "d", "cost": cost, "conv": conv, "sales": sales, "clk": clk}
+
+    def test_spike(self):
+        daily = [self.day(10000)] * 7 + [self.day(30000)]
+        a = find_alerts(daily, has_conversion=True)
+        self.assertEqual(len(a), 1)
+        self.assertIn("3.0배", a[0]["title"])
+
+    def test_small_spike_ignored(self):
+        self.assertEqual(find_alerts([self.day(1000)] * 7 + [self.day(5000)], has_conversion=True), [])
+
+    def test_stopped(self):
+        daily = [self.day(10000)] * 7 + [self.day(0, conv=0, sales=0, clk=0)]
+        titles = [x["title"] for x in find_alerts(daily, has_conversion=True)]
+        self.assertTrue(any("노출·클릭되지 않음" in t for t in titles))
+
+    def test_conversions_dried_up(self):
+        daily = [self.day(10000)] * 5 + [self.day(10000, conv=0, sales=0)] * 3
+        titles = [x["title"] for x in find_alerts(daily, has_conversion=True)]
+        self.assertIn("최근 3일 전환 0건", titles)
+        self.assertEqual(find_alerts(daily, has_conversion=False), [])   # 전환 추적 없는 계정은 안 봄
+
+    def test_low_balance(self):
+        daily = [self.day(10000)] * 8
+        a = find_alerts(daily, has_conversion=True, bizmoney=5000)
+        self.assertEqual(a[0]["level"], "높음")
+        self.assertEqual(find_alerts(daily, has_conversion=True, bizmoney=25000)[0]["level"], "주의")
+        self.assertEqual(find_alerts(daily, has_conversion=True, bizmoney=100000), [])
+        self.assertEqual(find_alerts(daily, has_conversion=True, bizmoney=None), [])
+
+    def test_report_has_alerts_and_mail_shows_them(self):
+        rep = build_report(FakeAPI(), {"id": "1", "name": "샵"}, Settings(), dt.date(2026, 11, 30))
+        self.assertEqual(rep["mode"], "profit")
+        self.assertTrue(any("비즈머니" in a["title"] for a in rep["alerts"]))   # 가짜 잔액 15,000원
+        self.assertIn("비즈머니", build_html(rep, "https://x", ["a"]))
+        self.assertIn("비즈머니", build_text(rep, "https://x", ["a"]))
 
 
 if __name__ == "__main__":
