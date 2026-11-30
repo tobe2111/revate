@@ -24,6 +24,7 @@ from collect import build_report                                      # noqa: E4
 from mailer import build_html, build_text                             # noqa: E402
 from naver_api import NaverAds, signature, to_num                     # noqa: E402
 from numcheck import unknown_numbers                                  # noqa: E402
+from insights import parse_search_terms                               # noqa: E402
 
 
 class FakeAPI(NaverAds):
@@ -53,6 +54,13 @@ class FakeAPI(NaverAds):
             ids = params["ids"].split(",")
             tr = params["timeRange"]
             self.stat_calls.append((ids, tr))
+            if params.get("breakdown") == "hh24":
+                return {"data": [{"id": "cmp-1", "breakdowns": [
+                    {"name": "02", "salesAmt": 100000, "clkCnt": 100, "ccnt": 0, "convAmt": 0},
+                    {"name": "20", "salesAmt": 150000, "clkCnt": 300, "ccnt": 20, "convAmt": 900000}]}]}
+            if params.get("breakdown") == "pcMblTp":
+                return {"data": [{"id": "cmp-1", "pcMblTp": "P", "salesAmt": 200000, "clkCnt": 300, "ccnt": 2, "convAmt": 100000},
+                                 {"id": "cmp-1", "pcMblTp": "M", "salesAmt": 100000, "clkCnt": 200, "ccnt": 18, "convAmt": 800000}]}
             one_day = tr["since"] == tr["until"]
             k = 1 / 14 if one_day else 1
             table = {
@@ -62,8 +70,18 @@ class FakeAPI(NaverAds):
                 "grp-2": dict(impCnt=20000, clkCnt=400, salesAmt=120000, ccnt=6, convAmt=400000, avgRnk=0),
                 "cmp-1": dict(impCnt=14100, clkCnt=503, salesAmt=301500, ccnt=20, convAmt=900000),
                 "cmp-2": dict(impCnt=20000, clkCnt=400, salesAmt=120000, ccnt=6, convAmt=400000),
+                "nad-a1": dict(impCnt=5000, clkCnt=250),
+                "nad-a2": dict(impCnt=4000, clkCnt=40),
+                "nad-p1": dict(impCnt=12000, clkCnt=300, salesAmt=60000, ccnt=6, convAmt=400000),
+                "nad-p2": dict(impCnt=8000, clkCnt=100, salesAmt=60000, ccnt=0, convAmt=0),
             }
             return {"data": [{"id": i, **{f: v * k for f, v in table[i].items()}} for i in ids if i in table]}
+        if path == "/ncc/ads":
+            return {"grp-1": [{"nccAdId": "nad-a1", "type": "TEXT_45", "ad": {"headline": "유어팀 텀블러", "description": "스텐 텀블러 각인 가능"}},
+                              {"nccAdId": "nad-a2", "type": "TEXT_45", "ad": {"headline": "텀블러 판매", "description": "텀블러 팝니다"}}],
+                    "grp-2": [{"nccAdId": "nad-p1", "type": "SHOPPING_PRODUCT_AD", "referenceData": {"productName": "보온 텀블러 500ml"}},
+                              {"nccAdId": "nad-p2", "type": "SHOPPING_PRODUCT_AD", "referenceData": {"productName": "머그컵"}}]
+                    }[params["nccAdgroupId"]]
         if path == "/billing/bizmoney":
             return {"bizmoney": 15000}
         if path == "/keywordstool":
@@ -73,6 +91,18 @@ class FakeAPI(NaverAds):
                 {"relKeyword": "텀블러선물", "monthlyPcQcCnt": 500, "monthlyMobileQcCnt": 4500, "compIdx": "중간"},
             ]}
         raise AssertionError(path)
+
+
+def _fake_stat_report(self, cid, report_tp, day, wait=60.0):
+    self.calls += 1
+    # 날짜, 고객, 캠페인, 광고그룹, 검색어, 매체코드, 기기, 노출, 클릭, 비용
+    return [["20261129", "1", "cmp-1", "grp-1", "텀블러 무료 나눔", "27758", "M", "300", "12", "6000"],
+            ["20261129", "1", "cmp-1", "grp-1", "텀블러 도매", "27758", "P", "200", "5", "4000"],
+            ["20261129", "1", "cmp-1", "grp-1", "유어팀 텀블러", "27758", "M", "900", "60", "30000"],
+            ["깨진 줄"]]
+
+
+FakeAPI.stat_report = _fake_stat_report
 
 
 class SignatureTest(unittest.TestCase):
@@ -381,6 +411,75 @@ class FrequencyMonthlyTest(unittest.TestCase):
         self.assertEqual(len(sent), 2)
         self.assertIn("확인 필요", sent[0])
         self.assertIn("2026년 11월", sent[1])
+
+
+class InsightsTest(unittest.TestCase):
+    def setUp(self):
+        self.rep = build_report(FakeAPI(), {"id": "1", "name": "샵"}, Settings(), dt.date(2026, 11, 30))
+
+    def test_breakdowns(self):
+        b = self.rep["breakdown"]
+        self.assertEqual([r["key"] for r in b["weekday"]], ["월", "화", "수", "목", "금", "토", "일"])
+        self.assertEqual({r["key"]: r["roas"] for r in b["device"]}, {"PC": 0.5, "모바일": 8.0})
+        self.assertEqual([r["key"] for r in b["hour"]], ["02", "20"])
+        titles = [i["title"] for i in self.rep["insights"]]
+        self.assertIn("기기 손해 구간: PC", titles)
+        self.assertIn("시간대 잘 되는 구간: 20시", titles)
+
+    def test_shopping_products(self):
+        self.assertEqual([(p["name"], p["verdict"]) for p in self.rep["shoppingProducts"]],
+                         [("보온 텀블러 500ml", "증액"), ("머그컵", "중단 검토")])
+
+    def test_negative_keywords(self):
+        terms = {n["term"]: n for n in self.rep["negativeKeywords"]}
+        self.assertEqual(set(terms), {"텀블러 무료 나눔", "텀블러 도매"})   # 등록 키워드 '유어팀 텀블러' 는 제외
+        self.assertEqual((terms["텀블러 무료 나눔"]["clk"], terms["텀블러 무료 나눔"]["cost"]), (24, 12000))
+
+    def test_parse_search_terms_rejects_garbage(self):
+        self.assertEqual(parse_search_terms([["x"], ["grp-1", "검색어", "1", "2"]]), [])
+
+    def test_low_ctr_ad(self):
+        self.assertEqual([a["adId"] for a in self.rep["adCopy"]], ["nad-a2"])
+        self.assertEqual(self.rep["adCopy"][0]["suggestions"], [])     # AI 키 없음 → 제안 없음
+
+    def test_efficiency_account_has_no_profit_insights(self):
+        class NoConv(FakeAPI):
+            def get(self, path, customer_id=None, **params):
+                res = super().get(path, customer_id, **params)
+                if path == "/stats":
+                    for row in res.get("data", []):
+                        for k in ("ccnt", "convAmt"):
+                            row.pop(k, None)
+                        for sub in row.get("breakdowns", []):
+                            sub["ccnt"] = sub["convAmt"] = 0
+                return res
+        rep = build_report(NoConv(), {"id": "1", "name": "샵"}, Settings(), dt.date(2026, 11, 30))
+        self.assertEqual(rep["mode"], "efficiency")
+        self.assertFalse([i for i in rep["insights"] if i["type"] in ("device", "hour", "weekday")])
+
+    def test_failed_extra_does_not_break_report(self):
+        class Broken(FakeAPI):
+            def stats_breakdown(self, *a, **k):
+                raise RuntimeError("boom")
+        rep = build_report(Broken(), {"id": "1", "name": "샵"}, Settings(), dt.date(2026, 11, 30))
+        self.assertIn("시간대 분석 실패: RuntimeError", rep["diagnostics"])
+        self.assertTrue(rep["items"])
+
+    def test_ad_copy_ai_length_filter(self):
+        import types
+        from unittest import mock
+        import ai
+        out = json.dumps({"ads": [{"adId": "nad-a2", "suggestions": [
+            {"headline": "스텐 텀블러 판매", "description": "각인 가능한 스텐 텀블러"},
+            {"headline": "아주아주아주아주아주긴제목입니다요", "description": "x"}]},
+            {"adId": "모르는광고", "suggestions": [{"headline": "a", "description": "b"}]}]})
+        fake = types.SimpleNamespace(beta=types.SimpleNamespace(messages=types.SimpleNamespace(
+            create=lambda **kw: types.SimpleNamespace(stop_reason="end_turn",
+                                                      content=[types.SimpleNamespace(type="text", text=out)]))))
+        with mock.patch.dict("os.environ", {"ANTHROPIC_API_KEY": "x"}), mock.patch("anthropic.Anthropic", return_value=fake):
+            res = ai.suggest_ad_copy([{"adId": "nad-a2", "campaign": "c", "adgroup": "g", "headline": "h",
+                                       "description": "d", "ctr": 0.01, "groupCtr": 0.03}])
+        self.assertEqual(res, {"nad-a2": [{"headline": "스텐 텀블러 판매", "description": "각인 가능한 스텐 텀블러"}]})
 
 
 if __name__ == "__main__":

@@ -104,3 +104,69 @@ def write_comment(report: dict) -> str | None:
     except anthropic.APIError as e:
         print(f"  AI 코멘트 실패: {type(e).__name__}", flush=True)
         return None
+
+
+AD_COPY_SYSTEM = """당신은 네이버 파워링크 광고 문구를 쓰는 카피라이터입니다.
+클릭률이 낮은 광고 문구마다 더 잘 눌릴 대안을 2개씩 씁니다.
+규칙
+- 제목은 공백 포함 15자 이하, 설명은 공백 포함 45자 이하.
+- 원래 문구에 있는 사실(상품·혜택·지역·가격)만 씁니다. 없는 할인·무료배송·1위 같은 주장을 지어내지 않습니다.
+- 과장·최상급 표현(최고, 1위, 100%)과 특수문자 남용을 피합니다 (네이버 광고 검수 기준).
+- 검색한 사람이 바로 이해하는 구체적인 표현을 씁니다."""
+
+AD_COPY_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "ads": {"type": "array", "items": {
+            "type": "object",
+            "properties": {
+                "adId": {"type": "string"},
+                "suggestions": {"type": "array", "items": {
+                    "type": "object",
+                    "properties": {"headline": {"type": "string"}, "description": {"type": "string"}},
+                    "required": ["headline", "description"], "additionalProperties": False}},
+            },
+            "required": ["adId", "suggestions"], "additionalProperties": False}},
+    },
+    "required": ["ads"], "additionalProperties": False,
+}
+HEADLINE_MAX, DESC_MAX = 15, 45
+
+
+def suggest_ad_copy(candidates: list[dict]) -> dict[str, list[dict]]:
+    """{adId: [{headline, description}, ...]} — 글자 수를 넘는 제안은 버립니다. 실패하면 {}."""
+    if not candidates or not os.environ.get("ANTHROPIC_API_KEY"):
+        return {}
+    try:
+        import anthropic
+    except ImportError:
+        return {}
+    brief = [{"adId": c["adId"], "캠페인": c["campaign"], "광고그룹": c["adgroup"],
+              "제목": c["headline"], "설명": c["description"],
+              "클릭률": f"{c['ctr'] * 100:.2f}%", "그룹 평균 클릭률": f"{c['groupCtr'] * 100:.2f}%"}
+             for c in candidates]
+    try:
+        resp = anthropic.Anthropic().beta.messages.create(
+            model=MODEL, max_tokens=4000, system=AD_COPY_SYSTEM,
+            output_config={"effort": "low", "format": {"type": "json_schema", "schema": AD_COPY_SCHEMA}},
+            **_fallback_args(),
+            messages=[{"role": "user", "content": "아래 광고 문구들의 대안을 써주세요.\n"
+                       + json.dumps(brief, ensure_ascii=False)}],
+        )
+        if resp.stop_reason in ("refusal", "max_tokens"):
+            return {}
+        data = json.loads(next(b.text for b in resp.content if b.type == "text"))
+    except (anthropic.APIError, StopIteration, ValueError) as e:
+        print(f"  광고 문구 제안 실패: {type(e).__name__}", flush=True)
+        return {}
+    valid_ids = {c["adId"] for c in candidates}
+    out: dict[str, list[dict]] = {}
+    for ad in data.get("ads", []):
+        if ad.get("adId") not in valid_ids:
+            continue
+        ok = [{"headline": x["headline"].strip(), "description": x["description"].strip()}
+              for x in ad.get("suggestions", [])
+              if 0 < len(x["headline"].strip()) <= HEADLINE_MAX and 0 < len(x["description"].strip()) <= DESC_MAX]
+        if ok:
+            out[ad["adId"]] = ok[:3]
+    return out

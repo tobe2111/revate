@@ -1,0 +1,159 @@
+"""'더 아낄 수 있는 곳' 찾기 — 요일·시간대·기기·검색어·광고 문구.
+
+모든 판단은 '실제 이익' 기준(전환 추적이 있는 계정)입니다. 전환 추적이 없는 계정은
+요일·시간대·기기 손익을 말하지 않고, 검색어·문구처럼 클릭 효율로 볼 수 있는 것만 봅니다.
+"""
+
+from __future__ import annotations
+
+import datetime as dt
+
+from analyze import Settings, pct, won
+from naver_api import to_num
+
+WEEKDAYS = ["월", "화", "수", "목", "금", "토", "일"]
+DEVICE_NAMES = {"P": "PC", "PC": "PC", "M": "모바일", "MOBILE": "모바일", "MO": "모바일"}
+MIN_SHARE = 0.08          # 전체 광고비의 8% 이상 쓰는 구간만 말함
+# 사려는 사람이 아닐 가능성이 큰 검색어 (제외 키워드 후보)
+JUNK_WORDS = ("무료", "공짜", "중고", "알바", "구인", "채용", "하는법", "하는 법", "만드는법", "만들기", "뜻",
+              "도안", "diy", "DIY", "부업", "나눔", "당근", "이벤트 당첨", "재택")
+
+
+def _row(key: str, cost: float, clk: float, conv: float, sales: float, s: Settings) -> dict:
+    cost_v = cost * (1.1 if s.vat else 1)
+    real = sales * (1 - s.organic / 100)
+    return {"key": key, "cost": round(cost_v), "clk": round(clk), "conv": round(conv, 1), "sales": round(sales),
+            "profit": round(real * s.margin / 100 - cost_v), "roas": round(real / cost_v, 3) if cost_v else 0}
+
+
+def weekday_rows(daily: list[dict], s: Settings) -> list[dict]:
+    """일별 추이(이미 부가세 반영)로 요일별 합계. API 추가 호출 없음."""
+    acc = {w: [0.0, 0.0, 0.0, 0.0] for w in WEEKDAYS}
+    for d in daily:
+        w = WEEKDAYS[dt.date.fromisoformat(d["date"]).weekday()]
+        cost_raw = d["cost"] / (1.1 if s.vat else 1)
+        for i, v in enumerate((cost_raw, d.get("clk", 0), d.get("conv", 0), d.get("sales", 0))):
+            acc[w][i] += v
+    return [_row(w, *acc[w], s) for w in WEEKDAYS]
+
+
+def breakdown_rows(raw: dict[str, dict], s: Settings, kind: str) -> list[dict]:
+    rows = []
+    for key, v in raw.items():
+        if kind == "device":
+            key = DEVICE_NAMES.get(str(key).upper(), str(key))
+        elif kind == "hour":
+            key = f"{int(to_num(key)):02d}"
+        rows.append(_row(key, to_num(v.get("salesAmt")), to_num(v.get("clkCnt")), to_num(v.get("ccnt")),
+                         to_num(v.get("convAmt")), s))
+    merged: dict[str, dict] = {}
+    for r in rows:   # 같은 이름(예: 'P' 와 'PC')은 합침
+        m = merged.setdefault(r["key"], {"key": r["key"], "cost": 0, "clk": 0, "conv": 0, "sales": 0})
+        for k in ("cost", "clk", "conv", "sales"):
+            m[k] += r[k]
+    out = [_row(m["key"], m["cost"] / (1.1 if s.vat else 1), m["clk"], m["conv"], m["sales"], s)
+           for m in merged.values()]
+    return sorted(out, key=lambda r: r["key"])
+
+
+def segment_insights(rows: list[dict], kind: str, s: Settings) -> list[dict]:
+    """손익분기보다 확실히 나쁜/좋은 구간을 입찰 가중치 제안으로."""
+    total = sum(r["cost"] for r in rows)
+    if total <= 0:
+        return []
+    be = 1 / (s.margin / 100)
+    label = {"weekday": "요일", "hour": "시간대", "device": "기기"}[kind]
+    fmt = (lambda k: f"{k}요일") if kind == "weekday" else (lambda k: f"{k}시") if kind == "hour" else (lambda k: k)
+    bad = [r for r in rows if r["cost"] / total >= MIN_SHARE and r["roas"] < be * 0.7]
+    good = [r for r in rows if r["cost"] / total >= MIN_SHARE and r["roas"] >= be * 1.3]
+    out = []
+    if bad:
+        names = ", ".join(fmt(r["key"]) for r in bad[:6])
+        loss = sum(r["profit"] for r in bad if r["profit"] < 0)
+        out.append({"type": kind, "title": f"{label} 손해 구간: {names}",
+                    "detail": f"이 구간 실제 ROAS {', '.join(pct(r['roas']) for r in bad[:6])} (손익분기 {pct(be)}), "
+                              f"합계 {won(abs(loss))} 손해. 네이버 광고 {label} 입찰 가중치를 30~50% 낮추는 것을 추천합니다."})
+    if good:
+        names = ", ".join(fmt(r["key"]) for r in good[:6])
+        out.append({"type": kind, "title": f"{label} 잘 되는 구간: {names}",
+                    "detail": f"실제 ROAS {', '.join(pct(r['roas']) for r in good[:6])}. {label} 입찰 가중치를 10~20% 올려볼 만합니다."})
+    return out
+
+
+def parse_search_terms(rows: list[list[str]]) -> list[dict]:
+    """EXPKEYWORD(검색어 보고서) TSV 줄 → [{adgroup, term, imp, clk, cost}].
+    열 순서가 문서마다 달라, 'grp-' 로 시작하는 광고그룹 ID 다음의 첫 글자 칸을 검색어로,
+    그 뒤 숫자 칸을 노출·클릭·비용 순으로 봅니다. 앞뒤가 안 맞는 줄은 버립니다."""
+    out = []
+    for cols in rows:
+        gi = next((i for i, c in enumerate(cols) if c.startswith("grp-")), -1)
+        if gi < 0:
+            continue
+        term_i = next((i for i in range(gi + 1, len(cols))
+                       if cols[i].strip() and not cols[i].replace(".", "").replace("-", "").isdigit()
+                       and not cols[i].startswith(("nad-", "nkw-"))), -1)
+        if term_i < 0:
+            continue
+        nums = [to_num(c) for c in cols[term_i + 1:] if c.replace(".", "").replace("-", "").isdigit()]
+        nums = [n for n in nums if n >= 0]
+        if len(nums) < 3:
+            continue
+        # 앞쪽 매체·기기 코드는 건너뛰고 '노출 ≥ 클릭', '비용 ≥ 클릭 × 50원'(네이버 최소 클릭 단가 70원)
+        # 이 맞는 첫 묶음을 노출·클릭·비용으로 봄
+        for j in range(len(nums) - 2):
+            imp, clk, cost = nums[j], nums[j + 1], nums[j + 2]
+            if imp > 0 and imp >= clk and cost >= clk * 50 and (clk > 0 or cost == 0):
+                out.append({"adgroup": cols[gi], "term": cols[term_i].strip(), "imp": imp, "clk": clk, "cost": cost})
+                break
+    return out
+
+
+def negative_candidates(terms: list[dict], items: list[dict], group_names: dict[str, tuple[str, str]],
+                        s: Settings) -> list[dict]:
+    """제외 키워드 후보: ① 사려는 사람이 아닐 가능성이 큰 단어가 든 검색어
+    ② 성과가 나쁜(중단 검토·감액) 광고그룹에서 돈을 쓴 검색어 중 등록 키워드와 다른 것."""
+    acc: dict[tuple[str, str], dict] = {}
+    for t in terms:
+        k = (t["adgroup"], t["term"])
+        a = acc.setdefault(k, {"imp": 0, "clk": 0, "cost": 0})
+        for f in ("imp", "clk", "cost"):
+            a[f] += t[f]
+    keywords = {i["name"].replace(" ", "") for i in items if i["level"] == "keyword"}
+    bad_groups = {i["adgroup"] for i in items if i["verdict"] in ("중단 검토", "감액")}
+    out = []
+    for (gid, term), a in acc.items():
+        if a["clk"] <= 0:
+            continue
+        camp, gname = group_names.get(gid, ("", ""))
+        junk = next((w for w in JUNK_WORDS if w in term), None)
+        reason = None
+        if junk:
+            reason = f"'{junk}'(이)가 들어간 검색어 — 살 사람이 아닐 가능성이 큼"
+        elif gname in bad_groups and term.replace(" ", "") not in keywords and a["clk"] >= 3:
+            reason = "성과가 나쁜 광고그룹에서 등록하지 않은 검색어로 클릭이 남"
+        if reason:
+            cost = a["cost"] * (1.1 if s.vat else 1)
+            out.append({"term": term, "campaign": camp, "adgroup": gname, "cost": round(cost),
+                        "clk": round(a["clk"]), "reason": reason})
+    out.sort(key=lambda x: x["cost"], reverse=True)
+    return out[:30]
+
+
+def low_ctr_ads(ads: list[dict], min_imp: int = 1000, limit: int = 5) -> list[dict]:
+    """같은 광고그룹(없으면 계정) 평균보다 클릭률이 30% 이상 낮은 문구 광고."""
+    by_group: dict[str, list[dict]] = {}
+    for a in ads:
+        by_group.setdefault(a["adgroup"], []).append(a)
+    tot_imp = sum(a["imp"] for a in ads)
+    acct_ctr = sum(a["clk"] for a in ads) / tot_imp if tot_imp else 0
+    out = []
+    for group in by_group.values():
+        g_imp = sum(a["imp"] for a in group)
+        g_ctr = sum(a["clk"] for a in group) / g_imp if g_imp else 0
+        base = g_ctr if len(group) > 1 else acct_ctr
+        for a in group:
+            ctr = a["clk"] / a["imp"] if a["imp"] else 0
+            if a["imp"] >= min_imp and base and ctr < base * 0.7:
+                out.append({**a, "ctr": round(ctr, 4), "groupCtr": round(base, 4)})
+    out.sort(key=lambda a: a["imp"], reverse=True)
+    return out[:limit]

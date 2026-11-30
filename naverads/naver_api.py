@@ -121,6 +121,73 @@ class NaverAds:
                     out[row["id"]] = row
         return out
 
+    def ads(self, cid: str, adgroup_id: str) -> list[dict]:
+        """광고그룹의 소재(문구 광고·쇼핑 상품 광고)."""
+        return self.get("/ncc/ads", cid, nccAdgroupId=adgroup_id) or []
+
+    def stats_breakdown(self, cid: str, ids: list[str], since: str, until: str, breakdown: str,
+                        fields: list[str] = STAT_FIELDS, chunk: int = 100) -> dict[str, dict]:
+        """기간 성과를 시간대(hh24)·기기(pcMblTp) 등으로 나눠 '모든 id 합계'로 돌려줍니다.
+        {구분값: {impCnt, clkCnt, salesAmt, ccnt, convAmt}}.
+        응답 모양이 두 가지로 알려져 있어 둘 다 받습니다:
+          (가) data 의 각 줄에 breakdowns: [{name/key: 값, impCnt..}]
+          (나) data 의 각 줄에 구분값 칸이 바로 있음 (예: "hh24": "13")"""
+        out: dict[str, dict] = {}
+
+        def add(key, row):
+            if key in (None, ""):
+                return
+            acc = out.setdefault(str(key), {f: 0.0 for f in fields if f != "avgRnk"})
+            for f in acc:
+                acc[f] += to_num(row.get(f))
+
+        for i in range(0, len(ids), chunk):
+            res = self.get("/stats", cid, ids=",".join(ids[i:i + chunk]), fields=fields,
+                           timeRange={"since": since, "until": until}, breakdown=breakdown) or {}
+            for row in res.get("data", []) if isinstance(res, dict) else res:
+                subs = row.get("breakdowns") or row.get("breakdown")
+                if isinstance(subs, list):
+                    for sub in subs:
+                        add(sub.get("name", sub.get("key", sub.get(breakdown))), sub)
+                elif breakdown in row:
+                    add(row.get(breakdown), row)
+        return out
+
+    def stat_report(self, cid: str, report_tp: str, day: str, wait: float = 60.0) -> list[list[str]]:
+        """비동기 대용량 보고서(StatReport)를 만들고 받아 TSV 줄 목록으로 돌려줍니다.
+        예) EXPKEYWORD = 실제 검색어별 성과. day 는 YYYY-MM-DD. 실패하면 []."""
+        job = self.request("POST", "/stat-reports", cid, body={"reportTp": report_tp, "statDt": f"{day}T00:00:00Z"})
+        job_id = (job or {}).get("reportJobId")
+        if not job_id:
+            return []
+        deadline = time.time() + wait
+        url = ""
+        while time.time() < deadline:
+            info = self.get(f"/stat-reports/{job_id}", cid) or {}
+            status = info.get("status")
+            if status == "BUILT":
+                url = info.get("downloadUrl", "")
+                break
+            if status in ("NONE", "ERROR", "AGGREGATING_FAILED"):
+                break
+            time.sleep(3)
+        rows: list[list[str]] = []
+        if url:
+            parsed = urllib.parse.urlparse(url)
+            ts = str(int(time.time() * 1000))
+            req = urllib.request.Request(url, headers={
+                "X-Timestamp": ts, "X-API-KEY": self.api_key, "X-Customer": str(cid),
+                "X-Signature": signature(self.secret, ts, "GET", parsed.path),
+            })
+            with self._open(req, timeout=120) as resp:
+                text = resp.read().decode("utf-8", "replace")
+            rows = [line.split("\t") for line in text.splitlines() if line.strip()]
+        try:
+            self.request("DELETE", f"/stat-reports/{job_id}", cid)
+        except NaverAdsError:
+            pass
+        return rows
+
     def bizmoney(self, cid: str) -> float | None:
         """비즈머니 잔액(원). 조회가 안 되면 None."""
         try:

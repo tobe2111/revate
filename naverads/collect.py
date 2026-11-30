@@ -5,8 +5,11 @@ from __future__ import annotations
 import datetime as dt
 
 from alerts import find_alerts
-from analyze import Item, Settings, analyze, evaluate
-from naver_api import NaverAds, to_num
+from ai import suggest_ad_copy
+from analyze import Item, Settings, analyze, evaluate, judge_efficiency, won
+from insights import (breakdown_rows, low_ctr_ads, negative_candidates, parse_search_terms,
+                      segment_insights, weekday_rows)
+from naver_api import NaverAds, NaverAdsError, to_num
 
 KEYWORD_CAMPAIGN_TYPES = {"WEB_SITE", "POWER_CONTENTS", "BRAND_SEARCH", "PLACE"}
 PERIOD_DAYS = 14          # 판정에 쓰는 기간 (어제까지 14일)
@@ -74,8 +77,93 @@ def build_monthly(api: NaverAds, client: dict, s: Settings, year: int, month: in
     return rep
 
 
+def _extras(api, cid, s, result, daily, camp_name, group_names, product_items, text_ads,
+            since: str, until: str, until_date: dt.date, use_ai: bool, diagnostics: list[str]) -> dict:
+    """요일·시간대·기기 / 쇼핑 상품 / 광고 문구 / 제외 키워드. 하나가 실패해도 나머지는 계속."""
+    profit_mode = result["mode"] == "profit"
+    insights: list[dict] = []
+    out: dict = {"insights": insights}
+
+    def soft(label, fn):
+        try:
+            return fn()
+        except Exception as e:  # noqa: BLE001 — 부가 분석은 실패해도 리포트는 나가야 함
+            diagnostics.append(f"{label} 실패: {type(e).__name__}")
+            return None
+
+    # 요일(일별 추이로) · 시간대 · 기기
+    breakdown = {"weekday": weekday_rows(daily, s)}
+    if camp_name:
+        hour = soft("시간대 분석", lambda: api.stats_breakdown(cid, list(camp_name), since, until, "hh24"))
+        if hour:
+            breakdown["hour"] = breakdown_rows(hour, s, "hour")
+        dev = soft("기기 분석", lambda: api.stats_breakdown(cid, list(camp_name), since, until, "pcMblTp"))
+        if dev:
+            breakdown["device"] = breakdown_rows(dev, s, "device")
+    out["breakdown"] = breakdown
+    if profit_mode:
+        for k in ("device", "weekday", "hour"):
+            if breakdown.get(k):
+                insights += segment_insights(breakdown[k], k, s)
+
+    # 쇼핑 상품별
+    if product_items:
+        def products():
+            pst = api.stats(cid, [p.id for p in product_items], since, until)
+            items = [it for it in (_fill(p, pst.get(p.id)) for p in product_items) if _has_activity(it)]
+            for it in items:
+                evaluate(it, s)
+            if not profit_mode:
+                judge_efficiency(items, s)
+            items.sort(key=lambda it: it.cost, reverse=True)
+            return items
+        prods = soft("쇼핑 상품 분석", products) or []
+        out["shoppingProducts"] = [p.to_dict() for p in prods[:200]]
+        losers = [p for p in prods if p.verdict == "중단 검토"]
+        if losers:
+            insights.append({"type": "shopping", "title": f"손해 보는 쇼핑 상품 {len(losers)}개",
+                             "detail": f"광고비 {won(sum(p.cost for p in losers))} · 예) "
+                                       + ", ".join(p.name for p in losers[:3])})
+
+    # 광고 문구
+    if text_ads:
+        def copy():
+            ast = api.stats(cid, [a["adId"] for a in text_ads], since, until)
+            for a in text_ads:
+                a["imp"] = to_num((ast.get(a["adId"]) or {}).get("impCnt"))
+                a["clk"] = to_num((ast.get(a["adId"]) or {}).get("clkCnt"))
+            cands = low_ctr_ads(text_ads)
+            sugg = suggest_ad_copy(cands) if use_ai else {}
+            return [{k: c[k] for k in ("adId", "campaign", "adgroup", "headline", "description", "ctr", "groupCtr")}
+                    | {"suggestions": sugg.get(c["adId"], [])} for c in cands]
+        ad_copy = soft("광고 문구 분석", copy) or []
+        if ad_copy:
+            out["adCopy"] = ad_copy
+            insights.append({"type": "adcopy", "title": f"클릭률이 낮은 광고 문구 {len(ad_copy)}개",
+                             "detail": "같은 광고그룹 평균보다 30% 이상 덜 눌립니다. 새 문구 제안을 확인해보세요."})
+
+    # 검색어 → 제외 키워드 후보 (어제·그제 검색어 보고서)
+    def negatives():
+        terms = []
+        for back in (0, 1):
+            day = (until_date - dt.timedelta(days=back)).isoformat()
+            terms += parse_search_terms(api.stat_report(cid, "EXPKEYWORD", day))
+        if not terms:
+            diagnostics.append("검색어 보고서가 비었거나 형식을 읽지 못함")
+        items = [it.to_dict() for it in result["items"]]
+        return negative_candidates(terms, items, group_names, s)
+    neg = soft("검색어 분석", negatives) or []
+    if neg:
+        out["negativeKeywords"] = neg
+        insights.append({"type": "negative", "title": f"제외 키워드 후보 {len(neg)}개",
+                         "detail": f"살 사람이 아닐 가능성이 큰 검색어로 {won(sum(n['cost'] for n in neg))}가 나갔습니다. "
+                                   f"예) {', '.join(n['term'] for n in neg[:3])}"})
+    return out
+
+
 def build_report(api: NaverAds, client: dict, s: Settings, today: dt.date, *,
-                 since: dt.date | None = None, until: dt.date | None = None, kind: str = "daily") -> dict:
+                 since: dt.date | None = None, until: dt.date | None = None, kind: str = "daily",
+                 use_ai: bool = True) -> dict:
     """kind=daily: 어제까지 14일 (매일 리포트) / kind=monthly: since~until 기간 (월말 보고서)."""
     cid = client["id"]
     until = until or today - dt.timedelta(days=1)
@@ -90,12 +178,34 @@ def build_report(api: NaverAds, client: dict, s: Settings, today: dt.date, *,
     kw_items: list[Item] = []
     group_items: list[Item] = []
     existing_kw: set[str] = set()
+    group_names: dict[str, tuple[str, str]] = {}
+    product_items: list[Item] = []
+    text_ads: list[dict] = []
+    ads_failed = False
+    diagnostics: list[str] = []
     for c in campaigns:
         keyword_type = c.get("campaignTp") in KEYWORD_CAMPAIGN_TYPES
         for g in api.adgroups(cid, c["nccCampaignId"]):
             if not _active(g):
                 continue
             gname = g.get("name", "")
+            group_names[g["nccAdgroupId"]] = (camp_name[c["nccCampaignId"]], gname)
+            if kind == "daily":
+                try:
+                    for a in api.ads(cid, g["nccAdgroupId"]):
+                        if not _active(a):
+                            continue
+                        ad, ref = a.get("ad") or {}, a.get("referenceData") or {}
+                        if "SHOPPING" in str(a.get("type", "")).upper():
+                            product_items.append(Item(
+                                id=a["nccAdId"], name=ref.get("productName") or ad.get("productName") or a["nccAdId"],
+                                level="product", campaign=camp_name[c["nccCampaignId"]], adgroup=gname))
+                        elif ad.get("headline"):
+                            text_ads.append({"adId": a["nccAdId"], "campaign": camp_name[c["nccCampaignId"]],
+                                             "adgroup": gname, "headline": ad.get("headline", ""),
+                                             "description": ad.get("description", "")})
+                except NaverAdsError:
+                    ads_failed = True
             kws = [k for k in api.keywords(cid, g["nccAdgroupId"]) if _active(k)] if keyword_type else []
             if kws:
                 for k in kws:
@@ -161,8 +271,17 @@ def build_report(api: NaverAds, client: dict, s: Settings, today: dt.date, *,
     weekly = ({"this": period_sum(daily[-7:]), "prev": period_sum(daily[-14:-7])}
               if kind == "daily" and len(daily) >= 14 else None)
 
+    extra = {}
+    if kind == "daily":
+        if ads_failed:
+            diagnostics.append("소재 목록 일부를 못 가져옴")
+        extra = _extras(api, cid, s, result, daily, camp_name, group_names, product_items, text_ads,
+                        d(since), d(until), until, use_ai, diagnostics)
+
     all_items: list[Item] = result.pop("items")
     return {
+        **extra,
+        "diagnostics": diagnostics,
         "client": {"id": cid, "name": client.get("name", "")},
         "generatedAt": dt.datetime.now(dt.timezone(dt.timedelta(hours=9))).isoformat(timespec="minutes"),
         "kind": kind,
