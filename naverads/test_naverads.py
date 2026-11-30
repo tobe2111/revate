@@ -1768,10 +1768,10 @@ class AutopilotCallTest(unittest.TestCase):
             def call(self, method, path, body=None):
                 calls.append(path)
                 task = path.rsplit("/", 1)[1]
-                return {"ok": True, "done": [{"name": "x"}] * {"undo": 0, "bids": 3, "abtest": 1, "negatives": 2}[task],
+                return {"ok": True, "done": [{"name": "x"}] * {"undo": 0, "bids": 3, "abtest": 1, "negatives": 2}.get(task, 0),
                         **({"remaining": 4} if task == "bids" else {})}
         line = run_autopilot(Dash(), "111")
-        self.assertEqual(calls, [f"/ads/api/autopilot/111/{t}" for t in ("undo", "bids", "abtest", "negatives")])
+        self.assertEqual(calls, [f"/ads/api/autopilot/111/{t}" for t in ("undo", "bids", "abtest", "negatives", "copy", "expand", "budget")])
         self.assertIn("입찰가 조정 3개", line)
         self.assertIn("제외 키워드 등록 2개", line)
         self.assertIn("4개는 다음 실행", line)

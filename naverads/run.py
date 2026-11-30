@@ -309,7 +309,9 @@ def auto_tune(dash, configs: dict, today: dt.date) -> None:
 
 
 AUTOPILOT_TASKS = (("undo", "역효과 난 조치 되돌림"), ("bids", "입찰가 조정"), ("abtest", "진 광고 문구 끔"),
-                   ("negatives", "제외 키워드 등록"))
+                   ("negatives", "제외 키워드 등록"),
+                   # 확장 운영 (홈페이지에서 따로 켠 고객만 실제로 함 — 꺼져 있으면 홈페이지가 건너뜀)
+                   ("copy", "AI 새 문구 추가"), ("expand", "새 키워드 시험 등록·정리"), ("budget", "잘 되는 캠페인 예산 올림"))
 
 
 def run_autopilot(dash, cid: str) -> str:

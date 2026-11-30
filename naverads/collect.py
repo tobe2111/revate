@@ -331,7 +331,7 @@ def _extras(api, cid, s, result, daily, camp_name, group_names, product_items, t
                 a["clk"] = to_num((ast.get(a["adId"]) or {}).get("clkCnt"))
             cands = low_ctr_ads(text_ads)
             sugg = suggest_ad_copy(cands) if use_ai else {}
-            return [{k: c[k] for k in ("adId", "campaign", "adgroup", "headline", "description", "ctr", "groupCtr")}
+            return [{k: c.get(k, "") for k in ("adId", "adgroupId", "campaign", "adgroup", "headline", "description", "ctr", "groupCtr")}
                     | {"suggestions": sugg.get(c["adId"], [])} for c in cands]
         ad_copy = soft("광고 문구 분석", copy) or []
         if ad_copy:
