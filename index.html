@@ -2345,7 +2345,6 @@ function daily(force) {
                 const r = await callMailer({ action: 'ping' });
                 const old = !r.version || r.version < 3;
                 document.getElementById('gsUpdateNote').classList.toggle('hidden', !old);
-                if (old) showToast('⚠️ 앱스 스크립트 코드 업데이트가 필요합니다. [메일 자동 발송] 화면을 열어 안내를 따라주세요.', 'err');
             } catch (e) { /* 무시 */ }
         }
 
