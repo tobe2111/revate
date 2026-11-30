@@ -147,6 +147,12 @@ def evaluate(item: Item, s: Settings) -> Item:
     item.verdict = judge(item, s)
     item.action = s.action_text(item.verdict)
 
+    item.note = base_note(item, s)
+    return item
+
+
+def base_note(item: Item, s: Settings) -> str:
+    """판정에 딸린 기본 메모. 판정이 바뀌면 이걸로 다시 씀 (옛 판정의 메모가 남지 않게)."""
     notes = []
     if item.level == "keyword" and item.rank:
         if item.verdict == "증액" and item.rank > 3:
@@ -155,8 +161,14 @@ def evaluate(item: Item, s: Settings) -> Item:
             notes.append(f"평균 {item.rank:.1f}위 → 3~5위로 낮춰도 됨")
     if item.verdict not in ("판단 보류",) and item.clk < s.min_clicks:
         notes.append("표본 적음")
-    item.note = " · ".join(notes)
-    return item
+    return " · ".join(notes)
+
+
+def set_verdict(item: Item, verdict: str, s: Settings, *extra_notes: str) -> None:
+    """판정을 바꾸고 할 일·메모를 새 판정에 맞게 다시 씀."""
+    item.verdict = verdict
+    item.action = s.action_text(verdict)
+    item.note = " · ".join(n for n in (base_note(item, s), *extra_notes) if n)
 
 
 def judge(item: Item, s: Settings) -> str:
@@ -272,17 +284,32 @@ def shrink_and_judge(items: list[Item], s: Settings) -> None:
         it.extra["rawRoas"] = round(raw, 3)
         it.real_roas = v_hat * it.clk / it.cost
         before = it.verdict
-        it.verdict = judge(it, s)
+        verdict = judge(it, s)
+        extra = []
         # 클릭 1번이 벌어오는 이익(보정값). 이게 최소 입찰가로도 남는 수준이면 '끄기'보다 '입찰가 낮추기'가 낫다.
         vpc = v_hat * s.margin_for(it) / 100
         it.extra["vpc"] = vpc
-        if it.verdict == "중단 검토" and it.level == "keyword" and vpc >= MIN_WORKABLE_CPC:
-            it.verdict = "감액"
-            it.note = (it.note + " · " if it.note else "") + (
-                f"끄기보다 입찰가를 낮추는 게 나음 (클릭당 남길 수 있는 돈 약 {round(vpc):,}원)")
-        it.action = s.action_text(it.verdict)
-        if before != it.verdict and abs(it.real_roas - raw) > 0.05:
-            it.note = (it.note + " · " if it.note else "") + f"표본 보정 (실측 {pct(raw)} → 보정 {pct(it.real_roas)})"
+        if verdict == "중단 검토" and it.level == "keyword" and vpc >= MIN_WORKABLE_CPC:
+            verdict = "감액"
+            extra.append(f"끄기보다 입찰가를 낮추는 게 나음 (클릭당 남길 수 있는 돈 약 {round(vpc):,}원)")
+        if before != verdict and abs(it.real_roas - raw) > 0.05:
+            extra.append(f"표본 보정 (실측 {pct(raw)} → 보정 {pct(it.real_roas)})")
+        set_verdict(it, verdict, s, *extra)
+
+
+def verdict_summary(items: list[Item], s: Settings, mode: str) -> dict:
+    """판정별 합계·손해 중인 광고비·아낄 수 있는 돈. 판정이 나중에 바뀌면(입찰가 최적화 등) 다시 부름."""
+    by_verdict = {v: {"count": 0, "cost": 0.0, "profit": 0.0} for v in VERDICT_ORDER}
+    for it in items:
+        b = by_verdict[it.verdict]
+        b["count"] += 1
+        b["cost"] += it.cost
+        b["profit"] += it.profit
+    loss_cost = 0 if mode == "efficiency" else sum(it.cost for it in items if it.profit < 0)
+    saving = by_verdict["중단 검토"]["cost"] + by_verdict["감액"]["cost"] * s.step
+    return {"byVerdict": {k: {"count": v["count"], "cost": round(v["cost"]), "profit": round(v["profit"])}
+                          for k, v in by_verdict.items()},
+            "lossCost": round(loss_cost), "saving": round(saving)}
 
 
 def analyze(items: list[Item], s: Settings) -> dict:
@@ -298,24 +325,11 @@ def analyze(items: list[Item], s: Settings) -> dict:
         shrink_and_judge(items, s)
     for it in items:
         tot.add(it)
-    by_verdict = {v: {"count": 0, "cost": 0.0, "profit": 0.0} for v in VERDICT_ORDER}
-    for it in items:
-        b = by_verdict[it.verdict]
-        b["count"] += 1
-        b["cost"] += it.cost
-        b["profit"] += it.profit
-    loss_cost = sum(it.cost for it in items if it.profit < 0)
-    saving = by_verdict["중단 검토"]["cost"] + by_verdict["감액"]["cost"] * 0.2
-    if mode == "efficiency":
-        loss_cost = 0   # 이익을 모르므로 '손해'라고 말하지 않음
     items.sort(key=lambda it: it.cost, reverse=True)
     return {
         "mode": mode,
         "totals": tot.to_dict(),
-        "byVerdict": {k: {"count": v["count"], "cost": round(v["cost"]), "profit": round(v["profit"])}
-                      for k, v in by_verdict.items()},
-        "lossCost": round(loss_cost),
-        "saving": round(saving),
+        **verdict_summary(items, s, mode),
         "breakEvenRoas": round(1 / (s.margin / 100), 3),
         "items": items,
     }
@@ -343,7 +357,13 @@ def rule_summary(result: dict, s: Settings, label: str = "항목") -> list[str]:
             lines.append(f"입찰가를 낮출 {label} {len(down)}개 (광고비 {won(sum(i.cost for i in down))}) "
                          f"예) {', '.join(it.name for it in down[:3])}")
         return lines
-    lines = [f"광고비 {won(t['cost'])}, 네이버 표시 전환매출 {won(t['sales'])} (ROAS {pct(t['roas'])})."]
+    ns = result.get("naverShown")
+    if ns and abs(ns["sales"] - t["sales"]) > max(1000, t["sales"] * 0.02):
+        # 구매만 인정·지연 보정으로 '인정 매출'이 네이버 화면 숫자와 다를 때는 둘 다 보여줌
+        lines = [f"광고비 {won(t['cost'])}, 네이버 화면의 전환매출 {won(ns['sales'])} (ROAS {pct(ns['roas'])}) 중 "
+                 f"구매로 인정한 매출 {won(t['sales'])} (ROAS {pct(t['roas'])})."]
+    else:
+        lines = [f"광고비 {won(t['cost'])}, 네이버 표시 전환매출 {won(t['sales'])} (ROAS {pct(t['roas'])})."]
     lines.append(
         f"마진 {s.margin:g}% 기준 광고로 실제 {'남은' if t['profit'] >= 0 else '손해 본'} 돈은 "
         f"{won(abs(t['profit']))}입니다. (손익분기 ROAS {pct(result['breakEvenRoas'])})"

@@ -28,7 +28,6 @@ import json
 import os
 import sys
 import time
-import traceback
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -39,7 +38,7 @@ from ai import write_comment                      # noqa: E402
 from calibrate import tune                         # noqa: E402
 from channels import attach as attach_channels, fetch_store   # noqa: E402
 from analyze import Settings, rule_summary         # noqa: E402
-from collect import add_baseline, build_monthly, build_report, previous_month   # noqa: E402
+from collect import PERIOD_DAYS, add_baseline, build_monthly, build_report, previous_month   # noqa: E402
 from mailer import (Mailer, build_html, build_monthly_html, build_monthly_text,  # noqa: E402
                     build_text, message)
 from naver_api import NaverAds, NaverAdsError      # noqa: E402
@@ -181,7 +180,9 @@ def main() -> None:
         try:
             before = api.calls
             pre_diags: list[str] = []
-            store = fetch_store(client["id"], today - dt.timedelta(days=16), today - dt.timedelta(days=1), pre_diags)
+            # 리포트 판정 기간(어제까지 PERIOD_DAYS 일)과 같은 기간으로 — 기간이 다르면 실매출 비교가 틀어짐
+            store = fetch_store(client["id"], today - dt.timedelta(days=PERIOD_DAYS), today - dt.timedelta(days=1),
+                                pre_diags)
             if store and store.get("cancelRate") and conf.get("refundRate") in (None, ""):
                 s.refund = round(store["cancelRate"] * 100, 1)   # 스마트스토어 실제 취소·반품률 자동 반영
             report = build_report(api, client, s, today, use_ai=mode != "dry-run",
@@ -195,7 +196,8 @@ def main() -> None:
                 except NaverAdsError:
                     report.setdefault("diagnostics", []).append("서비스 전 기준값 조회 실패")
             report.pop("_campaign_ids", None)
-            report["summary"] = rule_summary({**report, "items": _items(report)}, s, "키워드")
+            if not report.get("summary"):
+                report["summary"] = rule_summary({**report, "items": _items(report)}, s, "키워드")
             comment = write_comment(report) if mode != "dry-run" else None
             report["aiComment"] = comment or ""
             lines = comment.splitlines() if comment else report["summary"]
@@ -234,7 +236,8 @@ def main() -> None:
 
             if month:   # 월말 보고서
                 mrep = build_monthly(api, client, s, *month)
-                mrep["summary"] = rule_summary({**mrep, "items": _items(mrep)}, s, "키워드")
+                if not mrep.get("summary"):
+                    mrep["summary"] = rule_summary({**mrep, "items": _items(mrep)}, s, "키워드")
                 dash.put_monthly(client["id"], mrep["month"], mrep)
                 mlink = f"{dash.url}/ads/r/{conf.get('token', '')}/m/{mrep['month']}"
                 if emails and mrep["totals"]["cost"] > 0:
@@ -250,8 +253,9 @@ def main() -> None:
                            + (" · 전환 추적 없음" if report.get("mode") == "efficiency" else ""))
         except Exception as e:  # 한 고객 실패가 전체를 멈추지 않게
             log(f"{n}번째: 실패 {type(e).__name__}")
-            traceback.print_exc(limit=2)
-            results.append(f"{n}번째: 실패 ({type(e).__name__}: {str(e)[:120]})")
+            # 공개 저장소 로그라 오류 내용(네이버 응답 본문에 계정·ID 가 들어 있을 수 있음)은 남기지 않음
+            status = getattr(e, "status", "")
+            results.append(f"{n}번째: 실패 ({type(e).__name__}{f' {status}' if status else ''})")
 
     summary = f"네이버 광고 리포트 {today} — 대상 {len(targets)}곳\n" + "\n".join(results)
     print("\n" + summary)

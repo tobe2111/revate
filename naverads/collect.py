@@ -6,7 +6,8 @@ import datetime as dt
 
 from alerts import find_alerts
 from ai import suggest_ad_copy
-from analyze import TARGET_CPC_SHARE, Item, Settings, analyze, evaluate, judge_efficiency, won
+from analyze import (TARGET_CPC_SHARE, Item, Settings, analyze, evaluate, judge_efficiency, rule_summary,
+                     verdict_summary, won)
 from insights import (breakdown_rows, low_ctr_ads, negative_candidates, parse_search_terms,
                       segment_insights, weekday_rows)
 from conversions import BASIS_NAMES, aggregate, parse_rows as parse_conv, trustworthy
@@ -99,6 +100,7 @@ class ConvBasis:
         self._want = s.conv_basis
         self._diag = diagnostics
         self._days_ok = len(reports) >= len(days) - 1
+        self._got_days = set(reports)          # 보고서를 받은 날 (빈 보고서 = 그날 전환 없음 포함)
 
     def apply_items(self, items) -> None:
         if not hasattr(self, "_want"):
@@ -110,6 +112,12 @@ class ConvBasis:
                                   f"vs 통계 {stats_total:.0f}건) — 모든 전환 기준으로 판단")
                 del self._want
                 return
+            tot = self._window["total"]
+            if tot[self._want]["conv"] == 0 and tot["all"]["conv"] > 0:
+                # 구매 전환이 하나도 없고 다른 전환(회원가입·상담 신청 등)만 있는 계정 — '구매만'으로 보면 전부 0이 됨
+                self._diag.append("구매 전환이 없고 다른 종류 전환만 있는 계정 — 모든 전환 기준으로 판단")
+                del self._want
+                return
             self.window = self._window
             self.basis = self._want
             self.by_date = self._all["by_date"]
@@ -117,6 +125,8 @@ class ConvBasis:
 
     def for_date(self, date: str, conv: float, sales: float) -> tuple[float, float]:
         if self.basis == "all":
+            return conv, sales
+        if date not in self._got_days:         # 그날 보고서를 못 받음(집계 중 등) — 0원으로 만들지 않고 통계 그대로
             return conv, sales
         rec = self.by_date.get(date)
         return (rec[self.basis]["conv"], rec[self.basis]["sales"]) if rec else (0.0, 0.0)
@@ -148,8 +158,12 @@ def add_baseline(api: NaverAds, report: dict, started_at: str, s: Settings) -> N
     p = report["period"]
     t = report["totals"]
     days = max(1, p["days"])
-    report["recentPerDay"] = {k: round(t[k] / days) for k in ("cost", "sales", "clk")}
-    report["recentPerDay"]["profit"] = 0 if report.get("mode") == "efficiency" else round(t["profit"] / days)
+    # 서비스 전 기준값과 같은 기준으로 비교: 둘 다 '네이버 표시'(모든 전환, 지연 보정 없음) 숫자
+    ns = report.get("naverShown") or {"cost": t["cost"], "sales": t["sales"], "clk": t["clk"]}
+    report["recentPerDay"] = {k: round(ns[k] / days) for k in ("cost", "sales", "clk")}
+    raw_cost = ns["cost"] / (1.1 if s.vat else 1)
+    report["recentPerDay"]["profit"] = (0 if report.get("mode") == "efficiency"
+                                        else round(daily_profit(raw_cost, ns["sales"], s) / days))
     if not ids or start > dt.date.fromisoformat(p["since"]):
         # 시작한 지 아직 14일이 안 됐으면 비교하지 않음 (같은 기간이 섞임)
         return
@@ -234,6 +248,8 @@ def suggest_bids(api: NaverAds, cid: str, items: list[Item], s: Settings) -> Non
         step = s.step if it.verdict == "증액" else -s.step
         it.suggested_bid = _round10(it.bid * (1 + step))
     for it in cands:
+        if it.suggested_bid and round(it.suggested_bid) == round(it.bid):
+            it.suggested_bid = 0          # '80원 → 80원' 처럼 바뀌지 않는 추천은 내지 않음 (최소 입찰가 등)
         if it.suggested_bid:
             it.action = f"입찰가 {round(it.bid):,}원 → {round(it.suggested_bid):,}원"
 
@@ -363,7 +379,7 @@ def _extras(api, cid, s, result, daily, camp_name, group_names, product_items, t
                 return []
             day = until_date.isoformat()
             hourly = api.stats_breakdown_by_id(cid, ids, day, day, "hh24")
-            ycost = {k: to_num(v.get("salesAmt")) * (1.1 if s.vat else 1)
+            ycost = {k: to_num(v.get("salesAmt"))        # 하루 예산과 같은 기준(부가세 빼고)으로 비교
                      for k, v in api.stats(cid, ids, day, day).items()}
             verdicts = {c.id: c.verdict for c in (camp_items or [])}
             return budget_exhaustion(campaigns, hourly, ycost, verdicts)
@@ -439,7 +455,8 @@ def build_report(api: NaverAds, client: dict, s: Settings, today: dt.date, *,
                                 campaign_id=c["nccCampaignId"], adgroup_id=g["nccAdgroupId"]))
                         elif ad.get("headline"):
                             text_ads.append({"adId": a["nccAdId"], "campaign": camp_name[c["nccCampaignId"]],
-                                             "adgroup": gname, "headline": ad.get("headline", ""),
+                                             "adgroup": gname, "adgroupId": g["nccAdgroupId"],
+                                             "headline": ad.get("headline", ""),
                                              "description": ad.get("description", "")})
                 except NaverAdsError:
                     ads_failed = True
@@ -525,7 +542,21 @@ def build_report(api: NaverAds, client: dict, s: Settings, today: dt.date, *,
         for row in daily:
             row["profit"] = 0
     # 주간 비교: 최근 7일 vs 그 전 7일
-    weekly = ({"this": period_sum(daily[-7:]), "prev": period_sum(daily[-14:-7])}
+    # 최근 이틀은 전환이 덜 잡혀 있으므로 계정 완성도만큼 보정해서 비교 (안 하면 '이번 주'가 늘 매출 감소로 보임)
+    comp = (lag_info or {}).get("completeness") or 1.0
+
+    def adj(rows):
+        out = []
+        for r in rows:
+            if r.get("partial") and comp < 1:
+                sales = r["sales"] / comp
+                out.append({**r, "sales": sales, "conv": r.get("conv", 0) / comp,
+                            "profit": 0 if result["mode"] == "efficiency"
+                            else daily_profit(r["cost"] / (1.1 if s.vat else 1), sales, s)})
+            else:
+                out.append(r)
+        return out
+    weekly = ({"this": period_sum(adj(daily[-7:])), "prev": period_sum(daily[-14:-7])}
               if kind == "daily" and len(daily) >= 14 else None)
 
     extra = {}
@@ -547,10 +578,21 @@ def build_report(api: NaverAds, client: dict, s: Settings, today: dt.date, *,
 
     if getattr(api, "no_conv_amt", False):
         diagnostics.append("네이버가 전환매출(convAmt)을 주지 않아 매출 기준 판단이 제한됨 — API 필드 확인 필요")
+    # 입찰가 최적화 등으로 판정이 바뀌었을 수 있으니 판정별 합계·아낄 돈을 마지막 판정으로 다시 셈
+    result.update(verdict_summary(result["items"], s, result["mode"]))
+    # 네이버 광고시스템 화면과 같은 숫자 (모든 전환, 지연 보정 없음) — '네이버 표시'는 이것으로
+    raw_cost = sum(to_num(v.get("salesAmt")) for v in cst.values()) * (1.1 if s.vat else 1)
+    raw_sales = sum(to_num(v.get("convAmt")) for v in cst.values())
+    naver_shown = {"cost": round(raw_cost), "sales": round(raw_sales),
+                   "clk": round(sum(to_num(v.get("clkCnt")) for v in cst.values())),
+                   "roas": round(raw_sales / raw_cost, 3) if raw_cost else 0}
+    summary = rule_summary({**result, "naverShown": naver_shown}, s, "키워드")   # 잘리기 전 전체 키워드로
     all_items: list[Item] = result.pop("items")
     return {
         **extra,
         "diagnostics": diagnostics,
+        "naverShown": naver_shown,
+        "summary": summary,
         "client": {"id": cid, "name": client.get("name", "")},
         "generatedAt": dt.datetime.now(dt.timezone(dt.timedelta(hours=9))).isoformat(timespec="minutes"),
         "kind": kind,

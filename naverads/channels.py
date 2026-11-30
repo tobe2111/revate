@@ -67,7 +67,8 @@ def summarize(rows: list[dict], s: Settings) -> dict:
                        "sales": round(i.sales), "roas": round(i.sales / i.cost, 3) if i.cost else 0,
                        "profit": round(i.profit), "verdict": i.verdict, "action": i.action} for i in items[:50]],
         "daily": [{"date": k, "cost": round(v["cost"]), "sales": round(v["sales"]),
-                   "profit": round(v["sales"] * (1 - s.organic / 100) * m - v["cost"]) if has_conv else 0}
+                   "profit": round(v["sales"] * (1 - s.organic / 100) * (1 - s.refund / 100) * m
+                                   - v["cost"] * (1.1 if s.vat else 1)) if has_conv else 0}
                   for k, v in sorted(daily.items())],
     }
 

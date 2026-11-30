@@ -38,9 +38,10 @@ def find_alerts(daily: list[dict], *, has_conversion: bool, bizmoney: float | No
         })
 
     # 3) 전환이 끊김 (전환 추적이 있는 계정만)
-    if has_conversion and len(daily) >= DRY_DAYS + 3:
-        recent = daily[-DRY_DAYS:]
-        before = daily[:-DRY_DAYS]
+    if has_conversion and len([d for d in daily if not d.get("partial")]) >= DRY_DAYS + 3:
+        settled = [d for d in daily if not d.get("partial")]   # 전환이 아직 덜 잡힌 최근 날은 빼고 봄
+        recent = settled[-DRY_DAYS:]
+        before = settled[:-DRY_DAYS]
         if (all(d.get("conv", 0) == 0 and d["sales"] == 0 for d in recent)
                 and sum(d["cost"] for d in recent) > 0
                 and any(d.get("conv", 0) > 0 or d["sales"] > 0 for d in before)):

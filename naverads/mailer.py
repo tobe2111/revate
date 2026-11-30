@@ -87,7 +87,7 @@ def build_html(report: dict, link: str, comment_lines: list[str], variant: str =
    {_kpi('어제 광고비', won(y['cost']), f"클릭 {y['clk']:,}회 · 전환매출 {won(y['sales'])}")}
    {_kpi(f"{p['days']}일 광고비", won(t['cost']), f"클릭당 {won(t['cost'] / t['clk'] if t['clk'] else 0)}") if efficiency else _kpi(f"{p['days']}일 실제 남은 돈", won(t['profit']), f"광고비 {won(t['cost'])}", prof_color)}
   </tr><tr>
-   {_kpi('전환 추적', '설정 안 됨', '이익 계산 불가 · 효율로만 판단', '#d97706') if efficiency else _kpi('네이버 표시 ROAS', pct(t['roas']), f"전환매출 {won(t['sales'])}")}
+   {_kpi('전환 추적', '설정 안 됨', '이익 계산 불가 · 효율로만 판단', '#d97706') if efficiency else _kpi('네이버 표시 ROAS', pct((report.get('naverShown') or t)['roas']), f"전환매출 {won((report.get('naverShown') or t)['sales'])}")}
    {_kpi('아낄 수 있는 돈', '약 ' + won(report['saving']), '비싼 클릭 입찰가를 낮추면') if efficiency else _kpi('손해 중인 광고비', won(report['lossCost']), f"아낄 수 있는 돈 약 {won(report['saving'])}", '#dc2626' if report['lossCost'] else '#0f172a')}
   </tr></table>
   {f'<div style="margin-top:16px">{alerts}</div>' if alerts else ''}
@@ -143,7 +143,7 @@ def build_text(report: dict, link: str, comment_lines: list[str]) -> str:
     return "\n".join([
         f"[유어팀 광고 리포트] {report['client']['name']} 님", *alert_lines,
         f"기간 {report['period']['since']} ~ {report['period']['until']}",
-        f"광고비 {won(t['cost'])} / 실제 남은 돈 {won(t['profit'])}",
+        f"광고비 {won(t['cost'])}" + ("" if report.get("mode") == "efficiency" else f" / 실제 남은 돈 {won(t['profit'])}"),
         "", *comment_lines, "", f"전체 대시보드: <{link}>", "",
     ])
 

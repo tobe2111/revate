@@ -8,7 +8,7 @@ import datetime as dt
 import hashlib
 import math
 
-from analyze import Item, Settings, evaluate, pct, won
+from analyze import Item, Settings, evaluate, pct, set_verdict, won
 from naver_api import NaverAdsError, to_num
 
 BID_GRID = (0.7, 0.85, 1.0, 1.15, 1.3)
@@ -91,25 +91,26 @@ def optimize_bids(api, cid: str, items: list[Item], s: Settings, diagnostics: li
             rows = smooth(rows)
         if NEIGHBOR_AVG:
             rows = neighbor_avg(rows)
-        best = max(rows, key=lambda e: e["clicks"] * vpc - e["cost"] * (1.1 if s.vat else 1))
+        vat = 1.1 if s.vat else 1
+        profit = lambda e: e["clicks"] * vpc - e["cost"] * vat      # 고르는 식과 보여주는 식을 같게 (부가세 포함)
+        if it.profit < 0:
+            # 지금 손해 중인 키워드는 네이버 예상치가 '올려라'라고 해도 올리지 않음 (예상치 오차로 손해를 키우지 않게)
+            rows = [e for e in rows if e["bid"] <= it.bid * 1.01] or rows
+        best = max(rows, key=profit)
         cur = min(rows, key=lambda e: abs(e["bid"] - it.bid))
-        gain = (best["clicks"] * vpc - best["cost"]) - (cur["clicks"] * vpc - cur["cost"])
+        gain = profit(best) - profit(cur)
         it.extra["maxCpc"] = round(vpc)
-        cur_profit = cur["clicks"] * vpc - cur["cost"]
-        if abs(best["bid"] - it.bid) / it.bid >= 0.05 and gain > 0 and gain >= MIN_GAIN_SHARE * abs(cur_profit):
+        if (abs(best["bid"] - it.bid) / it.bid >= 0.05 and gain > 0 and gain >= MIN_GAIN_SHARE * abs(profit(cur))
+                and best["bid"] != it.bid):
             # 판정 이름을 실제로 움직일 방향에 맞춤 (이익이 나도 낮추면 더 남으면 '감액')
             up = best["bid"] > it.bid
-            if up and it.verdict != "증액":
-                it.verdict = "증액"
-            elif not up and it.verdict != "감액":
-                was_good = it.verdict in ("증액", "유지")
-                it.verdict = "감액"
-                if was_good:
-                    it.note = (it.note + " · " if it.note else "") + "이익은 나지만 입찰가를 낮추면 더 남음"
+            notes = []
+            if not up and it.verdict in ("증액", "유지"):
+                notes.append("이익은 나지만 입찰가를 낮추면 더 남음")
+            notes.append(f"예상 이익이 가장 큰 입찰가 (네이버 추정 기준 약 {won(gain)} 더 남음, 손익분기 클릭 단가 {won(vpc)})")
+            set_verdict(it, "증액" if up else "감액", s, *notes)      # 앞선 '3위 예상…' 같은 메모는 버리고 새로 씀
             it.suggested_bid = best["bid"]
             it.action = f"입찰가 {round(it.bid):,}원 → {round(best['bid']):,}원"
-            it.note = (it.note + " · " if it.note else "") + (
-                f"예상 이익이 가장 큰 입찰가 (네이버 추정 기준 약 {won(gain)} 더 남음, 손익분기 클릭 단가 {won(vpc)})")
             it.extra["optimized"] = True
             n += 1
     if cands and not n:
@@ -157,7 +158,7 @@ def positive_candidates(terms: list[dict], items: list[dict], group_names: dict[
     """잘 되는(증액·유지) 광고그룹에서 클릭률이 그룹 평균 이상인데 아직 키워드로 등록하지 않은 검색어.
     (네이버는 검색어별 구매 수를 주지 않아 클릭 기준이며, 등록 후 성과를 따로 보게 됩니다.)"""
     registered = {i["name"].replace(" ", "") for i in items if i["level"] == "keyword"}
-    good_groups = {i["adgroup"] for i in items if i["verdict"] in ("증액", "유지")}
+    good_groups = {i.get("adgroupId") or i["adgroup"] for i in items if i["verdict"] in ("증액", "유지")}
     acc: dict[tuple[str, str], list[float]] = {}
     grp: dict[str, list[float]] = {}
     for t in terms:
@@ -168,7 +169,7 @@ def positive_candidates(terms: list[dict], items: list[dict], group_names: dict[
     out = []
     for (gid, term), (imp, clk, cost) in acc.items():
         camp, gname = group_names.get(gid, ("", ""))
-        if gname not in good_groups or term.replace(" ", "") in registered or clk < 5:
+        if gid not in good_groups or term.replace(" ", "") in registered or clk < 5:
             continue
         g_imp, g_clk = grp[gid]
         if imp and g_imp and clk / imp >= g_clk / g_imp:
@@ -184,7 +185,7 @@ def ab_tests(ads: list[dict]) -> list[dict]:
     by: dict[str, list[dict]] = {}
     for a in ads:
         if a.get("imp", 0) > 0:
-            by.setdefault(a["adgroup"], []).append(a)
+            by.setdefault(a.get("adgroupId") or a["adgroup"], []).append(a)
     out = []
     for g, rows in by.items():
         if len(rows) < 2:
@@ -197,7 +198,7 @@ def ab_tests(ads: list[dict]) -> list[dict]:
             se = math.sqrt(p * (1 - p) * (1 / n1 + 1 / n2)) if 0 < p < 1 else 0
             z = (x1 / n1 - x2 / n2) / se if se else 0
             if z >= 1.96 and n2 >= 500:
-                out.append({"adgroup": g, "campaign": win["campaign"], "winner": win["headline"],
+                out.append({"adgroup": win["adgroup"], "adgroupId": win.get("adgroupId", ""), "campaign": win["campaign"], "winner": win["headline"],
                             "winnerCtr": round(x1 / n1, 4), "loserAdId": lose["adId"], "loser": lose["headline"],
                             "loserCtr": round(x2 / n2, 4), "confidence": round(min(0.999, 0.5 * (1 + math.erf(z / math.sqrt(2)))), 3),
                             "action": "진 문구 끄고, 이긴 문구를 바탕으로 새 문구 1개 추가"})

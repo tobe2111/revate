@@ -21,7 +21,7 @@ JUNK_WORDS = ("무료", "공짜", "중고", "알바", "구인", "채용", "하�
 
 def _row(key: str, cost: float, clk: float, conv: float, sales: float, s: Settings) -> dict:
     cost_v = cost * (1.1 if s.vat else 1)
-    real = sales * (1 - s.organic / 100)
+    real = sales * (1 - s.organic / 100) * (1 - s.refund / 100)     # 키워드 이익 계산과 같은 기준
     return {"key": key, "cost": round(cost_v), "clk": round(clk), "conv": round(conv, 1), "sales": round(sales),
             "profit": round(real * s.margin / 100 - cost_v), "roas": round(real / cost_v, 3) if cost_v else 0}
 
@@ -127,7 +127,8 @@ def negative_candidates(terms: list[dict], items: list[dict], group_names: dict[
         for f in ("imp", "clk", "cost"):
             a[f] += t[f]
     keywords = {i["name"].replace(" ", "") for i in items if i["level"] == "keyword"}
-    bad_groups = {i["adgroup"] for i in items if i["verdict"] in ("중단 검토", "감액")}
+    # 광고그룹은 이름이 아니라 ID 로 (다른 캠페인의 같은 이름 '기본 그룹'이 섞이지 않게)
+    bad_groups = {i.get("adgroupId") or i["adgroup"] for i in items if i["verdict"] in ("중단 검토", "감액")}
     out = []
     for (gid, term), a in acc.items():
         if a["clk"] <= 0:
@@ -137,7 +138,7 @@ def negative_candidates(terms: list[dict], items: list[dict], group_names: dict[
         reason = None
         if junk:
             reason = f"'{junk}'(이)가 들어간 검색어 — 살 사람이 아닐 가능성이 큼"
-        elif gname in bad_groups and term.replace(" ", "") not in keywords and a["clk"] >= 3:
+        elif gid in bad_groups and term.replace(" ", "") not in keywords and a["clk"] >= 3:
             reason = "성과가 나쁜 광고그룹에서 등록하지 않은 검색어로 클릭이 남"
         if reason:
             cost = a["cost"] * (1.1 if s.vat else 1)
@@ -151,7 +152,7 @@ def low_ctr_ads(ads: list[dict], min_imp: int = 1000, limit: int = 5) -> list[di
     """같은 광고그룹(없으면 계정) 평균보다 클릭률이 30% 이상 낮은 문구 광고."""
     by_group: dict[str, list[dict]] = {}
     for a in ads:
-        by_group.setdefault(a["adgroup"], []).append(a)
+        by_group.setdefault(a.get("adgroupId") or a["adgroup"], []).append(a)
     tot_imp = sum(a["imp"] for a in ads)
     acct_ctr = sum(a["clk"] for a in ads) / tot_imp if tot_imp else 0
     out = []

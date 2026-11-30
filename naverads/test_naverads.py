@@ -874,9 +874,18 @@ class OptimizeTest(unittest.TestCase):
         terms = [{"adgroup": "grp-1", "term": "스텐 텀블러 각인", "imp": 100, "clk": 10, "cost": 5000},
                  {"adgroup": "grp-1", "term": "유어팀 텀블러", "imp": 900, "clk": 30, "cost": 9000},
                  {"adgroup": "grp-1", "term": "텀블러 싸게", "imp": 1000, "clk": 6, "cost": 3000}]
-        items = [{"name": "유어팀 텀블러", "level": "keyword", "adgroup": "그룹A", "verdict": "증액"}]
+        items = [{"name": "유어팀 텀블러", "level": "keyword", "adgroup": "그룹A", "adgroupId": "grp-1", "verdict": "증액"}]
         out = positive_candidates(terms, items, {"grp-1": ("캠페인", "그룹A")})
         self.assertEqual([o["term"] for o in out], ["스텐 텀블러 각인"])     # 등록됨·클릭률 낮음 제외
+        # 다른 캠페인의 같은 이름 광고그룹(grp-9 '그룹A')이 '잘 되는 그룹'으로 섞이지 않음
+        terms9 = [{**t, "adgroup": "grp-9"} for t in terms]
+        self.assertEqual(positive_candidates(terms9, items, {"grp-9": ("다른 캠페인", "그룹A")}), [])
+
+    def test_ab_tests_do_not_mix_same_named_groups(self):
+        from optimize import ab_tests
+        ads = [{"adId": "a", "adgroup": "기본 그룹", "adgroupId": "grp-1", "campaign": "c1", "headline": "A", "imp": 5000, "clk": 300},
+               {"adId": "b", "adgroup": "기본 그룹", "adgroupId": "grp-2", "campaign": "c2", "headline": "B", "imp": 5000, "clk": 50}]
+        self.assertEqual(ab_tests(ads), [])          # 서로 다른 그룹이라 비교하지 않음
 
     def test_experiment_assignment_stable(self):
         from optimize import assign_experiment
@@ -901,6 +910,109 @@ class SimulationTest(unittest.TestCase):
         best = simulate.run(1, "oracle")["profit"]
         self.assertGreater(ours, base)
         self.assertLessEqual(ours, best * 1.05)
+
+
+class ReviewFixesTest(unittest.TestCase):
+    """코드 검토에서 나온 버그들이 다시 생기지 않게."""
+
+    def test_signup_only_account_keeps_all_conversions(self):
+        class SignupOnly(FakeAPI):
+            def stat_reports(self, cid, report_tp, days, wait=180.0):
+                if report_tp != "AD_CONVERSION_DETAIL":
+                    return {d: [] for d in days}
+                first = days[0].replace("-", "")
+                rows = [[first, "1", "cmp-1", "grp-1", "kw-good", "nad-a1", "ch", "1", "M", "1", "2", "20", "900000"],
+                        [first, "1", "cmp-2", "grp-2", "-", "nad-p1", "ch", "1", "M", "1", "2", "6", "400000"]]
+                return {d: (rows if i == 0 else []) for i, d in enumerate(days)}
+        rep = build_report(SignupOnly(), {"id": "1", "name": "샵"}, Settings(), dt.date(2026, 11, 30))
+        self.assertEqual(rep["convBasis"]["basis"], "all")
+        self.assertEqual(rep["mode"], "profit")
+        self.assertTrue(any("다른 종류 전환만" in d for d in rep["diagnostics"]))
+
+    def test_summaries_match_final_verdicts(self):
+        rep = build_report(FakeAPI(), {"id": "1", "name": "샵"}, Settings(), dt.date(2026, 11, 30))
+        counts = {}
+        for it in rep["items"]:
+            counts[it["verdict"]] = counts.get(it["verdict"], 0) + 1
+        self.assertEqual({k: v["count"] for k, v in rep["byVerdict"].items() if v["count"]}, counts)
+        self.assertIn("naverShown", rep)
+        self.assertTrue(rep["summary"])
+
+    def test_notes_follow_final_verdict(self):
+        s = Settings(margin=25)
+        it = Item(id="k", name="k", level="keyword", campaign="c", adgroup="g", clk=35, cost=10000, sales=60000, rank=5)
+        other = Item(id="o", name="o", level="keyword", campaign="c", adgroup="g", clk=2000, cost=1_000_000, sales=1_500_000)
+        res = analyze([it, other], s)
+        k = next(i for i in res["items"] if i.id == "k")
+        self.assertNotEqual(k.verdict, "증액")
+        self.assertNotIn("순위 올릴 여지", k.note)                 # 옛 판정(증액)의 메모가 남지 않음
+
+    def test_saving_uses_tuned_step(self):
+        s = Settings(margin=25, step=0.1)
+        res = analyze([Item(id="a", name="a", level="keyword", clk=100, cost=10000, sales=30000)], s)   # 감액
+        self.assertEqual(res["byVerdict"]["감액"]["count"], 1)
+        self.assertEqual(res["saving"], 1000)
+
+    def test_missing_report_day_is_not_zero_sales(self):
+        from collect import ConvBasis
+
+        class Api:
+            def stat_reports(self, cid, tp, days, wait=180.0):
+                return {d: [] for d in days[:-1]}             # 어제 보고서는 아직 못 받음
+        cb = ConvBasis(Api(), "1", Settings(), dt.date(2026, 11, 1), dt.date(2026, 11, 28), dt.date(2026, 11, 29),
+                       "daily", [])
+        cb.basis = "purchase"
+        cb.by_date = {}
+        self.assertEqual(cb.for_date("2026-11-29", 3, 50000), (3, 50000))   # 통계 그대로
+        self.assertEqual(cb.for_date("2026-11-28", 3, 50000), (0.0, 0.0))   # 받은 날인데 구매 없음 → 0
+
+    def test_partial_days_do_not_trigger_dry_alert(self):
+        day = lambda cost, conv, partial=False: {"date": "d", "cost": cost, "conv": conv, "sales": conv * 10000,
+                                                 "clk": 10, **({"partial": True} if partial else {})}
+        daily = [day(10000, 1)] * 6 + [day(10000, 0), day(10000, 0, True), day(10000, 0, True)]
+        self.assertEqual([a for a in find_alerts(daily, has_conversion=True) if "전환 0건" in a["title"]], [])
+
+    def test_budget_compares_without_vat(self):
+        from optimize import budget_exhaustion
+        camps = [{"nccCampaignId": "c", "name": "c", "useDailyBudget": True, "dailyBudget": 10000}]
+        hourly = {"c": {f"{h:02d}": {"impCnt": 1} for h in range(9, 17)}}
+        self.assertEqual(budget_exhaustion(camps, hourly, {"c": 8500}, {}), [])        # 85% 사용 → 아직 아님
+        self.assertEqual(len(budget_exhaustion(camps, hourly, {"c": 9500}, {})), 1)
+
+    def test_no_noop_bid_suggestion(self):
+        from collect import suggest_bids
+
+        class Api:
+            def position_bids(self, *a, **k): return {}
+        it = Item(id="k", name="k", level="keyword", bid=70, clk=5, cost=350, verdict="감액")
+        suggest_bids(Api(), "1", [it], Settings())
+        self.assertEqual(it.suggested_bid, 0)
+        self.assertNotIn("70원 → 70원", it.action)
+
+    def test_text_mail_efficiency_has_no_profit(self):
+        rep = {"client": {"name": "샵"}, "period": {"since": "a", "until": "b"}, "mode": "efficiency",
+               "totals": {"cost": 1000, "profit": 0}}
+        self.assertNotIn("실제 남은 돈", build_text(rep, "https://x", ["a"]))
+
+    def test_failure_log_has_no_error_body(self):
+        import run
+        from unittest import mock
+        from naver_api import NaverAdsError
+
+        class Boom(FakeAPI):
+            def campaigns(self, cid):
+                raise NaverAdsError(400, '{"customerId":"9999999","msg":"비밀 업체명"}')
+        printed = []
+        envs = {"MODE": "dry-run", "NAVER_API_KEY": "k", "NAVER_SECRET_KEY": "s", "NAVER_CUSTOMER_ID": "1", "ONLY": "",
+                "MONTH": "", "MONTHLY": "", "ANTHROPIC_API_KEY": "", "SMARTSTORE_APPS": ""}
+        with mock.patch.dict("os.environ", envs), mock.patch.object(run, "NaverAds", lambda *a, **k: Boom()), \
+                mock.patch("builtins.print", side_effect=lambda *a, **k: printed.append(" ".join(map(str, a)))):
+            with self.assertRaises(SystemExit):          # 모든 고객이 실패하면 실행 자체를 실패로 끝냄 (의도)
+                run.main()
+        out = "\n".join(printed)
+        self.assertIn("실패 (NaverAdsError 400)", out)
+        self.assertNotIn("9999999", out)
+        self.assertNotIn("비밀 업체명", out)
 
 
 class WatchTest(unittest.TestCase):

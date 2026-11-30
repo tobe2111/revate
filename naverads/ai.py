@@ -107,7 +107,7 @@ def write_comment(report: dict) -> str | None:
                  + ". 데이터에 있는 숫자만 그대로 쓰도록 코멘트 전체를 다시 써주세요. 확실하지 않은 숫자는 빼세요."},
             ]
         return None
-    except anthropic.APIError as e:
+    except Exception as e:  # noqa: BLE001 — AI 가 실패해도 리포트·메일은 나가야 함 (SDK 버전 차이 등)
         print(f"  AI 코멘트 실패: {type(e).__name__}", flush=True)
         return None
 
@@ -162,7 +162,7 @@ def suggest_ad_copy(candidates: list[dict]) -> dict[str, list[dict]]:
         if resp.stop_reason in ("refusal", "max_tokens"):
             return {}
         data = json.loads(next(b.text for b in resp.content if b.type == "text"))
-    except (anthropic.APIError, StopIteration, ValueError) as e:
+    except Exception as e:  # noqa: BLE001
         print(f"  광고 문구 제안 실패: {type(e).__name__}", flush=True)
         return {}
     valid_ids = {c["adId"] for c in candidates}
