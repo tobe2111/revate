@@ -18,6 +18,7 @@ from optimize import (ab_tests, assign_experiment, backtest, budget_exhaustion, 
 from tracking import assess
 
 KEYWORD_CAMPAIGN_TYPES = {"WEB_SITE", "POWER_CONTENTS", "BRAND_SEARCH", "PLACE"}
+HISTORY_DAYS = 28         # 판정 기간 바로 앞 기간 — '클릭 1번이 버는 돈'만 반쯤 믿고 보탬 (입찰가와 무관한 값이라)
 PERIOD_DAYS = 28          # 판정에 쓰는 기간. 시뮬레이션에서 14·21·28·42일 중 28일이 가장 안정적 (SIMULATION.md)
 CHART_DAYS = 14           # 일별 그래프·어제·주간 비교에 쓰는 기간
 LAG_DAYS = 2              # 전환이 늦게 잡히는 최근 일수
@@ -414,6 +415,28 @@ def _extras(api, cid, s, result, daily, camp_name, group_names, product_items, t
     return out
 
 
+def soft_history(api, cid, items, since: dt.date, conv, diagnostics: list[str]) -> None:
+    """판정 기간 바로 앞 4주의 클릭·매출을 붙임. 클릭당 매출은 입찰가가 바뀌어도 거의 그대로라,
+    표본이 적어 우연히 나빠 보이는 키워드를 덜 잘못 판정하게 함 (광고비·입찰가 판단에는 안 씀).
+    전환 상세 보고서 기준(구매만)이면 그 계정의 구매/전체 매출 비율로 맞춤. 실패해도 그냥 넘어감."""
+    h_until = since - dt.timedelta(days=1)
+    h_since = h_until - dt.timedelta(days=HISTORY_DAYS - 1)
+    try:
+        hst = api.stats(cid, [i.id for i in items], h_since.isoformat(), h_until.isoformat())
+    except Exception as e:  # noqa: BLE001
+        diagnostics.append(f"지난 기간 성과 실패: {type(e).__name__}")
+        return
+    scale = 1.0
+    if conv is not None and conv.basis != "all" and conv.window:
+        tot = conv.window["total"]
+        scale = tot[conv.basis]["sales"] / tot["all"]["sales"] if tot["all"]["sales"] else 1.0
+    for it in items:
+        v = hst.get(it.id)
+        if v:
+            it.extra["histClk"] = to_num(v.get("clkCnt"))
+            it.extra["histSales"] = to_num(v.get("convAmt")) * scale
+
+
 def build_report(api: NaverAds, client: dict, s: Settings, today: dt.date, *,
                  since: dt.date | None = None, until: dt.date | None = None, kind: str = "daily",
                  use_ai: bool = True, backtest_today: bool = False) -> dict:
@@ -503,6 +526,8 @@ def build_report(api: NaverAds, client: dict, s: Settings, today: dt.date, *,
             for it in items:
                 it.sales *= lag_info["factor"]
                 it.conv *= lag_info["factor"]
+    if kind == "daily" and HISTORY_DAYS and items:
+        soft_history(api, cid, items, since, conv, diagnostics)
     result = analyze(items, s)
 
     # 캠페인별

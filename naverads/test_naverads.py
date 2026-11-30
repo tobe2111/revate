@@ -1713,5 +1713,29 @@ class ConnectionCheckTest(unittest.TestCase):
         self.assertNotIn("secret-ish", rows[0][2])
 
 
+class HistoryTest(unittest.TestCase):
+    """앞 기간의 클릭당 매출을 반쯤 보태 표본이 적은 키워드를 덜 잘못 판정."""
+
+    def test_history_rescues_unlucky_keyword(self):
+        s = Settings(margin=25)
+        def mk(**extra):
+            good = Item(id="g", name="g", level="keyword", campaign="c", adgroup="a", clk=1000, cost=100000,
+                        sales=500000, conv=5)
+            unlucky = Item(id="u", name="u", level="keyword", campaign="c", adgroup="a", clk=60, cost=6000,
+                           sales=0, conv=0, extra=dict(extra))
+            analyze([good, unlucky], s)
+            return unlucky
+        self.assertEqual(mk().verdict, "중단 검토")                                   # 이번 4주만 보면 끄기
+        u = mk(histClk=120, histSales=120000)                                         # 앞 4주엔 잘 팔림
+        self.assertIn(u.verdict, ("유지", "증액", "감액"))
+        self.assertEqual(u.profit, -6000)                                              # 보여주는 이익은 이번 기간 그대로
+
+    def test_report_attaches_previous_period(self):
+        api = FakeAPI()
+        rep = build_report(api, {"id": "111", "name": "샵1"}, Settings(margin=25), dt.date(2026, 11, 30))
+        self.assertTrue(rep["items"])
+        self.assertFalse([d for d in rep.get("diagnostics", []) if "지난 기간" in d])
+
+
 if __name__ == "__main__":
     unittest.main()
