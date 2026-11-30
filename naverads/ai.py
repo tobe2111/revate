@@ -8,6 +8,8 @@ from __future__ import annotations
 import json
 import os
 
+from numcheck import unknown_numbers
+
 MODEL = os.environ.get("AI_MODEL", "").strip() or "claude-opus-5-5"
 
 SYSTEM = """당신은 한국 온라인 광고 대행사의 시니어 퍼포먼스 마케터입니다.
@@ -59,31 +61,46 @@ def _fallback_args() -> dict:
 
 
 def write_comment(report: dict) -> str | None:
+    """코멘트를 쓰고, 데이터에 없는 금액·비율이 있으면 한 번 고쳐 쓰게 합니다.
+    그래도 틀리면 None (→ 규칙 기반 요약을 대신 보냄)."""
     if not os.environ.get("ANTHROPIC_API_KEY"):
         return None
     try:
         import anthropic
     except ImportError:
         return None
+    payload = _payload(report)
+    messages = [{
+        "role": "user",
+        "content": "아래는 한 광고주의 네이버 검색광고 최근 성과 분석 데이터입니다. "
+                   "사장님께 보낼 코멘트를 써주세요.\n\n" + json.dumps(payload, ensure_ascii=False),
+    }]
     try:
         client = anthropic.Anthropic()
-        resp = client.beta.messages.create(
-            model=MODEL,
-            max_tokens=4000,
-            output_config={"effort": "medium"},
-            system=SYSTEM,
-            **_fallback_args(),
-            messages=[{
-                "role": "user",
-                "content": "아래는 한 광고주의 네이버 검색광고 최근 성과 분석 데이터입니다. "
-                           "사장님께 보낼 코멘트를 써주세요.\n\n"
-                           + json.dumps(_payload(report), ensure_ascii=False),
-            }],
-        )
-        if resp.stop_reason == "refusal":
-            return None
-        text = "".join(b.text for b in resp.content if b.type == "text").strip()
-        return text or None
+        for attempt in range(2):
+            resp = client.beta.messages.create(
+                model=MODEL,
+                max_tokens=4000,
+                output_config={"effort": "medium"},
+                system=SYSTEM,
+                **_fallback_args(),
+                messages=messages,
+            )
+            if resp.stop_reason == "refusal":
+                return None
+            text = "".join(b.text for b in resp.content if b.type == "text").strip()
+            if not text:
+                return None
+            bad = unknown_numbers(text, payload)
+            if not bad:
+                return text
+            print(f"  AI 코멘트 숫자 확인 실패 {len(bad)}건 (시도 {attempt + 1})", flush=True)
+            messages += [
+                {"role": "assistant", "content": resp.content},
+                {"role": "user", "content": "다음 숫자는 주어진 데이터에서 찾을 수 없습니다: " + ", ".join(bad[:10])
+                 + ". 데이터에 있는 숫자만 그대로 쓰도록 코멘트 전체를 다시 써주세요. 확실하지 않은 숫자는 빼세요."},
+            ]
+        return None
     except anthropic.APIError as e:
         print(f"  AI 코멘트 실패: {type(e).__name__}", flush=True)
         return None

@@ -23,6 +23,7 @@
 from __future__ import annotations
 
 import datetime as dt
+import html
 import json
 import os
 import sys
@@ -173,7 +174,7 @@ def main() -> None:
     if mailer and report_to and mode == "send":
         try:
             body = summary + (f"\n\n관리 화면: {dash.url}/super/ads" if dash else "")
-            mailer.send(message(report_to, f"[광고 리포트 결과] {today}", f"<pre>{body}</pre>", body), [report_to])
+            mailer.send(message(report_to, f"[광고 리포트 결과] {today}", f"<pre>{html.escape(body)}</pre>", body), [report_to])
         except Exception as e:
             log(f"보고 메일 실패 {type(e).__name__}")
     if mailer:
@@ -193,5 +194,36 @@ def _items(report: dict):
     return out
 
 
+def notify_crash(err: BaseException) -> None:
+    """실행이 도중에 멈추면 대표님께 바로 알립니다 (고객 정보는 넣지 않음)."""
+    to = os.environ.get("REPORT_TO", "").strip()
+    user, pw = os.environ.get("SMTP_USER", "").strip(), os.environ.get("SMTP_PASS", "").strip()
+    if not (to and user and pw) or os.environ.get("MODE", "send") == "dry-run":
+        return
+    run_url = ""
+    if os.environ.get("GITHUB_RUN_ID"):
+        run_url = (f"{os.environ.get('GITHUB_SERVER_URL', 'https://github.com')}/"
+                   f"{os.environ.get('GITHUB_REPOSITORY', '')}/actions/runs/{os.environ['GITHUB_RUN_ID']}")
+    body = (f"오늘 아침 네이버 광고 리포트가 중간에 멈췄습니다.\n\n오류: {type(err).__name__}: {str(err)[:300]}\n"
+            + (f"\n실행 기록: {run_url}\n" if run_url else "")
+            + "\n고객사에 메일이 일부만 나갔거나 하나도 안 나갔을 수 있습니다. "
+              "원인을 고친 뒤 Actions 에서 send 로 다시 실행하면 아직 안 보낸 날만 보냅니다.")
+    try:
+        m = Mailer(user, pw)
+        m.send(message(to, f"[광고 리포트 실패] {dt.datetime.now(KST):%m월 %d일} 자동 실행이 멈췄습니다",
+                       f"<pre>{html.escape(body)}</pre>", body), [to])
+        m.close()
+    except Exception as e:
+        log(f"실패 알림 메일도 보내지 못함 {type(e).__name__}")
+
+
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except SystemExit as e:
+        if e.code not in (0, None):
+            notify_crash(RuntimeError(str(e.code)))
+        raise
+    except Exception as e:
+        notify_crash(e)
+        raise

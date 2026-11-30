@@ -23,6 +23,7 @@ from analyze import Item, Settings, analyze, evaluate, rule_summary  # noqa: E40
 from collect import build_report                                      # noqa: E402
 from mailer import build_html, build_text                             # noqa: E402
 from naver_api import NaverAds, signature, to_num                     # noqa: E402
+from numcheck import unknown_numbers                                  # noqa: E402
 
 
 class FakeAPI(NaverAds):
@@ -241,6 +242,60 @@ class AlertTest(unittest.TestCase):
         self.assertTrue(any("비즈머니" in a["title"] for a in rep["alerts"]))   # 가짜 잔액 15,000원
         self.assertIn("비즈머니", build_html(rep, "https://x", ["a"]))
         self.assertIn("비즈머니", build_text(rep, "https://x", ["a"]))
+
+
+class NumberCheckTest(unittest.TestCase):
+    data = {"합계": {"cost": 421500, "sales": 1300000, "roas": 3.084}, "손익분기ROAS": 4.0, "어제": {"cost": 30107}}
+
+    def test_accepts_real_numbers(self):
+        text = ("광고비 421,500원, 전환매출 약 130만 원으로 ROAS 308%입니다. 손익분기 400%보다 낮습니다. "
+                "어제는 3만 원을 썼습니다. 입찰가를 20% 낮추세요.")
+        self.assertEqual(unknown_numbers(text, self.data), [])
+
+    def test_flags_made_up_numbers(self):
+        bad = unknown_numbers("광고비 999,000원, ROAS 512%입니다.", self.data)
+        self.assertEqual(bad, ["999,000원", "512%"])
+
+    def test_difference_allowed(self):
+        self.assertEqual(unknown_numbers("매출이 광고비보다 878,500원 많습니다.", self.data), [])
+
+
+class AICommentTest(unittest.TestCase):
+    """실제 API 대신 가짜 클라이언트로 '틀린 숫자 → 다시 쓰기' 흐름을 확인."""
+
+    def run_with(self, replies):
+        import types
+        from unittest import mock
+        import ai
+        calls = []
+
+        class Block:
+            def __init__(self, t): self.type, self.text = "text", t
+
+        def create(**kw):
+            calls.append(kw["messages"])
+            return types.SimpleNamespace(stop_reason="end_turn", content=[Block(replies[len(calls) - 1])])
+
+        fake = types.SimpleNamespace(beta=types.SimpleNamespace(messages=types.SimpleNamespace(create=create)))
+        rep = build_report(FakeAPI(), {"id": "1", "name": "샵"}, Settings(), dt.date(2026, 11, 30))
+        with mock.patch.dict("os.environ", {"ANTHROPIC_API_KEY": "x"}), \
+                mock.patch("anthropic.Anthropic", return_value=fake):
+            return ai.write_comment(rep), calls
+
+    def test_good_first_try(self):
+        text, calls = self.run_with(["좋습니다. 입찰가를 20% 낮추세요."])
+        self.assertEqual(len(calls), 1)
+        self.assertTrue(text.startswith("좋습니다"))
+
+    def test_retry_then_ok(self):
+        text, calls = self.run_with(["광고비 7,777,777원", "광고비는 데이터대로 확인하세요."])
+        self.assertEqual(len(calls), 2)
+        self.assertIn("7,777,777원", calls[1][-1]["content"])
+        self.assertEqual(text, "광고비는 데이터대로 확인하세요.")
+
+    def test_still_wrong_falls_back(self):
+        text, _ = self.run_with(["광고비 7,777,777원", "광고비 8,888,888원"])
+        self.assertIsNone(text)
 
 
 if __name__ == "__main__":
