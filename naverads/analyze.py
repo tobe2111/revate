@@ -18,6 +18,8 @@ VERDICT_ACTION = {
     "중단 검토": "광고 끄기(OFF) 검토",
     "판단 보류": "데이터가 더 쌓이면 판단",
 }
+MIN_WORKABLE_CPC = 100     # 클릭당 이익이 이 이상이면 입찰가를 낮춰 살릴 수 있다고 봄 (최소 입찰가 70원)
+TARGET_CPC_SHARE = 0.75    # 목표 클릭 단가 = 클릭당 이익의 75% (나머지가 남는 돈)
 VERDICT_ORDER = ["중단 검토", "감액", "증액", "유지", "판단 보류"]
 
 
@@ -271,6 +273,13 @@ def shrink_and_judge(items: list[Item], s: Settings) -> None:
         it.real_roas = v_hat * it.clk / it.cost
         before = it.verdict
         it.verdict = judge(it, s)
+        # 클릭 1번이 벌어오는 이익(보정값). 이게 최소 입찰가로도 남는 수준이면 '끄기'보다 '입찰가 낮추기'가 낫다.
+        vpc = v_hat * s.margin_for(it) / 100
+        it.extra["vpc"] = vpc
+        if it.verdict == "중단 검토" and it.level == "keyword" and vpc >= MIN_WORKABLE_CPC:
+            it.verdict = "감액"
+            it.note = (it.note + " · " if it.note else "") + (
+                f"끄기보다 입찰가를 낮추는 게 나음 (클릭당 남길 수 있는 돈 약 {round(vpc):,}원)")
         it.action = s.action_text(it.verdict)
         if before != it.verdict and abs(it.real_roas - raw) > 0.05:
             it.note = (it.note + " · " if it.note else "") + f"표본 보정 (실측 {pct(raw)} → 보정 {pct(it.real_roas)})"

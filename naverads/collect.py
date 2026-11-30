@@ -6,7 +6,7 @@ import datetime as dt
 
 from alerts import find_alerts
 from ai import suggest_ad_copy
-from analyze import Item, Settings, analyze, evaluate, judge_efficiency, won
+from analyze import TARGET_CPC_SHARE, Item, Settings, analyze, evaluate, judge_efficiency, won
 from insights import (breakdown_rows, low_ctr_ads, negative_candidates, parse_search_terms,
                       segment_insights, weekday_rows)
 from conversions import BASIS_NAMES, aggregate, parse_rows as parse_conv, trustworthy
@@ -18,7 +18,11 @@ from tracking import assess
 
 KEYWORD_CAMPAIGN_TYPES = {"WEB_SITE", "POWER_CONTENTS", "BRAND_SEARCH", "PLACE"}
 PERIOD_DAYS = 14          # 판정에 쓰는 기간 (14일)
-LAG_DAYS = 2              # 전환이 늦게 잡히는 기간 — 판정에서 뺄 최근 일수
+LAG_DAYS = 2              # 전환이 늦게 잡히는 최근 일수
+# 전환 지연을 다루는 방법 (시뮬레이션으로 비교해 'correct' 를 기본으로 정함 — naverads/SIMULATION.md)
+#   correct: 최근 2일도 쓰되, 그 계정에서 최근 며칠 클릭당 매출이 평소보다 덜 잡힌 비율만큼 보정
+#   exclude: 최근 2일을 판정에서 뺌   none: 아무것도 안 함
+LAG_MODE = "correct"
 SEARCH_TERM_DAYS = 3      # 검색어 보고서를 볼 최근 일수
 TABLE_LIMIT = 300         # 보고서에 담을 최대 줄 수 (광고비 큰 순)
 
@@ -45,6 +49,31 @@ def _has_activity(it: Item) -> bool:
 def daily_profit(cost: float, sales: float, s: Settings) -> float:
     cost = cost * (1.1 if s.vat else 1)
     return sales * (1 - s.organic / 100) * (1 - s.refund / 100) * (s.margin / 100) - cost
+
+
+def lag_correction(api, cid: str, camp_ids: list[str], since: dt.date, until: dt.date, recent: int, conv) -> dict:
+    """최근 며칠은 전환이 덜 잡혀 있으므로, 그 계정에서 '최근 클릭당 매출 ÷ 평소 클릭당 매출'(완성도)을 재서
+    최근 매출을 그만큼 키운 것으로 봅니다. 계정 전체 배율(factor)을 돌려줌. 클릭이 적으면 보정하지 않음."""
+    r_start = until - dt.timedelta(days=recent - 1)
+    old_end = r_start - dt.timedelta(days=1)
+    o = api.stats(cid, camp_ids, since.isoformat(), old_end.isoformat())
+    r = api.stats(cid, camp_ids, r_start.isoformat(), until.isoformat())
+    oc = sum(to_num(v.get("clkCnt")) for v in o.values())
+    rc = sum(to_num(v.get("clkCnt")) for v in r.values())
+    if conv.basis != "all":
+        days_of = lambda a, b: [(a + dt.timedelta(days=i)).isoformat() for i in range((b - a).days + 1)]
+        os_ = sum(conv.by_date.get(x, {}).get(conv.basis, {}).get("sales", 0) for x in days_of(since, old_end))
+        rs = sum(conv.by_date.get(x, {}).get(conv.basis, {}).get("sales", 0) for x in days_of(r_start, until))
+    else:
+        os_ = sum(to_num(v.get("convAmt")) for v in o.values())
+        rs = sum(to_num(v.get("convAmt")) for v in r.values())
+    info = {"factor": 1.0, "completeness": 1.0, "recentDays": recent}
+    if rc < 100 or oc <= 0 or os_ <= 0:
+        return info
+    c = max(0.4, min(1.0, (rs / rc) / (os_ / oc)))
+    info["completeness"] = round(c, 3)
+    info["factor"] = round((os_ + rs / c) / (os_ + rs), 4) if os_ + rs > 0 else 1.0
+    return info
 
 
 class ConvBasis:
@@ -180,6 +209,17 @@ def suggest_bids(api: NaverAds, cid: str, items: list[Item], s: Settings) -> Non
             est = {}
     for it in cands:
         lo, hi = it.bid * 0.7, it.bid * 1.3
+        vpc = it.extra.get("vpc")
+        if vpc and it.clk >= 10 and it.cost > 0:
+            # 공식: 목표 클릭 단가 = 클릭당 이익 × 75%. 지금 클릭 단가와의 비율만큼 입찰가를 옮김 (판정 방향, ±30%)
+            cur_cpc = it.cost / it.clk
+            target = vpc * TARGET_CPC_SHARE
+            f = target / cur_cpc
+            f = max(0.7, min(0.95, f)) if it.verdict == "감액" else max(1.05, min(1.3, f))
+            it.suggested_bid = _round10(it.bid * f)
+            it.note = (it.note + " · " if it.note else "") + (
+                f"클릭당 남는 돈 약 {round(vpc):,}원 → 목표 클릭 단가 {round(target):,}원 (지금 {round(cur_cpc):,}원)")
+            continue
         if it.id in est:
             target = est[it.id]
             if it.verdict == "감액" and target < it.bid:
@@ -352,7 +392,9 @@ def build_report(api: NaverAds, client: dict, s: Settings, today: dt.date, *,
     cid = client["id"]
     # 전환은 클릭 뒤 며칠 늦게 잡히므로, 매일 리포트의 '판정'은 최근 LAG_DAYS 일을 빼고 봅니다.
     # (일별 추이·어제 숫자는 어제까지 그대로 보여주고, 아직 덜 잡힌 날은 partial 로 표시)
-    lag = LAG_DAYS if (kind == "daily" and until is None) else 0
+    fresh = kind == "daily" and until is None
+    lag = LAG_DAYS if (fresh and LAG_MODE == "exclude") else 0
+    recent_days = LAG_DAYS if (fresh and LAG_MODE == "correct") else 0
     last_day = until or today - dt.timedelta(days=1)
     until = last_day - dt.timedelta(days=lag)
     since = since or until - dt.timedelta(days=PERIOD_DAYS - 1)
@@ -424,12 +466,23 @@ def build_report(api: NaverAds, client: dict, s: Settings, today: dt.date, *,
     items = [it for it in (_fill(i, st.get(i.id)) for i in targets) if _has_activity(it)]
     conv = ConvBasis(api, cid, s, since, until, last_day, kind, diagnostics)
     conv.apply_items(items)
+    lag_info = None
+    if recent_days and camp_name:
+        lag_info = lag_correction(api, cid, list(camp_name), since, until, recent_days, conv)
+        if lag_info["factor"] > 1:
+            for it in items:
+                it.sales *= lag_info["factor"]
+                it.conv *= lag_info["factor"]
     result = analyze(items, s)
 
     # 캠페인별
     cst = api.stats(cid, list(camp_name), d(since), d(until)) if camp_name else {}
     camp_items = [_fill(Item(id=k, name=v, level="campaign", campaign=v), cst.get(k)) for k, v in camp_name.items()]
     conv.apply_items(camp_items)
+    if lag_info and lag_info["factor"] > 1:
+        for c in camp_items:
+            c.sales *= lag_info["factor"]
+            c.conv *= lag_info["factor"]
     camp_items = [evaluate(c, s) for c in camp_items]
     camp_items = sorted([c for c in camp_items if _has_activity(c)], key=lambda c: c.cost, reverse=True)
 
@@ -445,7 +498,7 @@ def build_report(api: NaverAds, client: dict, s: Settings, today: dt.date, *,
         conv_n, sales = conv.for_date(d(day), conv_n, sales)
         daily.append({"date": d(day), "cost": round(cost * (1.1 if s.vat else 1)), "sales": round(sales),
                       "clk": round(clk), "conv": round(conv_n, 1), "profit": round(daily_profit(cost, sales, s)),
-                      **({"partial": True} if day > until else {})})
+                      **({"partial": True} if day > last_day - dt.timedelta(days=LAG_DAYS) and kind == "daily" else {})})
     yesterday = daily[-1] if daily else {"cost": 0, "sales": 0, "clk": 0, "profit": 0}
 
     # 새 키워드 추천: 잘 되는 키워드를 힌트로 연관 키워드 조회
@@ -502,6 +555,7 @@ def build_report(api: NaverAds, client: dict, s: Settings, today: dt.date, *,
         "kind": kind,
         "period": {"since": d(since), "until": d(until), "days": days, "lagDays": lag},
         "convBasis": {"basis": conv.basis, "name": BASIS_NAMES[conv.basis]},
+        **({"lagCorrection": lag_info} if lag_info else {}),
         "settings": {"margin": s.margin, "organic": s.organic, "minClicks": s.min_clicks, "vat": s.vat,
                      "upRatio": s.up_ratio, "downRatio": s.down_ratio, "step": s.step},
         **result,

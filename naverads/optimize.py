@@ -12,7 +12,7 @@ from analyze import Item, Settings, evaluate, pct, won
 from naver_api import NaverAdsError, to_num
 
 BID_GRID = (0.7, 0.85, 1.0, 1.15, 1.3)
-MAX_BID_OPT = 15          # 고객사당 입찰가 최적화할 키워드 수 (호출 수 제한)
+MAX_BID_OPT = 60          # 고객사당 입찰가 최적화할 키워드 수 (호출 수 제한)
 LOW_QI = 3                # 품질지수(1~7 막대) 이 이하면 낮음
 BUDGET_STOP_HOUR = 21     # 이 시각 전에 광고가 멈췄으면 '예산 소진'
 
@@ -34,7 +34,7 @@ def value_per_click(it: Item, s: Settings) -> float:
 def optimize_bids(api, cid: str, items: list[Item], s: Settings, diagnostics: list[str]) -> int:
     """입찰가별 예상 클릭·비용(네이버 추정)으로 '예상 이익 = 클릭 × 클릭당 이익 − 비용'이 가장 큰 입찰가를 고릅니다.
     한 번에 ±30% 안에서만. 고른 개수를 돌려줍니다."""
-    cands = sorted([it for it in items if it.level == "keyword" and it.bid > 0 and it.clk >= 20
+    cands = sorted([it for it in items if it.level == "keyword" and it.bid > 0 and it.clk >= 10
                     and it.verdict in ("증액", "유지", "감액")], key=lambda i: i.cost, reverse=True)[:MAX_BID_OPT]
     n = 0
     for it in cands:
@@ -49,22 +49,25 @@ def optimize_bids(api, cid: str, items: list[Item], s: Settings, diagnostics: li
         rows = [e for e in est if e["bid"] > 0 and e["clicks"] >= 0]
         if len(rows) < 3:
             continue
-        # 판정과 같은 방향에서만 고름 (증액인데 내리라고 하면 헷갈림)
-        if it.verdict == "증액":
-            rows = [e for e in rows if e["bid"] >= it.bid * 0.99]
-        elif it.verdict == "감액":
-            rows = [e for e in rows if e["bid"] <= it.bid * 1.01]
-        if len(rows) < 2:
-            continue
         best = max(rows, key=lambda e: e["clicks"] * vpc - e["cost"] * (1.1 if s.vat else 1))
         cur = min(rows, key=lambda e: abs(e["bid"] - it.bid))
         gain = (best["clicks"] * vpc - best["cost"]) - (cur["clicks"] * vpc - cur["cost"])
         it.extra["maxCpc"] = round(vpc)
         if abs(best["bid"] - it.bid) / it.bid >= 0.05 and gain > 0:
+            # 판정 이름을 실제로 움직일 방향에 맞춤 (이익이 나도 낮추면 더 남으면 '감액')
+            up = best["bid"] > it.bid
+            if up and it.verdict != "증액":
+                it.verdict = "증액"
+            elif not up and it.verdict != "감액":
+                was_good = it.verdict in ("증액", "유지")
+                it.verdict = "감액"
+                if was_good:
+                    it.note = (it.note + " · " if it.note else "") + "이익은 나지만 입찰가를 낮추면 더 남음"
             it.suggested_bid = best["bid"]
             it.action = f"입찰가 {round(it.bid):,}원 → {round(best['bid']):,}원"
             it.note = (it.note + " · " if it.note else "") + (
                 f"예상 이익이 가장 큰 입찰가 (네이버 추정 기준 약 {won(gain)} 더 남음, 손익분기 클릭 단가 {won(vpc)})")
+            it.extra["optimized"] = True
             n += 1
     if cands and not n:
         diagnostics.append("입찰가 최적화: 네이버 예상치로 바꿀 만한 키워드 없음")

@@ -1,0 +1,368 @@
+#!/usr/bin/env python3
+"""가상 네이버 검색광고 시장에서 우리 추천을 12주 돌려 보는 시뮬레이션.
+
+정답(키워드마다 실제 구매율·객단가·경쟁 강도·회원가입 비율)을 정해 두고, 시스템에는
+네이버가 주는 것과 같은 형태의 데이터만 보여 줍니다(전환은 며칠 늦게 잡히고, 회원가입이 섞이고,
+클릭이 적으면 운이 큼). 매주 월요일 아침 추천을 '운영사가 전부 승인했다'고 보고 반영합니다.
+
+비교
+  A 그대로      — 아무것도 바꾸지 않음
+  B 추천 적용    — 지금 시스템 그대로 (구매 전환만·지연 보정·통계 보정·입찰 최적화)
+  C 단순 규칙    — 정확도 장치를 뺀 버전 (모든 전환·지연 보정 없음·통계 보정 없음)
+  D 정답 최적    — 정답을 아는 사람이 키워드마다 이익이 가장 큰 입찰가로 둔 경우 (이론상 최대)
+실행: python naverads/simulate.py [시드 수]
+주의: 시장 모형은 가정입니다. 실제 계정 성과를 보장하지 않습니다. 추천 로직이 '이런 상황에서
+      제대로 움직이는지'를 확인하는 도구입니다.
+"""
+
+from __future__ import annotations
+
+import datetime as dt
+import math
+import random
+import sys
+from dataclasses import dataclass, field
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+import collect                                   # noqa: E402
+from analyze import Settings                     # noqa: E402
+from naver_api import NaverAds                   # noqa: E402
+
+LAG_CURVE = (0.55, 0.25, 0.12, 0.08)             # 구매가 클릭한 날로부터 0·1·2·3일 뒤에 잡히는 비율
+MARGIN = 0.25
+START = dt.date(2026, 9, 7)                      # 월요일
+DAYS = 84
+WARMUP = 28                                      # 첫 4주는 데이터 쌓기 (평가에서 제외)
+
+
+MARKET = {"elasticity": 0.8, "visible_ranks": 10}   # 클릭률 ∝ 순위^-탄력, 이 순위 아래면 노출 1/4
+
+
+@dataclass
+class Kw:
+    id: str
+    name: str
+    group: str
+    camp: str
+    volume: float          # 하루 검색수
+    base_ctr: float        # 1위 클릭률
+    p_buy: float           # 클릭당 구매 확률
+    aov: float             # 객단가
+    q_signup: float        # 클릭당 회원가입(구매 아님) 확률
+    comp: float            # 1위에 필요한 입찰가
+    bid: float
+    paused: bool = False
+    log: dict = field(default_factory=dict)      # 날짜 → {imp, clk, cost, rank, buys:[(lag, amount)], signups}
+
+    def rank(self, bid: float) -> float:
+        r = bid / self.comp
+        return 1.0 if r >= 1 else min(15.0, 1 + (1 - r) * 12)
+
+    def ctr(self, bid: float) -> float:
+        return self.base_ctr * (1 / self.rank(bid)) ** MARKET["elasticity"]
+
+    def imp_share(self, bid: float) -> float:
+        return 1.0 if self.rank(bid) <= MARKET["visible_ranks"] else 0.25
+
+    def cpc(self, bid: float) -> float:
+        r = min(1.0, bid / self.comp)
+        return bid * (0.7 + 0.2 * r)
+
+    def exp_clicks(self, bid: float) -> float:
+        return self.volume * self.imp_share(bid) * self.ctr(bid)
+
+    def exp_profit(self, bid: float) -> float:
+        return self.exp_clicks(bid) * (self.p_buy * self.aov * MARGIN - self.cpc(bid))
+
+    def best_bid(self) -> float:
+        grid = [b for b in range(70, 6001, 10)]
+        b = max(grid, key=self.exp_profit)
+        return b if self.exp_profit(b) > 0 else 0          # 0 = 끄는 게 정답
+
+
+def make_market(rng: random.Random) -> list[Kw]:
+    kws = []
+    n = 0
+    for c in range(3):
+        camp = f"cmp-{c}"
+        for g in range(3):
+            grp = f"grp-{c}-{g}"
+            for _ in range(rng.randint(3, 6)):
+                n += 1
+                kind = rng.random()
+                p_buy = rng.uniform(0.005, 0.06)
+                q = rng.uniform(0, 0.02) if kind < 0.8 else rng.uniform(0.03, 0.08)   # 20%는 회원가입이 많은 키워드
+                kws.append(Kw(
+                    id=f"nkw-{n}", name=f"키워드{n}", group=grp, camp=camp,
+                    volume=math.exp(rng.uniform(math.log(80), math.log(6000))),
+                    base_ctr=rng.uniform(0.02, 0.08), p_buy=p_buy, aov=rng.uniform(20000, 90000),
+                    q_signup=q, comp=rng.uniform(300, 2500), bid=rng.choice([300, 500, 700, 1000, 1500]),
+                ))
+    return kws
+
+
+def simulate_day(kws: list[Kw], day: dt.date, rng: random.Random) -> None:
+    wk = 1.15 if day.weekday() < 5 else 0.8
+    for k in kws:
+        if k.paused:
+            k.log[day] = {"imp": 0, "clk": 0, "cost": 0.0, "rank": 0, "buys": [], "signups": 0}
+            continue
+        imp = int(rng.gauss(k.volume * wk * k.imp_share(k.bid), math.sqrt(k.volume) + 1))
+        imp = max(0, imp)
+        clk = sum(1 for _ in range(imp) if rng.random() < k.ctr(k.bid)) if imp < 3000 else \
+            max(0, int(rng.gauss(imp * k.ctr(k.bid), math.sqrt(imp * k.ctr(k.bid)) + 1)))
+        buys = []
+        for _ in range(clk):
+            if rng.random() < k.p_buy:
+                lag = rng.choices(range(len(LAG_CURVE)), LAG_CURVE)[0]
+                buys.append((lag, max(1000.0, rng.gauss(k.aov, k.aov * 0.3))))
+        signups = sum(1 for _ in range(clk) if rng.random() < k.q_signup)
+        k.log[day] = {"imp": imp, "clk": clk, "cost": clk * k.cpc(k.bid), "rank": k.rank(k.bid),
+                      "buys": buys, "signups": signups}
+
+
+class SimAPI(NaverAds):
+    """네이버 API 와 같은 모양으로 시뮬레이션 데이터를 돌려줌. now 이전에 '잡힌' 전환만 보임."""
+
+    def __init__(self, kws: list[Kw], now: dt.date, rng: random.Random):
+        super().__init__("k", "s", "0", min_interval=0)
+        self.kws, self.now, self.rng = kws, now, rng
+
+    def campaigns(self, cid):
+        return [{"nccCampaignId": c, "name": f"캠페인{c[-1]}", "campaignTp": "WEB_SITE"}
+                for c in sorted({k.camp for k in self.kws})]
+
+    def adgroups(self, cid, campaign_id):
+        return [{"nccAdgroupId": g, "name": f"그룹{g[-3:]}", "bidAmt": 500}
+                for g in sorted({k.group for k in self.kws if k.camp == campaign_id})]
+
+    def keywords(self, cid, adgroup_id):
+        return [{"nccKeywordId": k.id, "keyword": k.name, "bidAmt": k.bid, "useGroupBidAmt": False,
+                 "userLock": k.paused} for k in self.kws if k.group == adgroup_id and not k.paused]
+
+    def ads(self, cid, adgroup_id):
+        return []
+
+    def _visible(self, day: dt.date, entry: dict) -> tuple[int, float]:
+        seen = [(lag, amt) for lag, amt in entry["buys"] if day + dt.timedelta(days=lag) < self.now]
+        return len(seen), sum(a for _, a in seen)
+
+    def _agg(self, ks: list[Kw], since: str, until: str) -> dict:
+        s, u = dt.date.fromisoformat(since), dt.date.fromisoformat(until)
+        imp = clk = cost = rank_w = conv = sales = 0.0
+        for k in ks:
+            for day, e in k.log.items():
+                if s <= day <= u and day < self.now:
+                    n, amt = self._visible(day, e)
+                    sig = e["signups"] if day + dt.timedelta(days=1) < self.now else 0
+                    imp += e["imp"]; clk += e["clk"]; cost += e["cost"]; rank_w += e["rank"] * e["imp"]
+                    conv += n + sig; sales += amt
+        return {"impCnt": imp, "clkCnt": clk, "salesAmt": round(cost), "ccnt": conv, "convAmt": round(sales),
+                "avgRnk": rank_w / imp if imp else 0}
+
+    def stats(self, cid, ids, since, until, fields=None, chunk=100):
+        out = {}
+        for i in ids:
+            ks = [k for k in self.kws if i in (k.id, k.group, k.camp)]
+            if ks:
+                out[i] = {"id": i, **self._agg(ks, since, until)}
+        return out
+
+    def stats_breakdown(self, *a, **k):
+        return {}
+
+    def stats_breakdown_by_id(self, *a, **k):
+        return {}
+
+    def stat_reports(self, cid, report_tp, days, wait=180.0):
+        if report_tp != "AD_CONVERSION_DETAIL":
+            return {d: [] for d in days}
+        out = {}
+        for ds in days:
+            day = dt.date.fromisoformat(ds)
+            rows = []
+            for k in self.kws:
+                e = k.log.get(day)
+                if not e or day >= self.now:
+                    continue
+                n, amt = self._visible(day, e)
+                ymd = day.strftime("%Y%m%d")
+                if n:
+                    rows.append([ymd, "0", k.camp, k.group, k.id, "-", "ch", "1", "M", "1", "1", str(n), str(round(amt))])
+                if e["signups"] and day + dt.timedelta(days=1) < self.now:
+                    rows.append([ymd, "0", k.camp, k.group, k.id, "-", "ch", "1", "M", "1", "2", str(e["signups"]), "0"])
+            out[ds] = rows
+        return out
+
+    def position_bids(self, cid, targets, device="MOBILE", chunk=50):
+        by = {k.id: k for k in self.kws}
+        out = {}
+        for kid, pos in targets.items():
+            k = by.get(kid)
+            if k:   # rank(b) = 1 + (1 - b/comp)*12 의 역함수, 추정 오차 ±15%
+                out[kid] = max(70, k.comp * (1 - (pos - 1) / 12)) * self.rng.uniform(0.85, 1.15)
+        return out
+
+    def performance(self, cid, keyword_id, bids, device="MOBILE"):
+        k = next((x for x in self.kws if x.id == keyword_id), None)
+        if not k:
+            return []
+        noise = self.rng.uniform(0.85, 1.15)        # 네이버 추정치도 틀림
+        return [{"bid": b, "clicks": k.exp_clicks(b) * 30 * noise, "cost": k.exp_clicks(b) * 30 * noise * k.cpc(b),
+                 "impressions": k.volume * 30} for b in bids]
+
+    def bizmoney(self, cid):
+        return None
+
+    def related_keywords(self, cid, hints):
+        return []
+
+
+def apply_report(kws: list[Kw], rep: dict) -> int:
+    by = {k.id: k for k in kws}
+    n = 0
+    for it in rep["items"]:
+        k = by.get(it["id"])
+        if not k:
+            continue
+        if it["verdict"] == "중단 검토":
+            k.paused = True
+            n += 1
+        elif it["verdict"] in ("증액", "감액") and it.get("suggestedBid"):
+            k.bid = it["suggestedBid"]
+            n += 1
+        elif it["verdict"] in ("증액", "감액"):
+            k.bid = max(70, round(k.bid * (1.2 if it["verdict"] == "증액" else 0.8) / 10) * 10)
+            n += 1
+    return n
+
+
+def true_profit(kws: list[Kw], since: dt.date) -> dict:
+    cost = sales = 0.0
+    for k in kws:
+        for day, e in k.log.items():
+            if day >= since:
+                cost += e["cost"]
+                sales += sum(a for _, a in e["buys"])
+    return {"cost": cost, "sales": sales, "profit": sales * MARGIN - cost}
+
+
+def decision_accuracy(kws: list[Kw], rep: dict) -> dict:
+    """그날 판정이 정답(지금 입찰가에서 키워드의 기대 이익)과 맞았는지."""
+    by = {k.id: k for k in kws}
+    stop = up = stop_ok = up_ok = 0
+    for it in rep["items"]:
+        k = by.get(it["id"])
+        if not k:
+            continue
+        good = k.exp_profit(k.bid) > 0
+        if it["verdict"] == "중단 검토":     # 맞음 = 어떤 입찰가로도 이익이 안 나는 키워드
+            stop += 1
+            stop_ok += k.best_bid() == 0
+        elif it["verdict"] == "증액":
+            up += 1
+            up_ok += good
+    return {"stop": stop, "stop_ok": stop_ok, "up": up, "up_ok": up_ok}
+
+
+ABLATE: dict = {}       # 실험용: {"lag": 0, "shrink": False, "basis": "all", "optimizer": False}
+
+
+def run(seed: int, mode: str) -> dict:
+    rng = random.Random(seed)
+    kws = make_market(rng)
+    if mode == "oracle":
+        for k in kws:
+            b = k.best_bid()
+            k.paused, k.bid = (True, k.bid) if b == 0 else (False, b)
+    sim_rng = random.Random(seed * 7 + 1)
+    acc = {"stop": 0, "stop_ok": 0, "up": 0, "up_ok": 0}
+    applied = 0
+    saved_lag = collect.LAG_DAYS
+    try:
+        saved_mode = collect.LAG_MODE
+        if mode == "simple":
+            collect.LAG_MODE = "none"
+        if mode == "ours" and "lag_mode" in ABLATE:
+            collect.LAG_MODE = ABLATE["lag_mode"]
+        import optimize as _opt
+        saved_max = _opt.MAX_BID_OPT
+        if mode in ("ours", "simple") and ABLATE.get("optimizer") is False:
+            _opt.MAX_BID_OPT = 0
+        for i in range(DAYS):
+            day = START + dt.timedelta(days=i)
+            simulate_day(kws, day, sim_rng)
+            nxt = day + dt.timedelta(days=1)
+            if mode in ("ours", "simple") and nxt.weekday() == 0 and i >= 13:
+                conf = {"margin": MARGIN * 100}
+                if mode == "simple" or (mode == "ours" and ABLATE.get("basis") == "all"):
+                    conf["convBasis"] = "all"
+                s = Settings.from_dict(conf)
+                if mode == "simple" or (mode == "ours" and ABLATE.get("shrink") is False):
+                    s.prior_clicks = 0
+                api = SimAPI(kws, nxt, random.Random(seed * 13 + i))
+                rep = collect.build_report(api, {"id": "0", "name": "sim"}, s, nxt, use_ai=False)
+                if i >= WARMUP - 1:
+                    a = decision_accuracy(kws, rep)
+                    for key in acc:
+                        acc[key] += a[key]
+                applied += apply_report(kws, rep)
+    finally:
+        collect.LAG_DAYS = saved_lag
+        collect.LAG_MODE = saved_mode
+        _opt.MAX_BID_OPT = saved_max
+    res = true_profit(kws, START + dt.timedelta(days=WARMUP))
+    res.update(acc)
+    res["applied"] = applied
+    return res
+
+
+def main_all(seeds: int = 5) -> str:
+    out = []
+    for name, mk in (("시장 1: 순위가 내려가도 클릭이 덜 줄어드는 시장", {"elasticity": 0.8, "visible_ranks": 10}),
+                     ("시장 2: 순위에 민감한 시장 (5위 아래는 거의 안 보임)", {"elasticity": 1.6, "visible_ranks": 5})):
+        MARKET.update(mk)
+        out.append(f"## {name}\n\n" + main(seeds).replace("# 시뮬레이션 결과", "### 결과"))
+    return "\n\n".join(out)
+
+
+def main(seeds: int = 5) -> str:
+    modes = [("baseline", "A 그대로"), ("ours", "B 추천 적용"), ("simple", "C 단순 규칙"), ("oracle", "D 정답 최적")]
+    agg = {m: {"profit": 0.0, "cost": 0.0, "sales": 0.0, "stop": 0, "stop_ok": 0, "up": 0, "up_ok": 0, "applied": 0}
+           for m, _ in modes}
+    per_seed = []
+    for seed in range(1, seeds + 1):
+        row = {}
+        for m, _ in modes:
+            r = run(seed, m)
+            row[m] = r["profit"]
+            for k in agg[m]:
+                agg[m][k] += r[k]
+        per_seed.append(row)
+    n = seeds
+    base, best = agg["baseline"]["profit"] / n, agg["oracle"]["profit"] / n
+    lines = [f"# 시뮬레이션 결과 (시드 {n}개 평균, 마지막 {DAYS - WARMUP}일 실제 이익 기준)", "",
+             "| 경우 | 광고비 | 실제 매출 | 실제 이익 | 그대로 대비 | 정답 최적 대비 |", "|---|---:|---:|---:|---:|---:|"]
+    for m, name in modes:
+        a = agg[m]
+        p = a["profit"] / n
+        lines.append(f"| {name} | {a['cost'] / n:,.0f}원 | {a['sales'] / n:,.0f}원 | {p:,.0f}원 | "
+                     f"{(p - base):+,.0f}원 | {(p - base) / (best - base) * 100 if best != base else 0:.0f}% |")
+    lines += ["", "## 판정 정확도 (4주차 이후 매주 판정 합계)", "",
+              "| 경우 | '중단 검토'가 맞은 비율 | '증액'이 맞은 비율 | 적용한 조치 수 |", "|---|---:|---:|---:|"]
+    for m, name in modes[1:3]:
+        a = agg[m]
+        sp = f"{a['stop_ok'] / a['stop'] * 100:.0f}% ({a['stop_ok']}/{a['stop']})" if a["stop"] else "-"
+        up = f"{a['up_ok'] / a['up'] * 100:.0f}% ({a['up_ok']}/{a['up']})" if a["up"] else "-"
+        lines.append(f"| {name} | {sp} | {up} | {a['applied']} |")
+    lines += ["", "## 시드별 실제 이익", "", "| 시드 | " + " | ".join(nm for _, nm in modes) + " |",
+              "|---|" + "---:|" * len(modes)]
+    for i, row in enumerate(per_seed, 1):
+        lines.append(f"| {i} | " + " | ".join(f"{row[m]:,.0f}" for m, _ in modes) + " |")
+    return "\n".join(lines)
+
+
+if __name__ == "__main__":
+    print(main_all(int(sys.argv[1]) if len(sys.argv) > 1 else 5))

@@ -280,21 +280,22 @@ class ReportTest(unittest.TestCase):
         self.rep = build_report(self.api, {"id": "111", "name": "샵1"}, Settings(margin=25), dt.date(2026, 11, 30))
 
     def test_period(self):
-        # 판정은 전환이 늦게 잡히는 최근 2일을 빼고, 일별 추이는 어제까지
-        self.assertEqual(self.rep["period"], {"since": "2026-11-14", "until": "2026-11-27", "days": 14, "lagDays": 2})
+        # 판정은 어제까지 14일 (최근 2일의 전환 지연은 계정 데이터로 보정), 최근 2일은 '집계 중' 표시
+        self.assertEqual(self.rep["period"], {"since": "2026-11-16", "until": "2026-11-29", "days": 14, "lagDays": 0})
         self.assertEqual(len(self.rep["daily"]), 14)
         self.assertEqual(self.rep["daily"][-1]["date"], "2026-11-29")
         self.assertEqual([r.get("partial", False) for r in self.rep["daily"][-3:]], [False, True, True])
+        self.assertIn("lagCorrection", self.rep)
 
     def test_items_and_verdicts(self):
         v = {i["id"]: i["verdict"] for i in self.rep["items"]}
-        self.assertEqual(v["kw-good"], "증액")          # 900%
+        self.assertEqual(v["kw-good"], "감액")          # 900% 로 이익이지만, 입찰가별 예상치상 낮추면 더 남음
         self.assertEqual(v["kw-bad"], "중단 검토")      # 매출 0, 클릭 300
         self.assertEqual(v["kw-small"], "판단 보류")    # 클릭 3
         self.assertEqual(v["grp-2"], "감액")            # 쇼핑: 333%
         self.assertNotIn("kw-none", v)                  # 노출 0 은 제외
         good = next(i for i in self.rep["items"] if i["id"] == "kw-good")
-        self.assertIn("순위 올릴 여지", good["note"])
+        self.assertIn("이익은 나지만 입찰가를 낮추면 더 남음", good["note"])
         self.assertEqual(good["bid"], 700)
         self.assertEqual(self.rep["items"][0]["id"], "kw-bad")   # 광고비 큰 순
 
@@ -741,7 +742,7 @@ class ConversionBasisTest(unittest.TestCase):
         self.assertEqual(rep["convBasis"]["basis"], "purchase")
         good = next(i for i in rep["items"] if i["id"] == "kw-good")
         self.assertEqual((good["conv"], good["sales"]), (20, 900000))       # 회원가입 5건은 빠짐
-        self.assertEqual(api.report_days["AD_CONVERSION_DETAIL"][0], "2026-11-14")
+        self.assertEqual(api.report_days["AD_CONVERSION_DETAIL"][0], "2026-11-16")
         self.assertEqual(api.report_days["AD_CONVERSION_DETAIL"][-1], "2026-11-29")
         self.assertEqual(api.report_days["EXPKEYWORD"], ["2026-11-29", "2026-11-28", "2026-11-27"])
 
@@ -796,11 +797,11 @@ class BidSuggestionTest(unittest.TestCase):
     def test_suggested_bids(self):
         api = FakeAPI()
         rep = build_report(api, {"id": "1", "name": "샵"}, Settings(), dt.date(2026, 11, 30))
-        good = next(i for i in rep["items"] if i["id"] == "kw-good")       # 증액, 평균 4.2위, 입찰가 700
-        self.assertEqual(api.pos_targets, {"kw-good": 2})
-        self.assertEqual(good["suggestedBid"], 900)                        # 2위 예상 900원 (+30% 이내 910)
-        self.assertIn("2위 예상 입찰가 900원", good["note"])
-        self.assertEqual(good["action"], "입찰가 700원 → 900원")
+        good = next(i for i in rep["items"] if i["id"] == "kw-good")       # 입찰가 700
+        # 가짜 '입찰가별 예상'은 낮출수록 클릭당 이익이 커지는 모양 → 최적화가 490원(−30%)을 고름
+        self.assertEqual(good["suggestedBid"], 490)
+        self.assertIn("예상 이익이 가장 큰 입찰가", good["note"])
+        self.assertEqual(good["action"], "입찰가 700원 → 490원")
         bad = next(i for i in rep["items"] if i["id"] == "kw-bad")         # 중단 검토 → 입찰가 추천 없음
         self.assertEqual(bad["suggestedBid"], 0)
 
@@ -875,6 +876,18 @@ class OptimizeTest(unittest.TestCase):
         self.assertIsNone(assign_experiment(mk()[:5], "c1"))
         _, rep = self.rep(experiment=True)
         self.assertNotIn("experiment", rep)          # 가짜 계정은 감액·증액 키워드가 10개 미만
+
+
+class SimulationTest(unittest.TestCase):
+    """가상 시장에서 12주: 추천을 따르면 그대로 두는 것보다 이익이 늘어야 함 (빠른 점검용, 시드 1개)."""
+
+    def test_ours_beats_baseline(self):
+        import simulate
+        base = simulate.run(1, "baseline")["profit"]
+        ours = simulate.run(1, "ours")["profit"]
+        best = simulate.run(1, "oracle")["profit"]
+        self.assertGreater(ours, base)
+        self.assertLessEqual(ours, best * 1.05)
 
 
 class WatchTest(unittest.TestCase):
