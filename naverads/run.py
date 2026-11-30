@@ -42,6 +42,7 @@ from collect import PERIOD_DAYS, add_baseline, build_monthly, build_report, prev
 from mailer import (Mailer, build_html, build_monthly_html, build_monthly_text,  # noqa: E402
                     build_text, message)
 from naver_api import NaverAds, NaverAdsError      # noqa: E402
+from accounts import load_accounts                 # noqa: E402
 
 KST = dt.timezone(dt.timedelta(hours=9))
 
@@ -139,11 +140,13 @@ def main() -> None:
     today = dt.datetime.now(KST).date()
     log(f"시작 — 모드 {mode}, 기준일 {today}")
 
-    api = NaverAds(env("NAVER_API_KEY"), env("NAVER_SECRET_KEY"), env("NAVER_CUSTOMER_ID"))
     try:
-        clients = api.clients()
+        accounts = load_accounts(make=NaverAds)
     except NaverAdsError as e:
-        sys.exit(f"네이버 API 접속 실패 ({e.status}). API 키·비밀키·고객번호(대행사 계정)를 확인해주세요.")
+        sys.exit(f"네이버 API 접속 실패 ({e.status}). API 키·비밀키·고객번호를 확인해주세요.")
+    clients = [{k: c[k] for k in ("id", "name", "loginId")} for c in accounts.clients]
+    for note in accounts.notes:
+        log(note)
     log(f"관리 중인 광고주 {len(clients)}곳")
 
     dash = None
@@ -178,6 +181,7 @@ def main() -> None:
         s = Settings.from_dict(conf)
         client = {**client, "name": conf.get("name") or client["name"]}
         try:
+            api = accounts.api_for(client["id"])
             before = api.calls
             pre_diags: list[str] = []
             # 리포트 판정 기간(어제까지 PERIOD_DAYS 일)과 같은 기간으로 — 기간이 다르면 실매출 비교가 틀어짐

@@ -25,6 +25,7 @@ from analyze import won                                      # noqa: E402
 from mailer import Mailer, message                           # noqa: E402
 from naver_api import NaverAds, NaverAdsError, to_num         # noqa: E402
 from run import KST, Dashboard, env, log                     # noqa: E402
+from accounts import load_accounts                           # noqa: E402
 
 SPIKE_RATIO, SPIKE_MIN = 2.0, 20_000
 STOP_MIN_CLICKS = 20
@@ -79,10 +80,11 @@ def main() -> None:
     today = now.date().isoformat()
     sent_today = set(state.get(today, []))
 
-    api = NaverAds(env("NAVER_API_KEY"), env("NAVER_SECRET_KEY"), env("NAVER_CUSTOMER_ID"))
     dash = Dashboard(env("DASHBOARD_URL"), env("DASHBOARD_TOKEN"))
     try:
-        configs = (dash.sync_clients(api.clients()) or {}).get("clients", {})
+        accounts = load_accounts(make=NaverAds)
+        configs = (dash.sync_clients([{k: c[k] for k in ("id", "name", "loginId")} for c in accounts.clients])
+                   or {}).get("clients", {})
     except (NaverAdsError, RuntimeError) as e:
         sys.exit(f"고객 목록을 못 가져옴: {type(e).__name__}")
     targets = {cid: c for cid, c in configs.items() if c.get("enabled")}
@@ -91,7 +93,7 @@ def main() -> None:
     found: list[tuple[str, dict, dict]] = []
     for n, (cid, conf) in enumerate(targets.items(), 1):
         try:
-            for a in check_client(api, cid, now):
+            for a in check_client(accounts.api_for(cid), cid, now):
                 key = f"{cid}:{a['type']}"
                 if key not in sent_today:
                     found.append((cid, conf, a))

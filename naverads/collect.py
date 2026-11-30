@@ -6,7 +6,7 @@ import datetime as dt
 
 from alerts import find_alerts
 from ai import suggest_ad_copy
-from analyze import (TARGET_CPC_SHARE, Item, Settings, analyze, evaluate, judge_efficiency, rule_summary,
+from analyze import (TARGET_CPC_SHARE, Item, bid_in_range, Settings, analyze, evaluate, judge_efficiency, rule_summary,
                      verdict_summary, won)
 from insights import (breakdown_rows, low_ctr_ads, negative_candidates, parse_search_terms,
                       segment_insights, weekday_rows)
@@ -201,9 +201,6 @@ def build_monthly(api: NaverAds, client: dict, s: Settings, year: int, month: in
     return rep
 
 
-def _round10(v: float) -> float:
-    return max(70.0, round(v / 10) * 10)          # 네이버 최소 입찰가 70원, 10원 단위
-
 
 def suggest_bids(api: NaverAds, cid: str, items: list[Item], s: Settings) -> None:
     """감액·증액 키워드에 구체적인 추천 입찰가를 붙입니다 (한 번에 ±30% 를 넘지 않음).
@@ -231,22 +228,22 @@ def suggest_bids(api: NaverAds, cid: str, items: list[Item], s: Settings) -> Non
             target = vpc * TARGET_CPC_SHARE
             f = target / cur_cpc
             f = max(0.7, min(0.95, f)) if it.verdict == "감액" else max(1.05, min(1.3, f))
-            it.suggested_bid = _round10(it.bid * f)
+            it.suggested_bid = bid_in_range(it.bid, f)
             it.note = (it.note + " · " if it.note else "") + (
                 f"클릭당 남는 돈 약 {round(vpc):,}원 → 목표 클릭 단가 {round(target):,}원 (지금 {round(cur_cpc):,}원)")
             continue
         if it.id in est:
             target = est[it.id]
             if it.verdict == "감액" and target < it.bid:
-                it.suggested_bid = _round10(max(lo, target))
+                it.suggested_bid = bid_in_range(it.bid, max(lo, target) / it.bid)
                 it.note = (it.note + " · " if it.note else "") + f"3위 예상 입찰가 {round(target):,}원 (지금 {round(it.bid):,}원)"
                 continue
             if it.verdict == "증액" and target > it.bid:
-                it.suggested_bid = _round10(min(hi, target))
+                it.suggested_bid = bid_in_range(it.bid, min(hi, target) / it.bid)
                 it.note = (it.note + " · " if it.note else "") + f"{targets[it.id]}위 예상 입찰가 {round(target):,}원"
                 continue
         step = s.step if it.verdict == "증액" else -s.step
-        it.suggested_bid = _round10(it.bid * (1 + step))
+        it.suggested_bid = bid_in_range(it.bid, 1 + step)
     for it in cands:
         if it.suggested_bid and round(it.suggested_bid) == round(it.bid):
             it.suggested_bid = 0          # '80원 → 80원' 처럼 바뀌지 않는 추천은 내지 않음 (최소 입찰가 등)
@@ -257,7 +254,7 @@ def suggest_bids(api: NaverAds, cid: str, items: list[Item], s: Settings) -> Non
 def _extras(api, cid, s, result, daily, camp_name, group_names, product_items, text_ads,
             since: str, until: str, until_date: dt.date, use_ai: bool, diagnostics: list[str],
             campaigns: list[dict] | None = None, conv=None, camp_items=None, do_backtest: bool = False,
-            today: dt.date | None = None) -> dict:
+            today: dt.date | None = None, lag_info: dict | None = None) -> dict:
     """요일·시간대·기기 / 쇼핑 상품 / 광고 문구 / 제외 키워드. 하나가 실패해도 나머지는 계속."""
     profit_mode = result["mode"] == "profit"
     insights: list[dict] = []
@@ -272,13 +269,24 @@ def _extras(api, cid, s, result, daily, camp_name, group_names, product_items, t
 
     # 요일(일별 추이로) · 시간대 · 기기
     breakdown = {"weekday": weekday_rows(daily, s)}
+    # 시간대·기기 통계는 '모든 전환'·보정 전 값 — 키워드 판단과 같은 기준이 되도록 계정 전체 비율로 맞춤
+    seg_scale = 1.0
+    if conv is not None and conv.basis != "all" and conv.window:
+        tot = conv.window["total"]
+        seg_scale = tot[conv.basis]["sales"] / tot["all"]["sales"] if tot["all"]["sales"] else 1.0
+    if lag_info and lag_info["factor"] > 1:
+        seg_scale *= lag_info["factor"]
+
+    def scaled(raw: dict) -> dict:
+        return {k: {**v, "convAmt": to_num(v.get("convAmt")) * seg_scale, "ccnt": to_num(v.get("ccnt")) * seg_scale}
+                for k, v in raw.items()} if seg_scale != 1.0 else raw
     if camp_name:
         hour = soft("시간대 분석", lambda: api.stats_breakdown(cid, list(camp_name), since, until, "hh24"))
         if hour:
-            breakdown["hour"] = breakdown_rows(hour, s, "hour")
+            breakdown["hour"] = breakdown_rows(scaled(hour), s, "hour")
         dev = soft("기기 분석", lambda: api.stats_breakdown(cid, list(camp_name), since, until, "pcMblTp"))
         if dev:
-            breakdown["device"] = breakdown_rows(dev, s, "device")
+            breakdown["device"] = breakdown_rows(scaled(dev), s, "device")
     out["breakdown"] = breakdown
     if profit_mode:
         for k in ("device", "weekday", "hour"):
@@ -295,6 +303,10 @@ def _extras(api, cid, s, result, daily, camp_name, group_names, product_items, t
             items = [it for it in (_fill(p, pst.get(p.id)) for p in product_items) if _has_activity(it)]
             if conv is not None:
                 conv.apply_items(items)
+            if lag_info and lag_info["factor"] > 1:      # 키워드·캠페인과 같은 보정 (최근 며칠 늦게 잡히는 전환)
+                for it in items:
+                    it.sales *= lag_info["factor"]
+                    it.conv *= lag_info["factor"]
             for it in items:
                 evaluate(it, s)
             if not profit_mode:
@@ -565,7 +577,7 @@ def build_report(api: NaverAds, client: dict, s: Settings, today: dt.date, *,
             diagnostics.append("소재 목록 일부를 못 가져옴")
         extra = _extras(api, cid, s, result, daily, camp_name, group_names, product_items, text_ads,
                         d(since), d(until), last_day, use_ai, diagnostics, campaigns=campaigns, conv=conv,
-                        camp_items=camp_items, do_backtest=backtest_today, today=today)
+                        camp_items=camp_items, do_backtest=backtest_today, today=today, lag_info=lag_info)
         try:
             extra["tracking"] = assess(landing_urls, result["mode"] == "profit")
         except Exception as e:  # noqa: BLE001

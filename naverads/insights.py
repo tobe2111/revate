@@ -16,7 +16,7 @@ DEVICE_NAMES = {"P": "PC", "PC": "PC", "M": "모바일", "MOBILE": "모바일", 
 MIN_SHARE = 0.08          # 전체 광고비의 8% 이상 쓰는 구간만 말함
 # 사려는 사람이 아닐 가능성이 큰 검색어 (제외 키워드 후보)
 JUNK_WORDS = ("무료", "공짜", "중고", "알바", "구인", "채용", "하는법", "하는 법", "만드는법", "만들기", "뜻",
-              "도안", "diy", "DIY", "부업", "나눔", "당근", "이벤트 당첨", "재택")
+              "도안", "diy", "DIY", "부업", "나눔", "당근", "이벤트 당첨", "재택", "버리는", "폐기")
 
 
 def _row(key: str, cost: float, clk: float, conv: float, sales: float, s: Settings) -> dict:
@@ -67,7 +67,7 @@ def segment_insights(rows: list[dict], kind: str, s: Settings) -> list[dict]:
     if avg <= 0:
         return []
     be = 1 / (s.margin / 100)
-    label = {"weekday": "요일", "hour": "시간대", "device": "기기"}[kind]
+    label = {"weekday": "요일", "hour": "시간대", "device": "기기", "placement": "노출 지면", "media": "매체", "region": "지역", "age": "연령", "gender": "성별"}[kind]
     fmt = (lambda k: f"{k}요일") if kind == "weekday" else (lambda k: f"{k}시") if kind == "hour" else (lambda k: k)
     weight = lambda r: round(max(0.5, min(1.5, r["roas"] / avg)) * 100)
     bad = [r for r in rows if r["cost"] / total >= MIN_SHARE and r["roas"] < avg * 0.7]

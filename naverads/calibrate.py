@@ -49,10 +49,16 @@ def tune(current: dict | None, actions: list[dict], pooled: list[dict]) -> dict 
     src, scope = (mine, "이 고객사") if len(mine) >= MIN_N else (_measured(pooled), "전체 고객사")
     if len(src) < MIN_N:
         return None
-    # 같은 근거로 매일 또 조정하지 않도록: 지난 조정 뒤 측정된 조치가 5건 더 쌓였을 때만
-    prev_n = int(((current or {}).get("basis") or {}).get("n", 0) or 0)
-    if prev_n and len(src) < prev_n + MIN_N:
-        return None
+    # 같은 근거로 매일 또 조정하지 않도록: 지난 조정 뒤 '새로' 측정된 조치가 5건 쌓였을 때만.
+    # (전엔 120일 창 안의 건수를 비교해, 건수가 일정한 고객사는 첫 조정 뒤 영영 다시 조정되지 않았음)
+    basis = (current or {}).get("basis") or {}
+    last = str(basis.get("lastDoneAt") or "")
+    latest = max((str(a.get("doneAt") or "") for a in src), default="")
+    if last:
+        if sum(1 for a in src if str(a.get("doneAt") or "") > last) < MIN_N:
+            return None
+    elif basis.get("n") and basis.get("scope") == scope and len(src) < int(basis["n"]) + MIN_N:
+        return None             # 예전 형식(날짜 없음) 기준 — 같은 범위끼리만 비교
     new = dict(cur)
     n_cut, r_cut = _rate(src, CUT_ACTIONS)
     n_up, r_up = _rate(src, UP_ACTIONS)
@@ -70,6 +76,6 @@ def tune(current: dict | None, actions: list[dict], pooled: list[dict]) -> dict 
             new["upRatio"] = _clamp("upRatio", cur["upRatio"] + 0.1)
     if all(abs(new[k] - cur[k]) < 1e-9 for k in DEFAULT):
         return None
-    new["basis"] = {"scope": scope, "n": len(src), "cutCount": n_cut, "cutSuccess": round(r_cut, 2),
+    new["basis"] = {"scope": scope, "n": len(src), **({"lastDoneAt": latest} if latest else {}), "cutCount": n_cut, "cutSuccess": round(r_cut, 2),
                     "upCount": n_up, "upSuccess": round(r_up, 2)}
     return new

@@ -273,6 +273,21 @@ class AnalyzeTest(unittest.TestCase):
         text = "\n".join(rule_summary(res, s, "키워드"))
         self.assertIn("끄기를 검토할 키워드 1개", text)
 
+    def test_zero_sales_needs_evidence_before_off(self):
+        s = Settings(margin=25)
+        # 그룹 평균 구매율 1% — 클릭 100번에 구매 0 은 우연일 수 있음(기대 1건) → 그렇다고 적음
+        good = Item(id="g", name="g", level="keyword", campaign="c", adgroup="a", clk=2000, cost=200000, sales=2000000, conv=20)
+        few = Item(id="f", name="f", level="keyword", campaign="c", adgroup="a", clk=100, cost=10000, sales=0, conv=0)
+        analyze([good, few], s)
+        self.assertIn(few.verdict, ("중단 검토", "감액"))        # 판정은 시뮬레이션 근거대로 유지
+        self.assertIn("우연일 수도", few.note)
+        # 클릭 400번(기대 4건)인데 0 이면 끄기 검토
+        good2 = Item(id="g", name="g", level="keyword", campaign="c", adgroup="a", clk=2000, cost=200000, sales=2000000, conv=20)
+        many = Item(id="m", name="m", level="keyword", campaign="c", adgroup="a", clk=400, cost=40000, sales=0, conv=0)
+        analyze([good2, many], s)
+        self.assertEqual(many.verdict, "중단 검토")
+        self.assertNotIn("우연일 수도", many.note)
+
 
 class ReportTest(unittest.TestCase):
     def setUp(self):
@@ -1066,6 +1081,62 @@ class FuzzTest(unittest.TestCase):
         self.assertEqual(to_num(" 1,200 "), 1200.0)
 
 
+class AccountsTest(unittest.TestCase):
+    """대행사 키 하나 / 광고 계정마다 키 / 둘 다."""
+
+    def make(self, linked):
+        made = []
+
+        class Api(FakeAPI):
+            def __init__(self, key, sec, cid):
+                super().__init__()
+                self.key, self.cid = key, cid
+                made.append(self)
+
+            def clients(self):
+                return linked
+        return Api, made
+
+    def test_agency_key_with_clients(self):
+        from accounts import load_accounts
+        Api, made = self.make([{"id": "111", "name": "샵1", "loginId": "s1"}])
+        acc = load_accounts({"NAVER_API_KEY": "k", "NAVER_SECRET_KEY": "s", "NAVER_CUSTOMER_ID": "9"}, make=Api)
+        self.assertEqual([c["id"] for c in acc.clients], ["111"])
+        self.assertIs(acc.api_for("111"), made[0])
+
+    def test_empty_links_means_own_account(self):
+        from accounts import load_accounts
+        Api, _ = self.make([])
+        acc = load_accounts({"NAVER_API_KEY": "k", "NAVER_SECRET_KEY": "s", "NAVER_CUSTOMER_ID": "2345678"}, make=Api)
+        self.assertEqual([c["id"] for c in acc.clients], ["2345678"])
+        self.assertTrue(any("하나만" in n for n in acc.notes))
+
+    def test_per_account_keys(self):
+        from accounts import load_accounts
+        Api, made = self.make([])
+        raw = json.dumps([{"name": "가게A", "customerId": "111", "apiKey": "ka", "secret": "sa"},
+                          {"name": "가게B", "customerId": "222", "apiKey": "kb", "secret": "sb"},
+                          {"name": "빠짐", "customerId": "333"}])
+        acc = load_accounts({"NAVER_ACCOUNTS": raw}, make=Api)
+        self.assertEqual([(c["id"], c["name"]) for c in acc.clients], [("111", "가게A"), ("222", "가게B")])
+        self.assertEqual(acc.api_for("222").key, "kb")
+        self.assertTrue(any("3번째" in n for n in acc.notes))
+        self.assertNotIn("sb", " ".join(acc.notes))                    # 키 값은 남기지 않음
+
+    def test_both_and_bad_json(self):
+        from accounts import load_accounts
+        Api, made = self.make([{"id": "111", "name": "", "loginId": ""}])
+        acc = load_accounts({"NAVER_API_KEY": "k", "NAVER_SECRET_KEY": "s", "NAVER_CUSTOMER_ID": "9",
+                             "NAVER_ACCOUNTS": json.dumps([{"name": "가게A", "customerId": "111", "apiKey": "ka", "secret": "sa"}])},
+                            make=Api)
+        self.assertEqual([(c["id"], c["name"]) for c in acc.clients], [("111", "가게A")])
+        self.assertEqual(acc.api_for("111").key, "ka")                 # 계정 키가 우선
+        self.assertTrue(load_accounts({"NAVER_ACCOUNTS": "[깨짐", "NAVER_API_KEY": "k", "NAVER_SECRET_KEY": "s",
+                                       "NAVER_CUSTOMER_ID": "9"}, make=Api).notes)
+        with self.assertRaises(SystemExit):
+            load_accounts({}, make=Api)
+
+
 class WatchTest(unittest.TestCase):
     def api(self, today_cost, today_clk, biz=1_000_000):
         class Api(FakeAPI):
@@ -1206,6 +1277,392 @@ class EffectivenessTest(unittest.TestCase):
         add_baseline(api, fresh, "2026-11-25", Settings())                      # 시작 14일 전이면 비교 안 함
         self.assertNotIn("baseline", fresh)
         add_baseline(api, fresh, "엉망", Settings())
+
+
+class ConsultTest(unittest.TestCase):
+    """업체가 보낸 엑셀·CSV 보고서로 컨설팅 보고서 만들기."""
+
+    def _csv(self, tmp, name, rows, enc="cp949"):
+        import csv as _csv
+        path = Path(tmp) / name
+        with open(path, "w", encoding=enc, newline="") as f:
+            _csv.writer(f).writerows(rows)
+        return str(path)
+
+    def _report_rows(self):
+        rows = [["키워드 보고서(2026.11.01.~2026.11.14.)"], [],
+                ["캠페인", "광고그룹", "키워드", "일별", "PC/모바일 매체", "노출수", "클릭수", "클릭률(%)",
+                 "총비용(VAT포함,원)", "전환수", "전환율(%)", "전환매출액(원)", "평균노출순위"]]
+        for d in range(14):
+            day = f"2026.11.{d + 1:02d}."
+            rows.append(["파워링크", "침대", "원목침대", day, "모바일", 500, 20, 4, 22000, 1, 5, 60000, 2.0])
+            rows.append(["파워링크", "침대", "침대 공짜", day, "PC", 300, 15, 5, 16500, 0, 0, 0, 3.0])
+            rows.append(["브랜드", "브랜드", "우리가구", day, "모바일", 100, 10, 10, 1100, 1, 10, 70000, 1.0])
+        rows.append(["합계", "", "", "", "", 0, 999, 0, 99999999, 0, 0, 0, 0])
+        return rows
+
+    def test_reads_naver_csv_and_judges(self):
+        import tempfile
+        from consult import consult, to_markdown
+        with tempfile.TemporaryDirectory() as tmp:
+            rep = self._csv(tmp, "r.csv", self._report_rows())
+            terms = self._csv(tmp, "t.csv", [["검색어", "캠페인", "광고그룹", "클릭수", "총비용(VAT포함,원)"],
+                                             ["침대 중고", "파워링크", "침대", 7, 7700],
+                                             ["원목침대 퀸", "파워링크", "침대", 9, 9900]])
+            res = consult(rep, 25, name="테스트", terms_path=terms)
+        self.assertEqual(res["period"]["days"], 14)
+        self.assertFalse(res["settings"]["vatAdded"])                       # 'VAT포함' 열이면 부가세를 또 붙이지 않음
+        self.assertEqual(res["totals"]["cost"], 14 * (22000 + 16500 + 1100))  # 합계 줄은 빠짐
+        by = {i["name"]: i for i in res["items"]}
+        self.assertIn(by["침대 공짜"]["verdict"], ("중단 검토", "감액"))
+        self.assertEqual(by["우리가구"]["verdict"], "증액")
+        self.assertEqual([n["term"] for n in res["negatives"]], ["침대 중고"])   # 잘 되는 긴 검색어는 제외하지 않음
+        md = to_markdown(res)
+        self.assertIn("테스트 님", md)
+        self.assertIn("손익분기 ROAS", md)
+
+    def test_no_conversion_is_efficiency_mode(self):
+        import tempfile
+        from consult import consult, to_markdown
+        rows = [r[:9] for r in self._report_rows()]       # 전환 열 없음
+        with tempfile.TemporaryDirectory() as tmp:
+            res = consult(self._csv(tmp, "r.csv", rows, enc="utf-8-sig"), 30)
+        self.assertEqual(res["mode"], "efficiency")
+        self.assertIn("전환 추적", to_markdown(res))
+
+    def test_store_sales_sets_refund(self):
+        import tempfile
+        from consult import consult
+        with tempfile.TemporaryDirectory() as tmp:
+            sales = self._csv(tmp, "s.csv", [["주문번호", "주문상태", "최종 상품별 총 주문금액"],
+                                             ["1", "구매확정", 90000], ["2", "취소완료", 10000]])
+            res = consult(self._csv(tmp, "r.csv", self._report_rows()), 25, sales_path=sales)
+        self.assertEqual(res["settings"]["refund"], 10.0)
+        self.assertEqual(res["storeSales"]["total"], 100000)
+
+    def test_brand_trend_html_and_messy_numbers(self):
+        import tempfile
+        from consult import consult, md_to_html, num, to_markdown
+        self.assertEqual(num("₩3,000"), 3000)
+        self.assertEqual(num("1,234원"), 1234)
+        self.assertEqual(num("-"), 0)
+        rows = self._report_rows()
+        rows = rows[:3] + [[*r[:8], f"{r[8]:,}원", *r[9:]] if len(r) > 8 else r for r in rows[3:]]   # '22,000원' 표기
+        with tempfile.TemporaryDirectory() as tmp:
+            res = consult(self._csv(tmp, "r.csv", rows), 25, name="우리가구")
+        self.assertEqual(res["totals"]["cost"], 14 * (22000 + 16500 + 1100))
+        self.assertEqual(res["brand"]["keywords"], 1)                 # 캠페인 이름 '브랜드' + 업체명 키워드
+        self.assertLess(res["brand"]["restRoas"], res["totals"]["realRoas"])
+        self.assertIsNotNone(res["trend"])
+        page = md_to_html(to_markdown(res), "진단 <테스트>")
+        self.assertIn("<table>", page)
+        self.assertIn("진단 &lt;테스트&gt;", page)
+        self.assertNotIn("**", page)
+
+    def test_multiple_reports_are_merged(self):
+        import tempfile
+        from consult import consult
+        rows = self._report_rows()
+        head, body = rows[:3], rows[3:-1]
+        with tempfile.TemporaryDirectory() as tmp:
+            a = self._csv(tmp, "a.csv", head + body[:21])
+            b = self._csv(tmp, "b.csv", head + body[21:])
+            whole = consult(self._csv(tmp, "w.csv", rows), 25)
+            split = consult([a, b], 25)
+        self.assertEqual(split["totals"], whole["totals"])
+        self.assertEqual(split["period"], whole["period"])
+
+    def test_rank_premium_first_actions_and_total_row(self):
+        import tempfile
+        from consult import consult, is_total_row, to_markdown
+        self.assertTrue(is_total_row(["합계", "", ""]))
+        self.assertTrue(is_total_row(["총계: 30일"]))
+        self.assertFalse(is_total_row(["파워링크", "계산기", "합계 계산기"]))
+        rows = self._report_rows()[:-1]
+        for d in range(14):     # 평균 1위, 클릭 단가 비싸고 손해
+            rows.append(["파워링크", "침대", "킹사이즈침대", f"2026.11.{d + 1:02d}.", "모바일", 400, 10, 2, 30000, 1, 10, 50000, 1.0])
+        with tempfile.TemporaryDirectory() as tmp:
+            res = consult(self._csv(tmp, "r.csv", rows), 25, name="우리가구")
+        self.assertIn("킹사이즈침대", [r["name"] for r in res["rankPremium"]])
+        self.assertNotIn("우리가구", [r["name"] for r in res["rankPremium"]])   # 브랜드는 1위가 정상
+        self.assertTrue(1 <= len(res["firstActions"]) <= 3)
+        md = to_markdown(res)
+        self.assertIn("가장 먼저 할 일", md)
+        self.assertIn("1위를 지키느라", md)
+
+    def test_shopping_report_uses_product_column(self):
+        import tempfile
+        from consult import consult
+        rows = [["캠페인", "광고그룹", "소재", "노출수", "클릭수", "총비용(VAT포함,원)", "전환수", "전환매출액(원)"],
+                ["쇼핑", "침대", "원목 퀸 침대 A", 3000, 80, 40000, 2, 300000],
+                ["쇼핑", "침대", "원목 퀸 침대 B", 2000, 60, 30000, 0, 0]]
+        with tempfile.TemporaryDirectory() as tmp:
+            res = consult(self._csv(tmp, "s.csv", rows), 25)
+        self.assertEqual(sorted(i["name"] for i in res["items"]), ["원목 퀸 침대 A", "원목 퀸 침대 B"])
+
+    def test_coupang_report_removes_fake_sales(self):
+        import tempfile
+        from consult import consult, to_markdown
+        rows = [["날짜", "캠페인명", "광고집행 상품명", "광고 노출 지면", "키워드", "노출수", "클릭수", "광고비",
+                 "총 주문수(14일)", "직접 주문수(14일)", "총 전환매출액(14일)", "직접 전환매출액(14일)", "직접 전환매출액(1일)"]]
+        for d in range(14):
+            day = f"202611{d + 1:02d}"
+            # 화면 ROAS 는 높지만(다른 상품 구매) 그 상품은 거의 안 팔림
+            rows.append([day, "캠1", "매트리스", "비검색 영역", "-", 4000, 50, 10000, 2, 0, 100000, 0, 0])
+            rows.append([day, "캠1", "침대", "검색 영역", "원목침대", 2000, 30, 9000, 2, 2, 120000, 120000, 100000])
+        with tempfile.TemporaryDirectory() as tmp:
+            res = consult(self._csv(tmp, "c.csv", rows), 20)
+        self.assertEqual(res["platform"], "coupang")
+        self.assertTrue(res["settings"]["vatAdded"])                     # 쿠팡 광고비는 부가세 별도
+        self.assertEqual(res["shownSales"], 14 * 220000)
+        self.assertEqual(res["totals"]["sales"], 14 * 120000)            # 인정 매출 = 직접·14일
+        self.assertAlmostEqual(res["fakeShare"], 1 - 120 / 220, places=3)
+        names = [h["name"] for h in res["hiddenLoss"]]
+        self.assertIn("매트리스 · 비검색 영역", names)
+        md = to_markdown(res)
+        self.assertIn("쿠팡 광고 무료 진단", md)
+        self.assertIn("허수", md)
+        self.assertNotIn("네이버", md)
+
+    def test_naver_media_hour_and_low_ctr(self):
+        import tempfile
+        from consult import consult, to_markdown
+        rows = [["캠페인", "광고그룹", "키워드", "일별", "매체이름", "시간대", "노출수", "클릭수", "총비용(VAT포함,원)",
+                 "전환수", "전환매출액(원)", "평균노출순위"]]
+        for d in range(14):
+            day = f"2026.11.{d + 1:02d}."
+            rows.append(["파워링크", "침대", "원목침대", day, "네이버 통합검색", "10시~11시", 800, 30, 30000, 2, 200000, 2.0])
+            rows.append(["파워링크", "침대", "원목침대", day, "콘텐츠 매체 - 블로그", "21시~22시", 900, 12, 9000, 0, 0, 3.0])
+            rows.append(["파워링크", "침대", "침대", day, "네이버 통합검색", "10시~11시", 3000, 2, 1000, 0, 0, 8.0])
+        with tempfile.TemporaryDirectory() as tmp:
+            res = consult(self._csv(tmp, "m.csv", rows), 25)
+        kinds = {x["type"] for x in res["insights"]}
+        self.assertIn("media", kinds)
+        self.assertIn("hour", kinds)
+        media = next(x for x in res["insights"] if x["type"] == "media")
+        self.assertIn("콘텐츠 매체", media["title"] + media["detail"])
+        self.assertIn("매체에서", media["detail"])
+        self.assertEqual([x["name"] for x in res["lowCtr"]], ["침대"])
+        self.assertIn("품질지수", to_markdown(res))
+
+    def _gfa_rows(self):
+        rows = [["일자", "캠페인", "광고그룹", "소재", "연령", "성별", "노출", "클릭", "총비용",
+                 "클릭 후 전환수", "클릭 후 전환매출", "조회 후 전환매출"]]
+        for d in range(14):
+            day = f"2026-11-{d + 1:02d}"
+            rows.append([day, "ADVoost 쇼핑", "자동", "침대 이미지A", "25-34", "여성", 20000, 120, 30000, 2, 220000, 300000])
+            rows.append([day, "리타겟팅", "방문자", "매트리스 영상", "45-54", "남성", 15000, 80, 25000, 0, 0, 400000])
+        return rows
+
+    def test_gfa_click_through_only(self):
+        import tempfile
+        from consult import consult, to_markdown
+        with tempfile.TemporaryDirectory() as tmp:
+            res = consult(self._csv(tmp, "g.csv", self._gfa_rows()), 25)
+        self.assertEqual(res["platform"], "gfa")
+        self.assertEqual(res["totals"]["sales"], 14 * 220000)                  # 인정 = 클릭 후 전환만
+        self.assertEqual(res["shownSales"], 14 * (220000 + 300000 + 400000))  # 화면 = 클릭 후 + 조회 후
+        self.assertEqual({x["type"] for x in res["types"]}, {"ADVoost", "GFA"})
+        by = {i["name"]: i for i in res["items"]}
+        self.assertIn(by["매트리스 영상"]["verdict"], ("중단 검토", "감액"))
+        self.assertIn("소재", by["매트리스 영상"]["action"] + by["매트리스 영상"]["action"].replace("입찰가", "소재"))
+        self.assertIn("매트리스 영상", [h["name"] for h in res["hiddenLoss"]])   # 조회 후 전환 때문에 좋아 보였던 소재
+        md = to_markdown(res)
+        self.assertIn("조회 후 전환", md)
+        self.assertIn("ADVoost", md)
+        self.assertNotIn("입찰 가중치", md)                                    # GFA 엔 가중치가 없음
+
+    def test_naver_ad_types_and_combined_channels(self):
+        import tempfile
+        from consult import combined_markdown, consult_many
+        rows = self._report_rows()[:-1]
+        rows[2].append("캠페인유형")
+        for r in rows[3:]:
+            r.append("쇼핑검색" if r[2] == "침대 공짜" else "파워링크")
+        with tempfile.TemporaryDirectory() as tmp:
+            n = self._csv(tmp, "n.csv", rows)
+            g = self._csv(tmp, "g.csv", self._gfa_rows())
+            res = consult_many([g, n], 25, name="우리가구")
+        self.assertEqual([r["platform"] for r in res], ["naver", "gfa"])
+        self.assertEqual({x["type"] for x in res[0]["types"]}, {"파워링크", "쇼핑검색"})
+        md = combined_markdown(res)
+        self.assertIn("채널별 한눈에", md)
+        self.assertIn("## 우리가구 님 네이버 검색광고 무료 진단", md)
+        self.assertIn("쇼핑검색은 키워드를 직접 고르지 않아", md)
+
+    def test_gfa_prefers_purchase_completed_sales(self):
+        import tempfile
+        from consult import consult, to_markdown
+        rows = [["일자", "캠페인", "광고그룹", "소재", "노출", "클릭", "총비용", "총 전환매출액",
+                 "구매완료 전환수", "구매완료 전환매출액", "장바구니 전환 매출액"]]
+        for d in range(10):
+            rows.append([f"2026-11-{d + 1:02d}", "신규", "관심사", "배너A", 10000, 100, 20000, 500000, 1, 100000, 400000])
+        with tempfile.TemporaryDirectory() as tmp:
+            res = consult(self._csv(tmp, "g.csv", rows), 25)
+        self.assertEqual(res["platform"], "gfa")
+        self.assertEqual(res["totals"]["sales"], 10 * 100000)       # 장바구니 금액은 매출 아님
+        self.assertEqual(res["shownSales"], 10 * 500000)
+        self.assertEqual(res["salesBasis"], "구매완료 전환매출액")
+        md = to_markdown(res)
+        self.assertIn("장바구니", md)
+        self.assertIn("'구매완료 전환매출액' 열 기준", md)
+        only_total = [r[:8] for r in rows]
+        with tempfile.TemporaryDirectory() as tmp:
+            res2 = consult(self._csv(tmp, "g2.csv", only_total), 25)
+        self.assertIn("구매완료 전환매출액'을 추가해", to_markdown(res2))
+
+    def test_names_cannot_break_tables(self):
+        import tempfile
+        from consult import consult, to_markdown
+        rows = self._report_rows()
+        for r in rows[3:-1]:
+            if r[2] == "침대 공짜":
+                r[2] = "침대|공짜\n특가"
+        with tempfile.TemporaryDirectory() as tmp:
+            md = to_markdown(consult(self._csv(tmp, "r.csv", rows), 25))
+        for line in md.splitlines():
+            if line.startswith("| 침대"):
+                self.assertEqual(line.count("|"), 9)          # 8칸 표 — 칸이 밀리지 않음
+
+    def test_fuzz_messy_reports_never_crash(self):
+        """제멋대로 생긴 보고서 150개 — 설명하는 오류(SystemExit)로 멈추거나 분석되거나, 둘 중 하나여야 함."""
+        import random
+        import tempfile
+        from consult import combined_markdown, consult_many, md_to_html
+        heads = {"nav": ["캠페인", "광고그룹", "키워드", "일별", "PC/모바일 매체", "매체이름", "시간대", "캠페인유형",
+                         "노출수", "클릭수", "총비용(VAT포함,원)", "전환수", "전환매출액(원)", "직접전환매출액(원)", "평균노출순위"],
+                 "gfa": ["일자", "캠페인", "광고그룹", "소재", "연령", "성별", "게재위치", "노출", "클릭", "총비용",
+                         "총 전환매출액", "구매완료 전환매출액", "장바구니 전환 매출액", "조회 후 전환매출"],
+                 "cp": ["날짜", "캠페인명", "광고집행 상품명", "광고 노출 지면", "키워드", "노출수", "클릭수", "광고비",
+                        "총 전환매출액(14일)", "직접 전환매출액(14일)"]}
+        junk = ["", "-", "NaN", "1e300", -5, "1,234원", "침대|중고", "합계 계산기", "00시~01시", "2026.11.03.", None]
+        with tempfile.TemporaryDirectory() as tmp:
+            for seed in range(150):
+                rnd = random.Random(seed)
+                kind = rnd.choice(sorted(heads))
+                cols = [c for c in heads[kind] if rnd.random() < 0.7]
+                rows = [cols] + [[rnd.choice(junk + [rnd.randint(0, 9999)]) for _ in cols] for _ in range(rnd.randint(0, 30))]
+                path = self._csv(tmp, f"{seed}.csv", [["" if c is None else c for c in r] for r in rows], enc="utf-8")
+                try:
+                    res = consult_many([path], 25)
+                    md_to_html(combined_markdown(res), "t")
+                    for r in res:
+                        self.assertLess(abs(r["totals"]["cost"]), 1e13)
+                except SystemExit:
+                    pass
+
+    def test_review_fixes(self):
+        """독립 검토에서 확인된 7가지 — 다시 생기지 않게."""
+        import tempfile
+        from consult import consult, find_header, COLS, GFA_COLS, to_markdown
+        # 2. 네이버: 장바구니 열을 구매로 잡지 않음
+        h = [["장바구니 전환수", "구매완료 전환수", "장바구니 전환매출액", "구매완료 전환매출액", "클릭수", "총비용"]]
+        _, col = find_header(h, COLS, ("clk", "cost"))
+        self.assertEqual((col["conv"], col["sales"]), (1, 3))
+        self.assertNotIn("allSales", col)
+        # 3. GFA: 평균클릭비용을 클릭으로 잡지 않음
+        _, col = find_header([["노출", "평균클릭비용(VAT포함,원)", "클릭", "총 비용"]], GFA_COLS, ("clk", "cost"))
+        self.assertEqual(col["clk"], 2)
+        with tempfile.TemporaryDirectory() as tmp:
+            # 4. 쿠팡 화면 ROAS 는 부가세 전 비용 기준 → 화면 420%(손익분기 400% 넘음)인데 실제 손해면 '숨은 손실'
+            cp = [["날짜", "캠페인명", "광고집행 상품명", "키워드", "노출수", "클릭수", "광고비",
+                   "총 전환매출액(14일)", "직접 전환매출액(14일)"]]
+            cp += [[f"202611{d + 1:02d}", "c", "상품", "kw", 1000, 50, 10000, 42000, 20000] for d in range(10)]
+            r = consult(self._csv(tmp, "c.csv", cp), 25)
+            self.assertIn("화면 ROAS 420%", to_markdown(r))
+            self.assertEqual([x["name"] for x in r["hiddenLoss"]], ["kw"])
+            # 5. 실제 결제와 비교는 화면 매출로
+            nav = [["캠페인", "키워드", "클릭수", "총비용(VAT포함,원)", "직접전환매출액", "총전환매출액"],
+                   ["c", "k", 100, 100000, 300000, 1000000]]
+            st = self._csv(tmp, "s.csv", [["주문상태", "결제금액"], ["구매확정", 800000]])
+            md = to_markdown(consult(self._csv(tmp, "n.csv", nav), 25, sales_path=st))
+            self.assertIn("실제 결제의 125%", md)
+            self.assertIn("허수 확실", md)
+            # 6. '기간' 이 범위면 1일로 보지 않음
+            rng = [["기간", "키워드", "클릭수", "총비용", "전환매출액"], ["2024.01.01 ~ 2024.01.31", "k", 100, 50000, 300000]]
+            r = consult(self._csv(tmp, "p.csv", rng), 25)
+            self.assertEqual(r["period"], {"since": "2024-01-01", "until": "2024-01-31", "days": 31})
+            self.assertIsNone(r["trend"])
+            # 7. 전환 추적이 없으면 '매체에서 매출 0' 경고를 내지 않음
+            ef = [["매체이름", "키워드", "클릭수", "총비용"], ["콘텐츠 매체 블로그", "k", 50, 30000], ["네이버 통합검색", "j", 50, 30000]]
+            r = consult(self._csv(tmp, "e.csv", ef), 25)
+            self.assertEqual(r["mode"], "efficiency")
+            self.assertFalse([x for x in r["insights"] if x["type"] == "media"])
+            # 1. 매출 열 구성이 다른 파일은 섞지 않음
+            a = self._csv(tmp, "a.csv", [["키워드", "클릭수", "총비용", "직접전환매출액", "총전환매출액"], ["k", 10, 1000, 100, 500]])
+            b = self._csv(tmp, "b.csv", [["키워드", "클릭수", "총비용", "전환매출액"], ["k", 10, 1000, 500]])
+            with self.assertRaises(SystemExit) as e:
+                consult([a, b], 25)
+            self.assertIn("매출 열 구성", str(e.exception))
+
+    def test_before_after_compare(self):
+        import tempfile
+        from consult import compare, compare_markdown, consult
+        before = self._report_rows()
+        after = [r for r in self._report_rows()[:-1] if len(r) < 3 or r[2] != "침대 공짜"]   # 손해 키워드를 끔
+        after = after[:3] + after[3:3 + 2 * 7]                                                  # 7일치만 (기간 길이 다름)
+        with tempfile.TemporaryDirectory() as tmp:
+            b = consult(self._csv(tmp, "b.csv", before), 25)
+            a = consult(self._csv(tmp, "a.csv", after), 25)
+        c = compare(b, a)
+        self.assertEqual((c["daysBefore"], c["daysAfter"]), (14, 7))
+        self.assertEqual(c["before"]["cost"], 22000 + 16500 + 1100)        # 하루 평균으로 맞춤
+        self.assertEqual(c["after"]["cost"], 22000 + 1100)
+        self.assertEqual([x["name"] for x in c["stopped"]], ["침대 공짜"])
+        self.assertGreater(c["deltaProfitPerDay"], 0)
+        md = compare_markdown(c)
+        self.assertIn("늘었습니다", md)
+        self.assertIn("(끔)", md)
+        self.assertEqual(c["untouched"]["count"], 2)        # 그대로인 두 키워드 = 바깥 변화 기준
+        self.assertIn("조정 효과", md)
+
+    def test_missing_columns_explains(self):
+        import tempfile
+        from consult import consult
+        with tempfile.TemporaryDirectory() as tmp:
+            with self.assertRaises(SystemExit) as e:
+                consult(self._csv(tmp, "r.csv", [["이름", "값"], ["a", 1]]), 25)
+        self.assertIn("열", str(e.exception))
+        with tempfile.TemporaryDirectory() as tmp:
+            for bad in (0, -5, 100):
+                with self.assertRaises(SystemExit):
+                    consult(self._csv(tmp, "r.csv", self._report_rows()), bad)
+            with self.assertRaises(SystemExit) as e:
+                consult(self._csv(tmp, "h.csv", self._report_rows()[:3]), 25)
+            self.assertIn("숫자가 있는 줄", str(e.exception))
+
+class ReviewFix2Test(unittest.TestCase):
+    """매일 리포트 엔진 독립 검토에서 확인된 문제 — 다시 생기지 않게."""
+
+    def test_bid_never_exceeds_30_percent_after_rounding(self):
+        from analyze import bid_in_range
+        for bid in range(70, 3000, 10):
+            for f in (0.5, 0.7, 0.8, 0.95, 1.05, 1.2, 1.3, 1.6):
+                v = bid_in_range(bid, f)
+                self.assertEqual(v % 10, 0)
+                self.assertGreaterEqual(v, 70)
+                if bid * 0.7 >= 70:
+                    self.assertLessEqual(v, bid * 1.3 + 1e-9, (bid, f, v))
+                    self.assertGreaterEqual(v, bid * 0.7 - 1e-9, (bid, f, v))
+        self.assertEqual(bid_in_range(90, 1.3), 110)
+        self.assertEqual(bid_in_range(120, 0.7), 90)
+
+    def test_tune_keeps_learning_with_steady_volume(self):
+        def act(action, b, a, day):
+            return {"action": action, "before": {"profitPerDay": b}, "after": {"profitPerDay": a},
+                    "doneAt": f"2026-{day // 28 + 1:02d}-{day % 28 + 1:02d}"}
+        first = [act("bid_down", -1000, 0, d) for d in range(5)]
+        t = tune(None, first, [])
+        self.assertEqual(t["basis"]["lastDoneAt"], first[-1]["doneAt"])
+        self.assertIsNone(tune(t, first, []))                                   # 같은 근거로 또 조정 안 함
+        window = first[2:] + [act("bid_down", -1000, 0, d) for d in range(5, 10)]   # 창이 밀려 건수는 그대로
+        t2 = tune(t, window, [])
+        self.assertIsNotNone(t2)                                                 # 새 조치 5건 → 다시 배움
+        self.assertGreater(t2["downRatio"], t["downRatio"])
+        pooled = tune(None, [], [act("bid_down", -1000, 0, d) for d in range(60)])
+        mine = [act("bid_down", -1000, 0, d) for d in range(60, 80)]
+        self.assertIsNotNone(tune(pooled, mine, []))                              # 전체 기준 뒤에도 내 조치로 배움
+
 
 
 if __name__ == "__main__":

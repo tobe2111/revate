@@ -24,9 +24,10 @@ jobs:
         id: check
         env:
           NAVER_API_KEY: ${{ secrets.NAVER_API_KEY }}
+          NAVER_ACCOUNTS: ${{ secrets.NAVER_ACCOUNTS }}
           DASHBOARD_TOKEN: ${{ secrets.DASHBOARD_TOKEN }}
         run: |
-          if [ -z "$NAVER_API_KEY" ] || [ -z "$DASHBOARD_TOKEN" ]; then
+          if { [ -z "$NAVER_API_KEY" ] && [ -z "$NAVER_ACCOUNTS" ]; } || [ -z "$DASHBOARD_TOKEN" ]; then
             echo "아직 네이버 API 키나 연동 키가 없어 건너뜁니다." >> "$GITHUB_STEP_SUMMARY"
             echo "ready=false" >> "$GITHUB_OUTPUT"
           else
@@ -58,6 +59,7 @@ jobs:
           NAVER_API_KEY: ${{ secrets.NAVER_API_KEY }}
           NAVER_SECRET_KEY: ${{ secrets.NAVER_SECRET_KEY }}
           NAVER_CUSTOMER_ID: ${{ secrets.NAVER_CUSTOMER_ID }}
+          NAVER_ACCOUNTS: ${{ secrets.NAVER_ACCOUNTS }}
           DASHBOARD_URL: ${{ secrets.DASHBOARD_URL }}
           DASHBOARD_TOKEN: ${{ secrets.DASHBOARD_TOKEN }}
           SMTP_USER: ${{ secrets.SMTP_USER }}
