@@ -1885,5 +1885,58 @@ class AdCopyInputTest(unittest.TestCase):
         self.assertIn("원목침대 특가", content)
 
 
+class DashboardKeysTest(unittest.TestCase):
+    """홈페이지 고객 설정에 저장한 광고 계정 키를 자동 실행이 받아 씀 (GitHub 에 JSON 을 넣지 않아도 됨)."""
+
+    def test_website_keys_take_priority_and_add_accounts(self):
+        from accounts import load_accounts
+        made = []
+
+        class Api(FakeAPI):
+            def __init__(self, k, s, cid):
+                super().__init__()
+                made.append((k, cid))
+        env = {"NAVER_ACCOUNTS": json.dumps([{"name": "A", "customerId": "111", "apiKey": "gh-key", "secret": "gh-sec"}])}
+        extra = [{"customerId": "111", "name": "A", "apiKey": "web-key", "secret": "web-sec"},
+                 {"customerId": "222", "name": "B", "apiKey": "web-key2", "secret": "web-sec2"}]
+        acc = load_accounts(env, make=Api, extra=extra)
+        self.assertEqual(sorted(c["id"] for c in acc.clients), ["111", "222"])
+        self.assertIn(("web-key", "111"), made)            # 같은 계정이면 홈페이지 키
+        self.assertNotIn(("gh-key", "111"), made)
+        acc2 = load_accounts({}, make=Api, extra=extra)      # GitHub 키가 하나도 없어도 됨
+        self.assertEqual(len(acc2.clients), 2)
+
+    def test_dashboard_accounts_fetch(self):
+        import accounts as A
+
+        class Resp(io.BytesIO):
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+        seen = {}
+
+        def fake(req, timeout=0):
+            seen["auth"] = req.get_header("Authorization")
+            seen["url"] = req.full_url
+            return Resp(json.dumps({"accounts": [{"customerId": "1", "name": "x", "apiKey": "k", "secret": "s"}]}).encode())
+        old = A.urllib.request.urlopen
+        A.urllib.request.urlopen = fake
+        try:
+            got, note = A.dashboard_accounts({"DASHBOARD_URL": "https://site/", "DASHBOARD_TOKEN": "tok"})
+            self.assertEqual((len(got), note), (1, ""))
+            self.assertEqual(seen["url"], "https://site/ads/api/credentials")
+            self.assertEqual(seen["auth"], "Bearer tok")
+            A.urllib.request.urlopen = lambda *a, **k: (_ for _ in ()).throw(OSError("down"))
+            got, note = A.dashboard_accounts({"DASHBOARD_URL": "https://site", "DASHBOARD_TOKEN": "tok"})
+            self.assertEqual(got, [])
+            self.assertIn("못 가져옴", note)
+            self.assertNotIn("tok", note)
+        finally:
+            A.urllib.request.urlopen = old
+        self.assertEqual(A.dashboard_accounts({}), ([], ""))
+
+
 if __name__ == "__main__":
     unittest.main()

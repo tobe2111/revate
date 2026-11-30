@@ -42,7 +42,7 @@ from collect import PERIOD_DAYS, add_baseline, build_monthly, build_report, prev
 from mailer import (Mailer, build_html, build_monthly_html, build_monthly_text,  # noqa: E402
                     build_text, message)
 from naver_api import NaverAds, NaverAdsError      # noqa: E402
-from accounts import load_accounts                 # noqa: E402
+from accounts import dashboard_accounts, load_accounts   # noqa: E402
 
 KST = dt.timezone(dt.timedelta(hours=9))
 
@@ -140,8 +140,11 @@ def main() -> None:
     today = dt.datetime.now(KST).date()
     log(f"시작 — 모드 {mode}, 기준일 {today}")
 
+    web_accounts, web_note = dashboard_accounts()
+    if web_note:
+        log(web_note)
     try:
-        accounts = load_accounts(make=NaverAds)
+        accounts = load_accounts(make=NaverAds, extra=web_accounts)
     except NaverAdsError as e:
         sys.exit(f"네이버 API 접속 실패 ({e.status}). API 키·비밀키·고객번호를 확인해주세요.")
     clients = [{k: c[k] for k in ("id", "name", "loginId")} for c in accounts.clients]
