@@ -1,0 +1,36 @@
+name: 세금계산서 자동 확인
+
+# 다음 메일(jiwon@ur-team.com)의 세금계산서 메일을 읽어서
+# 정산 사이트용 앱스 스크립트에 저장 → 정산 사이트를 열면 '계산서 수령'이 자동 표시됨
+on:
+  schedule:
+    # 평일 한국시간 09:07 ~ 19:07, 2시간마다 (UTC 기준)
+    - cron: "7 0-10/2 * * 1-5"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: invoice-check
+  cancel-in-progress: true
+
+jobs:
+  check:
+    if: github.repository == 'tobe2111/revate'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: invoices
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: 계산서 메일 확인
+        env:
+          SMTP_USER: ${{ secrets.SMTP_USER }}
+          SMTP_PASS: ${{ secrets.SMTP_PASS }}
+          MAILER_URL: ${{ secrets.MAILER_URL }}
+          MAILER_SECRET: ${{ secrets.MAILER_SECRET }}
+        run: python invoices/check_invoices.py
