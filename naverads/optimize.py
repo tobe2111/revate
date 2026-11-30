@@ -196,7 +196,7 @@ def low_quality(items: list[Item], text_ads: list[dict] | None = None) -> list[d
     for it in rows[:20]:
         g_imp, g_clk = grp.get(it.adgroup_id, (0.0, 0.0))
         cause, fix = quality_fix(it, ads_by_group.get(it.adgroup_id, []), g_clk / g_imp if g_imp else 0)
-        out.append({"id": it.id, "name": it.name, "campaign": it.campaign, "adgroup": it.adgroup, "qi": it.extra["qi"],
+        out.append({"id": it.id, "name": it.name, "campaign": it.campaign, "adgroup": it.adgroup, "adgroupId": it.adgroup_id, "qi": it.extra["qi"],
                     "cost": round(it.cost), "clk": round(it.clk), "cause": cause, "fix": fix})
     return out
 
@@ -374,12 +374,12 @@ def extension_audit(api, cid: str, items: list[Item]) -> list[dict]:
         (none if not kinds else thin if len(kinds) == 1 else []).append((name, cost))
     out = []
     if none:
-        out.append({"type": "structure", "title": f"확장소재가 하나도 없는 광고그룹 {len(none)}개",
+        out.append({"type": "structure", "groups": [n for n, _ in none], "title": f"확장소재가 하나도 없는 광고그룹 {len(none)}개",
                     "detail": "광고비가 큰 그룹인데 이미지 · 서브링크 · 가격 · 홍보문구 같은 확장소재가 없습니다. 붙이면 광고가 크게 보여 "
                               "같은 순위에서도 더 많이 눌리고, 품질지수가 올라 클릭 단가가 내려갑니다. 예) "
                               + ", ".join(n for n, _ in none[:5])})
     if thin:
-        out.append({"type": "structure", "title": f"확장소재가 한 종류뿐인 광고그룹 {len(thin)}개",
+        out.append({"type": "structure", "groups": [n for n, _ in thin], "title": f"확장소재가 한 종류뿐인 광고그룹 {len(thin)}개",
                     "detail": "2~3종류(예: 파워링크 이미지 + 서브링크 + 홍보문구)를 함께 쓰면 노출 면적이 커집니다. 예) "
                               + ", ".join(n for n, _ in thin[:5])})
     return out

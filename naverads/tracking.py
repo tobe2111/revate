@@ -103,3 +103,28 @@ def assess(urls: list[str], has_conversion: bool, opener=None) -> dict:
     if broken:
         summary += f" 열리지 않거나 오류가 나는 광고 페이지가 {len(broken)}곳 있습니다 — 바로 확인이 필요합니다."
     return {"status": status, "summary": summary, "pages": pages}
+
+
+PAGE_TEXT_MAX = 3000
+
+
+def page_text(url: str, opener=None, timeout: int = 15) -> str:
+    """페이지에 보이는 글만 (스크립트 · 스타일 · 태그 빼고, 앞 3,000자). AI 가 '키워드와 페이지가 맞는지' 볼 때 씀. 실패하면 ''."""
+    import html as _html
+    import re
+    if not url.startswith(("http://", "https://")):
+        return ""
+    req = urllib.request.Request(url, headers={
+        "User-Agent": "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124 Mobile Safari/537.36",
+        "Accept-Language": "ko-KR,ko;q=0.9"})
+    try:
+        with (opener or urllib.request.urlopen)(req, timeout=timeout) as r:
+            raw = r.read(1_500_000).decode("utf-8", "replace")
+    except Exception:  # noqa: BLE001
+        return ""
+    raw = re.sub(r"(?is)<(script|style|noscript|svg)[^>]*>.*?</\1>", " ", raw)
+    title = re.search(r"(?is)<title[^>]*>(.*?)</title>", raw)
+    text = re.sub(r"(?s)<[^>]+>", " ", raw)
+    text = re.sub(r"\s+", " ", _html.unescape(text)).strip()
+    head = f"[제목] {_html.unescape(title.group(1)).strip()} " if title else ""
+    return (head + text)[:PAGE_TEXT_MAX]

@@ -5,7 +5,8 @@ from __future__ import annotations
 import datetime as dt
 
 from alerts import find_alerts
-from ai import classify_search_terms, suggest_ad_copy
+from ai import (classify_search_terms, explain_alert, extension_ideas, landing_advice, suggest_ad_copy,
+                suggest_keywords)
 from analyze import (TARGET_CPC_SHARE, Item, bid_in_range, Settings, analyze, evaluate, judge_efficiency, rule_summary, shrink_and_judge,
                      verdict_summary, won)
 from insights import (winning_ads, breakdown_rows, low_ctr_ads, negative_candidates, parse_search_terms,
@@ -15,7 +16,7 @@ from conversions import apply as apply_conv
 from naver_api import NaverAds, NaverAdsError, to_num
 from optimize import (competition_alert, silent_audit, review_audit, review_block, extension_audit, brand_audit, structure_audit, ab_tests, assign_experiment, backtest, budget_exhaustion, low_quality, optimize_bids,
                       positive_candidates)
-from tracking import assess
+from tracking import assess, page_text
 
 KEYWORD_CAMPAIGN_TYPES = {"WEB_SITE", "POWER_CONTENTS", "BRAND_SEARCH", "PLACE"}
 HISTORY_DAYS = 28         # 판정 기간 바로 앞 기간 — '클릭 1번이 버는 돈'만 반쯤 믿고 보탬 (입찰가와 무관한 값이라)
@@ -26,6 +27,10 @@ LAG_DAYS = 2              # 전환이 늦게 잡히는 최근 일수
 #   correct: 최근 2일도 쓰되, 그 계정에서 최근 며칠 클릭당 매출이 평소보다 덜 잡힌 비율만큼 보정
 #   exclude: 최근 2일을 판정에서 뺌   none: 아무것도 안 함
 LAG_MODE = "correct"
+LANDING_PAGES = 3         # AI 가 하루에 읽어 볼 랜딩 페이지 수
+EXT_IDEA_GROUPS = 3       # AI 확장소재 문구를 쓸 광고그룹 수
+AI_KW_GROUPS = 6          # AI 키워드 발굴에 보낼 잘 되는 광고그룹 수
+AI_KW_MIN_MONTHLY = 50    # 네이버 키워드 도구 월간 검색수(PC+모바일)가 이 이상인 제안만
 BUDGET_WEEK = 7           # 예산이 '늘 모자란지' 볼 최근 일수
 SEARCH_TERM_DAYS = 3      # 검색어 보고서를 볼 최근 일수
 TABLE_LIMIT = 300         # 보고서에 담을 최대 줄 수 (광고비 큰 순)
@@ -257,7 +262,8 @@ def _extras(api, cid, s, result, daily, camp_name, group_names, product_items, t
             since: str, until: str, until_date: dt.date, use_ai: bool, diagnostics: list[str],
             campaigns: list[dict] | None = None, conv=None, camp_items=None, do_backtest: bool = False,
             today: dt.date | None = None, lag_info: dict | None = None, brand: str = "",
-            blocked: list[dict] | None = None, silent: list[Item] | None = None) -> dict:
+            blocked: list[dict] | None = None, silent: list[Item] | None = None,
+            group_url: dict[str, str] | None = None) -> dict:
     """요일·시간대·기기 / 쇼핑 상품 / 광고 문구 / 제외 키워드. 하나가 실패해도 나머지는 계속."""
     profit_mode = result["mode"] == "profit"
     insights: list[dict] = []
@@ -407,6 +413,17 @@ def _extras(api, cid, s, result, daily, camp_name, group_names, product_items, t
             insights.append({"type": "expand", "title": f"새 키워드로 등록해볼 검색어 {len(pos)}개",
                              "detail": "잘 되는 광고그룹에서 클릭이 잘 나는데 아직 키워드로 등록하지 않은 검색어입니다. "
                                        f"예) {', '.join(p['term'] for p in pos[:3])}"})
+    # AI 새 키워드 발굴 — 잘 되는 광고그룹마다 AI 가 제안 → 네이버 키워드 도구로 월간 검색수 확인된 것만 → 새 키워드 후보 뒤에 붙임
+    # (자동 운영은 기존 규칙대로 3주 시험 · 안 팔리면 끔 · 동시에 15개까지)
+    if use_ai:
+        ai_kw = soft("AI 키워드 발굴", lambda: ai_keywords(api, cid, result["items"], text_ads, brand, ai_flag)) or []
+        if ai_kw:
+            out["aiKeywords"] = ai_kw
+            have = {p["term"] for p in out.get("positiveKeywords", [])}
+            out["positiveKeywords"] = out.get("positiveKeywords", []) + [k for k in ai_kw if k["term"] not in have]
+            insights.append({"type": "expand", "title": f"AI 가 찾은 새 키워드 {len(ai_kw)}개",
+                             "detail": "잘 되는 광고그룹의 상품을 살 사람이 검색할 만한 말을 AI 가 제안하고, 네이버 키워드 도구로 "
+                                       f"검색수를 확인한 것만 골랐습니다. 예) {', '.join(k['term'] + f'(월 {k['monthly']:,}회)' for k in ai_kw[:3])}"})
     if neg:
         out["negativeKeywords"] = neg
         insights.append({"type": "negative", "title": f"제외 키워드 후보 {len(neg)}개",
@@ -423,6 +440,19 @@ def _extras(api, cid, s, result, daily, camp_name, group_names, product_items, t
 
     # 품질지수
     lq = low_quality(result["items"], text_ads)
+    if lq and use_ai and group_url:
+        def landing():
+            pages = []
+            for q in [q for q in lq if q.get("cause") == "landing"][:LANDING_PAGES]:
+                url = group_url.get(q.get("adgroupId", ""))
+                text = page_text(url) if url else ""
+                if text:
+                    pages.append({"keyword": q["name"], "url": url, "text": text})
+            return landing_advice(pages)
+        adv = soft("AI 랜딩 점검", landing) or {}
+        for q in lq:
+            if q["name"] in adv:
+                q["landingAdvice"] = adv[q["name"]]
     if lq:
         out["lowQuality"] = lq
         insights.append({"type": "quality", "title": f"품질지수가 낮은 키워드 {len(lq)}개",
@@ -460,6 +490,21 @@ def _extras(api, cid, s, result, daily, camp_name, group_names, product_items, t
     struct = review_audit(blocked or []) + struct      # 노출 자체가 안 되는 문제가 가장 급함
     struct += silent_audit(silent or [])
     struct += competition_alert(result["items"])
+    ext_groups = [g for x in struct for g in x.get("groups", [])][:EXT_IDEA_GROUPS]
+    for x in struct:
+        x.pop("groups", None)
+    if use_ai and ext_groups:
+        def ext():
+            brief = []
+            for name in ext_groups:
+                ad = next((a for a in text_ads if a.get("adgroup") == name), None)
+                kws = [it.name for it in result["items"] if it.level == "keyword" and it.adgroup == name][:8]
+                if ad:
+                    brief.append({"adgroup": name, "headline": ad.get("headline", ""), "description": ad.get("description", ""), "keywords": kws})
+            return extension_ideas(brief)
+        ideas = soft("AI 확장소재 문구", ext) or []
+        if ideas:
+            out["extensionIdeas"] = ideas
     if struct:
         out["structure"] = struct
         insights += struct
@@ -476,6 +521,69 @@ def _extras(api, cid, s, result, daily, camp_name, group_names, product_items, t
         if bt:
             out["backtest"] = bt
     return out
+
+
+def ai_keywords(api, cid, items, text_ads, brand, ai_flag) -> list[dict]:
+    """잘 되는(증액·유지) 광고그룹마다 AI 가 새 키워드를 제안 → 네이버 키워드 도구 검색수로 걸러 새 키워드 후보 모양으로."""
+    groups: dict[str, dict] = {}
+    for it in sorted(items, key=lambda i: -i.profit):
+        if it.level != "keyword" or not it.adgroup_id or it.verdict not in ("증액", "유지"):
+            continue
+        g = groups.setdefault(it.adgroup_id, {"adgroupId": it.adgroup_id, "campaign": it.campaign, "adgroup": it.adgroup, "keywords": []})
+        if len(g["keywords"]) < 10:
+            g["keywords"].append(it.name)
+    picked = list(groups.values())[:AI_KW_GROUPS]
+    for g in picked:
+        ad = next((a for a in text_ads if a.get("adgroupId") == g["adgroupId"]), None)
+        if ad:
+            g["headline"], g["description"] = ad.get("headline", ""), ad.get("description", "")
+    existing = {it.name.replace(" ", "").lower() for it in items if it.level == "keyword"}
+    cands = [c for c in suggest_keywords(picked, existing, brand) if c["keyword"] not in ai_flag]
+    if not cands:
+        return []
+    vol: dict[str, float] = {}
+    for i in range(0, len(cands), 5):                    # 키워드 도구는 한 번에 힌트 5개
+        for r in api.related_keywords(cid, [c["keyword"] for c in cands[i:i + 5]]):
+            vol[str(r.get("relKeyword", "")).replace(" ", "")] = to_num(r.get("monthlyPcQcCnt")) + to_num(r.get("monthlyMobileQcCnt"))
+    meta = {g["adgroupId"]: g for g in picked}
+    out = [{"term": c["keyword"], "adgroupId": c["adgroupId"], "campaign": meta[c["adgroupId"]]["campaign"],
+            "adgroup": meta[c["adgroupId"]]["adgroup"], "clk": 0, "cost": 0, "source": "ai", "monthly": round(vol[c["keyword"]])}
+           for c in cands if vol.get(c["keyword"], 0) >= AI_KW_MIN_MONTHLY]
+    return sorted(out, key=lambda x: -x["monthly"])[:10]
+
+
+def alert_causes(api, cid, alerts, camp_name, yday: dt.date, s, use_ai: bool) -> None:
+    """'높음' 경고가 뜬 날: 캠페인별 어제 vs 직전 7일 평균을 비교해 가장 많이 변한 곳을 경고에 붙이고(숫자),
+    AI 가 있으면 그 표를 보고 가능한 원인과 확인할 것을 덧붙임(aiNote)."""
+    ids = list(camp_name)
+    y = api.stats(cid, ids, yday.isoformat(), yday.isoformat())
+    w = api.stats(cid, ids, (yday - dt.timedelta(days=7)).isoformat(), (yday - dt.timedelta(days=1)).isoformat())
+    vat = 1.1 if s.vat else 1
+    rows = []
+    for k in ids:
+        yc, wc = to_num((y.get(k) or {}).get("salesAmt")) * vat, to_num((w.get(k) or {}).get("salesAmt")) * vat / 7
+        if yc or wc:
+            rows.append({"캠페인": camp_name[k], "어제 광고비": round(yc), "평소 하루 광고비": round(wc),
+                         "어제 클릭": round(to_num((y.get(k) or {}).get("clkCnt"))),
+                         "평소 하루 클릭": round(to_num((w.get(k) or {}).get("clkCnt")) / 7)})
+    rows.sort(key=lambda r: -abs(r["어제 광고비"] - r["평소 하루 광고비"]))
+    rows = rows[:5]
+    if not rows:
+        return
+    top = rows[0]
+    line = f" 가장 많이 변한 캠페인: '{top['캠페인']}' 어제 {won(top['어제 광고비'])} (평소 하루 {won(top['평소 하루 광고비'])})."
+    for a in alerts:
+        if a.get("level") == "높음":
+            a["detail"] = a.get("detail", "") + line
+            a["campaigns"] = rows
+    if use_ai:
+        note = explain_alert({"경고": [{"제목": a["title"], "설명": a.get("detail", "")} for a in alerts if a.get("level") == "높음"],
+                              "캠페인별 비교": rows})
+        if note:
+            for a in alerts:
+                if a.get("level") == "높음":
+                    a["aiNote"] = note
+                    break
 
 
 def soft_history(api, cid, items, since: dt.date, conv, diagnostics: list[str]) -> None:
@@ -530,6 +638,7 @@ def build_report(api: NaverAds, client: dict, s: Settings, today: dt.date, *,
     product_items: list[Item] = []
     text_ads: list[dict] = []
     landing_urls: list[str] = []
+    group_url: dict[str, str] = {}    # 광고그룹 → 광고를 누르면 가는 페이지 (AI 랜딩 점검용)
     ads_failed = False
     diagnostics: list[str] = []
     blocked: list[dict] = []           # 네이버 검수 보류로 노출 안 되는 키워드·소재
@@ -552,6 +661,7 @@ def build_report(api: NaverAds, client: dict, s: Settings, today: dt.date, *,
                         for dev in ("pc", "mobile"):          # 광고가 연결된 페이지 (전환 추적 점검용)
                             if isinstance(ad.get(dev), dict) and ad[dev].get("final"):
                                 landing_urls.append(ad[dev]["final"])
+                                group_url.setdefault(g["nccAdgroupId"], ad[dev]["final"])
                         if "SHOPPING" in str(a.get("type", "")).upper():
                             product_items.append(Item(
                                 id=a["nccAdId"], name=ref.get("productName") or ad.get("productName") or a["nccAdId"],
@@ -653,6 +763,11 @@ def build_report(api: NaverAds, client: dict, s: Settings, today: dt.date, *,
 
     alerts = (find_alerts(daily, has_conversion=result["mode"] == "profit", bizmoney=api.bizmoney(cid))
               if kind == "daily" else [])
+    if any(a.get("level") == "높음" for a in alerts) and camp_name and daily:
+        try:
+            alert_causes(api, cid, alerts, camp_name, dt.date.fromisoformat(daily[-1]["date"]), s, use_ai)
+        except Exception as e:  # noqa: BLE001 — 원인 추리가 실패해도 경고는 그대로 나감
+            diagnostics.append(f"경고 원인 분석 실패: {type(e).__name__}")
     if result["mode"] == "efficiency":   # 이익을 모르는 계정은 일별 이익도 표시하지 않음
         for row in daily:
             row["profit"] = 0
@@ -681,7 +796,7 @@ def build_report(api: NaverAds, client: dict, s: Settings, today: dt.date, *,
         extra = _extras(api, cid, s, result, daily, camp_name, group_names, product_items, text_ads,
                         d(since), d(until), last_day, use_ai, diagnostics, campaigns=campaigns, conv=conv,
                         camp_items=camp_items, do_backtest=backtest_today, today=today, lag_info=lag_info,
-                        brand=client.get("name", ""), blocked=blocked, silent=silent)
+                        brand=client.get("name", ""), blocked=blocked, silent=silent, group_url=group_url)
         try:
             extra["tracking"] = assess(landing_urls, result["mode"] == "profit")
         except Exception as e:  # noqa: BLE001

@@ -34,7 +34,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from ai import write_comment                      # noqa: E402
+from ai import _payload, weekly_memo, write_comment   # noqa: E402
 from calibrate import tune                         # noqa: E402
 from channels import attach as attach_channels, fetch_store   # noqa: E402
 from analyze import Settings, rule_summary, won    # noqa: E402
@@ -209,6 +209,11 @@ def main() -> None:
             comment = write_comment(report) if mode != "dry-run" else None
             report["aiComment"] = comment or ""
             lines = comment.splitlines() if comment else report["summary"]
+            if today.weekday() == 0 and mode != "dry-run":         # 월요일: AI 마케터의 '이번 주 우선순위 3가지'
+                memo = weekly_memo(_payload(report))
+                if memo:
+                    report["weeklyMemo"] = memo
+                    lines = ["📌 이번 주 우선순위 (AI 마케터)"] + memo.splitlines() + [""] + list(lines)
             log(f"{n}번째: 분석 완료 (항목 {report['itemCount']}개, API {api.calls - before}회, AI {'O' if comment else 'X'})")
 
             if mode == "dry-run":
