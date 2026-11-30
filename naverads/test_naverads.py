@@ -1794,5 +1794,33 @@ class AutopilotCallTest(unittest.TestCase):
         self.assertEqual(run_autopilot(Dash(), "1"), "")
 
 
+class GoalTest(unittest.TestCase):
+    """고객 목표: 이익 최대(기본) / 매출 성장(손익분기까지 키움)."""
+
+    def test_settings_and_verdict(self):
+        self.assertEqual(Settings.from_dict({}).goal, "profit")
+        self.assertEqual(Settings.from_dict({"goal": "growth"}).goal, "growth")
+        self.assertEqual(Settings.from_dict({"goal": "엉뚱"}).goal, "profit")
+        mk = lambda: Item(id="x", name="x", level="keyword", clk=100, cost=10000, sales=46000)   # 손익분기의 1.15배
+        self.assertEqual(evaluate(mk(), Settings(margin=25)).verdict, "유지")
+        self.assertEqual(evaluate(mk(), Settings(margin=25, goal="growth")).verdict, "증액")
+
+    def test_optimizer_growth_buys_more_clicks_without_loss(self):
+        from optimize import optimize_bids
+
+        class Api(FakeAPI):
+            def performance(self, cid, kid, bids, device="MOBILE"):
+                # 입찰가가 오를수록 클릭은 늘고 클릭당 비용도 오름
+                return [{"bid": b, "clicks": b / 10, "cost": (b / 10) * b * 0.8} for b in bids]
+        def run(goal):
+            it = Item(id="k", name="k", level="keyword", clk=200, cost=200000, sales=900000, conv=8, bid=1000)
+            s = Settings(margin=25, goal=goal)
+            evaluate(it, s)
+            it.extra["vpc"] = 0
+            optimize_bids(Api(), "1", [it], s, [])
+            return it.suggested_bid or it.bid
+        self.assertGreater(run("growth"), run("profit"))
+
+
 if __name__ == "__main__":
     unittest.main()
