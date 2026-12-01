@@ -148,7 +148,7 @@ def main() -> None:
     today = dt.datetime.now(KST).date()
     log(f"시작 — 모드 {mode}, 기준일 {today}")
 
-    web_accounts, web_note = dashboard_accounts()
+    web_accounts, web_note = dashboard_accounts(everyone=mode == "test")
     if web_note:
         log(web_note)
     if nothing_enabled(os.environ, web_accounts, web_note):
@@ -177,14 +177,15 @@ def main() -> None:
         log(f"대시보드 등록: 새 고객 {res.get('added', 0)}곳 · 발송 켜짐 {sum(1 for c in configs.values() if c.get('enabled'))}곳")
         # 홈페이지 '고객 추가'로 손으로 넣은 광고 계정 — 네이버 목록에 안 떠도, 발송을 켰고 대행사 키가 있으면 그 키로 봄
         known = {c["id"] for c in clients}
-        manual = [cid for cid, conf in configs.items() if conf.get("enabled") and cid not in known and cid.isdigit()]
+        manual = [cid for cid, conf in configs.items() if (conf.get("enabled") or mode == "test") and cid not in known and cid.isdigit()]
         manual_ids.update(manual)
         if manual and accounts.has_default:
             clients += [{"id": cid, "name": configs[cid].get("name") or cid, "loginId": ""} for cid in manual]
             log(f"직접 추가한 광고 계정 {len(manual)}곳도 대행사 키로 봅니다")
         elif manual:
             log(f"직접 추가한 광고 계정 {len(manual)}곳은 키가 없어 건너뜀 — 고객 링크 ⚙ 설정에서 그 계정의 키를 넣어 주세요")
-        targets = [c for c in clients if configs.get(c["id"], {}).get("enabled")]
+        # 시험 실행은 발송을 켜지 않은 고객까지 모두 (메일은 전부 REPORT_TO 로만, 광고는 안 바꿈) — 발송부터 켜지 않아도 미리 보게
+        targets = clients if mode == "test" else [c for c in clients if configs.get(c["id"], {}).get("enabled")]
     else:
         targets = clients[:3]   # 미리보기: 앞의 3곳만 분석
 
