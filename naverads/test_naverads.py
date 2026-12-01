@@ -3701,3 +3701,19 @@ class ReachTest(unittest.TestCase):
         self.assertEqual([r["name"] for r in out], ["강남 꽃집"])          # 꽃바구니는 클릭률이 그룹 평균보다 낮음 · 장미는 감액
         self.assertEqual(out[0]["share"], round(1000 / 14 * 30 / 10000, 3))     # 약 21%
         self.assertGreater(out[0]["clicksDay"], 0)
+
+
+class PlanConsistencyTest(unittest.TestCase):
+    def test_no_quality_advice_for_a_keyword_we_say_to_stop(self):
+        from plan import build_plan
+        rep = {"mode": "profit", "period": {"days": 10}, "settings": {"minClicks": 20}, "totals": {"cost": 1, "clk": 1},
+               "items": [{"level": "keyword", "id": "k1", "name": "a", "adgroup": "g", "cost": 9000, "clk": 80, "verdict": "중단 검토", "profit": -9000}],
+               "lowQuality": [{"id": "k1", "name": "a", "qi": 2, "cost": 9000, "fix": "문구"}]}
+        self.assertEqual([p["kind"] for p in build_plan(rep)], ["stop"])
+
+    def test_brand_check_ignores_shop_suffix(self):
+        from optimize import brand_audit
+        kws = [Item(id="1", name="유어팀 텀블러", level="keyword")]
+        self.assertEqual(brand_audit(kws, "유어팀 텀블러샵"), [])
+        self.assertEqual(brand_audit(kws, "유어팀"), [])
+        self.assertTrue(brand_audit([Item(id="2", name="텀블러", level="keyword")], "유어팀 텀블러샵"))

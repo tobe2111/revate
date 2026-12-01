@@ -684,13 +684,24 @@ def brand_name(name: str) -> str:
     return n
 
 
+BRAND_SUFFIXES = ("공식스토어", "스마트스토어", "쇼핑몰", "스토어", "공식", "샵", "몰", "점", "본점")
+
+
 def brand_audit(items: list[Item], brand: str) -> list[dict]:
     """업체명(브랜드) 키워드가 없으면 — 경쟁사가 내 이름으로 광고해 손님을 가져갈 수 있음. 브랜드 키워드는 싸고 전환이 좋음."""
     b = "".join(ch for ch in str(brand or "").lower() if ch.isalnum())
     if len(b) < 2 or b.isdigit():
         return []
+    # 표시 이름에 붙는 꼬리말(샵 · 몰 · 스토어 · 공식 …)은 떼고 봄 — '유어팀 텀블러샵' 이면 '유어팀텀블러' 가 들어간 키워드로 충분
+    core = b
+    for suf in BRAND_SUFFIXES:
+        if core.endswith(suf) and len(core) - len(suf) >= 2:
+            core = core[: -len(suf)]
+            break
+    first = "".join(ch for ch in str(brand).split()[0].lower() if ch.isalnum()) if str(brand).split() else ""
     kws = [it for it in items if it.level == "keyword"]
-    if not kws or any(b in it.name.replace(" ", "").lower() for it in kws):
+    names = [it.name.replace(" ", "").lower() for it in kws]
+    if not kws or any(b in n or core in n or (len(first) >= 2 and n.startswith(first)) for n in names):
         return []
     return [{"type": "structure", "title": "업체명 키워드가 등록돼 있지 않음",
              "detail": f"'{brand}' 처럼 업체명을 검색한 손님은 이미 사려는 사람입니다. 업체명 키워드가 없으면 경쟁사가 그 검색에 "

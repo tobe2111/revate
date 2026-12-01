@@ -214,6 +214,10 @@ def build_plan(report: dict) -> list[dict]:
             add(f"setup:{r.get('area')}:{r.get('title')}", "setup", f"{r.get('area')} — {r.get('title')}", "",
                 r.get("action") or "", "높음", extra={"impact": r.get("impact", 2)})
 
+    # 끄라고 한 키워드에 '품질 올리기 · 입찰가 바꾸기 · 노출 늘리기'를 함께 말하지 않음 (서로 어긋나는 지시)
+    stopped = {o["id"].split(":", 1)[1] for o in out if o["kind"] == "stop"}
+    out = [o for o in out if not (o["kind"] in ("quality", "down", "up") and ":" in o["id"] and o["id"].split(":", 1)[1] in stopped)]
+
     def score(o):
         v = o["gainDay"] + o["saveDay"] + o["clicksDay"] * acct_cpc * 0.5
         if o["kind"] == "setup":                # 돈으로 못 재는 세팅 — 전환 추적처럼 영향이 아주 큰 것(5)만 맨 위로
