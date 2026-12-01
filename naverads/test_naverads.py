@@ -3350,3 +3350,22 @@ class ReviewFixes2Test(unittest.TestCase):
         html = compare_table({"cost": 100, "clk": 10, "sales": 500, "profit": 50}, {"cost": 90, "clk": 9, "sales": None, "profit": None}, "11월", "10월", False)
         self.assertIn(">-</td>", html)
         self.assertNotIn("0원</td>", html.split("전환매출")[1].split("</tr>")[0])
+
+
+class BrandNameTest(unittest.TestCase):
+    def test_login_ids_are_not_brands(self):
+        from optimize import brand_name, brand_audit
+        for n in ("ynw0512", "shop_1", "abc.def", "myshop", "a@b.kr"):
+            self.assertEqual(brand_name(n), "", n)
+        for n in ("벌툰 이대점", "IKEA", "유어팀", "Cafe Mori"):
+            self.assertEqual(brand_name(n), n)
+        items = [Item(id="k", name="텀블러", level="keyword")]
+        self.assertEqual(brand_audit(items, brand_name("ynw0512")), [])
+
+    def test_report_marks_unknown_brand_and_scorecard_says_so(self):
+        rep = build_report(FakeAPI(), {"id": "1", "name": "ynw0512"}, Settings(), dt.date(2026, 11, 30))
+        self.assertTrue(rep.get("brandUnknown"))
+        self.assertFalse(any("ynw0512" in str(i.get("detail", "")) for i in rep.get("insights", [])))
+        row = next(r for r in rep["setupPlan"]["items"] if r["area"] == "브랜드 키워드")
+        self.assertEqual(row["status"], "info")
+        self.assertIn("표시 이름", row["action"])

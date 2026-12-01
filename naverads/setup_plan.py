@@ -124,9 +124,13 @@ def setup_plan(report: dict) -> dict:
             impact=3)
 
     # 10) 브랜드 키워드
-    br = _has(ins, "브랜드")
-    add("브랜드 키워드", "todo" if br else "ok", br[0]["title"] if br else "브랜드 검색이 지켜지고 있습니다",
-        br[0].get("detail", "") if br else "", impact=2)
+    br = _has(ins, "브랜드", "업체명 키워드")
+    if report.get("brandUnknown"):
+        add("브랜드 키워드", "info", "업체명을 몰라 업체명 키워드를 점검하지 못했습니다",
+            "이 고객의 표시 이름이 네이버 로그인 아이디로 되어 있습니다. 운영 콘솔에서 표시 이름을 실제 상호로 바꾸면 다음 리포트부터 점검합니다.", impact=1)
+    else:
+        add("브랜드 키워드", "todo" if br else "ok", br[0]["title"] if br else "브랜드 검색이 지켜지고 있습니다",
+            br[0].get("detail", "") if br else "", impact=2)
 
     order = {"todo": 0, "info": 1, "ok": 2}
     rows.sort(key=lambda r: (order[r["status"]], -r["impact"]))
