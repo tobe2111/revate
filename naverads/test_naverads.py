@@ -3419,3 +3419,60 @@ class BrandNameTest(unittest.TestCase):
         row = next(r for r in rep["setupPlan"]["items"] if r["area"] == "브랜드 키워드")
         self.assertEqual(row["status"], "info")
         self.assertIn("표시 이름", row["action"])
+
+
+class ActionPlanTest(unittest.TestCase):
+    """실행 계획표 — 흩어진 제안을 기대 효과 큰 순 할 일로."""
+
+    def _rep(self, **kw):
+        rep = {"mode": "efficiency", "period": {"days": 10}, "settings": {"minClicks": 20, "step": 0.2},
+               "totals": {"cost": 100000, "clk": 200},
+               "items": [{"level": "keyword", "id": "k1", "name": "비싼말", "adgroup": "g", "cost": 50000, "clk": 70,
+                          "bid": 1000, "suggestedBid": 600, "verdict": "감액", "rank": 1.1},
+                         {"level": "keyword", "id": "k2", "name": "버릴말", "adgroup": "g", "cost": 9000, "clk": 5, "verdict": "중단 검토"}],
+               "negativeKeywords": [{"term": "무료", "cost": 3000, "clk": 6}]}
+        rep.update(kw)
+        return rep
+
+    def test_plan_sorted_by_effect_with_confidence(self):
+        from plan import build_plan
+        p = build_plan(self._rep())
+        self.assertEqual([x["kind"] for x in p], ["down", "neg", "stop"])
+        down = p[0]
+        self.assertEqual(down["title"], "'비싼말' (g) 입찰가 1,000원 → 600원")
+        self.assertEqual(down["saveDay"], 1200)                     # 5,000원/일 × 40% × 0.6
+        self.assertEqual(down["confidence"], "높음")                # 클릭 70 = 기준 20의 3배 이상
+        self.assertEqual(down["effect"], "한 달 약 36,000원 절약 (어림)")
+        self.assertEqual(p[1]["saveDay"], 1000)                     # 3일 3,000원
+        self.assertEqual(p[2]["confidence"], "낮음")                # 클릭 5번
+
+    def test_efficiency_account_gets_cpc_segment_advice(self):
+        from plan import build_plan
+        rep = self._rep(items=[], negativeKeywords=[], breakdown={"device": [{"key": "PC", "cost": 60000, "clk": 40},
+                                                                            {"key": "모바일", "cost": 40000, "clk": 160}]})
+        p = build_plan(rep)
+        self.assertEqual(len(p), 1)
+        self.assertTrue(p[0]["title"].startswith("기기 'PC' 입찰 가중치"))
+        self.assertIn("클릭 1번에 1,500원", p[0]["why"])
+
+    def test_setup_todo_rises_without_money(self):
+        from plan import build_plan
+        rep = self._rep(items=[], negativeKeywords=[],
+                        setupPlan={"items": [{"area": "전환 추적", "status": "todo", "title": "전환 추적이 없어", "action": "설치", "impact": 5}]})
+        p = build_plan(rep)
+        self.assertEqual((p[0]["kind"], p[0]["howText"]), ("setup", "설치"))
+
+    def test_mail_shows_plan_and_pending_days(self):
+        from mailer import build_html
+        from run import carry_plan
+        rep = self._rep(client={"name": "가게"}, yesterday={"cost": 0, "clk": 0, "sales": 0}, saving=0, lossCost=0,
+                        period={"since": "a", "until": "b", "days": 10}, settings={"margin": 30, "minClicks": 20})
+        rep["totals"].update({"profit": 0, "sales": 0, "roas": 0})
+        rep["items"] = [{**it, "campaign": "c", "action": "", "profit": 0} for it in rep["items"]]
+        from plan import build_plan
+        rep["plan"] = build_plan(rep)
+        carry_plan(rep, {rep["plan"][0]["id"]: {"firstSeen": "2026-11-20", "pendingDays": 5}})
+        html = build_html(rep, "https://x", ["코멘트"])
+        self.assertIn("이번에 할 일 (효과 큰 순)", html)
+        self.assertIn("5일째 대기", html)
+        self.assertIn("한 달 약 36,000원 절약 (어림)", html)

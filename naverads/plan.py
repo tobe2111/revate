@@ -1,0 +1,198 @@
+"""실행 계획표 — 리포트 곳곳에 흩어진 제안을 '할 일 한 줄'로 모아, 기대 효과(원) 큰 순으로 세웁니다.
+
+사람 마케터가 하는 일: "이번 주 이것부터 하세요. 하면 한 달에 얼마가 아껴집니다. 이건 확실하고 저건 아직 데이터가 적습니다."
+이 모듈이 그 말을 숫자로 만듭니다. 줄마다
+  무엇을(대상 · 값) · 왜(근거 숫자) · 효과(하루 아낄 돈 / 더 남을 돈 / 더 올 클릭) · 확실도 · 누가(자동 운영 / 직접)
+를 답니다. 효과는 어림이며 화면 · 메일에 '어림'이라고 씁니다.
+id 는 날마다 같은 제안이면 같게 만들어, 홈페이지가 '며칠째 안 한 제안'을 셀 수 있게 합니다.
+"""
+from __future__ import annotations
+
+SEARCH_TERM_DAYS = 3      # 검색어 보고서 기간 (collect.SEARCH_TERM_DAYS 와 같게)
+NEW_KW_CTR = 0.02         # AI 새 키워드 클릭 어림에 쓰는 클릭률 (collect.AI_KW_EST_CTR 와 같게)
+DOWN_KEEP = 0.6           # 입찰가를 낮추면 광고비가 그 비율만큼 그대로 줄지 않음(순위가 조금 내려가며 클릭 단가가 덜 내려감) — 보수적으로
+SEG_SHARE = 0.08          # 광고비의 8% 이상 쓰는 구간만
+SEG_CPC = 1.3             # 평균보다 클릭당 비용이 30% 이상 비싼 구간
+PLAN_MAX = 15
+
+NAVER = "네이버 광고시스템 → "
+HOW = {
+    "auto": "자동 운영이 켜져 있으면 알아서 합니다 (보고서의 '적용' 버튼으로 바로 할 수도 있습니다)",
+    "segment": NAVER + "캠페인 → 광고그룹 → 기본 설정 → 'PC/모바일 입찰 가중치' · '요일/시간대' 에서 비율을 바꿉니다",
+    "ext": NAVER + "광고그룹 → 확장소재 탭 → 추가 (아래 'AI 확장소재 초안'을 그대로 써도 됩니다)",
+    "quality": NAVER + "광고그룹 → 광고 문구에 이 키워드를 넣고, 연결 페이지가 그 상품을 바로 보여 주는지 확인합니다",
+    "budget": NAVER + "캠페인 → 하루 예산 수정",
+}
+
+
+# 세팅 점검표 영역 → 이 계획표의 할 일 종류 (같은 영역이 이미 구체적인 할 일로 있으면 점검표 줄은 겹치므로 뺌)
+SETUP_KIND = {"제외 키워드": "neg", "광고 문구": "copy", "키워드 구조": "quality", "확장소재": "ext", "예산": "budget",
+              "시간대": "segment", "기기별 입찰": "segment"}
+
+
+def _conf(clk: float, min_clicks: float) -> str:
+    """판단에 쓴 클릭 수로 확실도 — 사람 마케터가 '아직 표본이 적다'고 말하는 기준을 숫자로."""
+    m = max(min_clicks or 30, 1)
+    return "높음" if clk >= m * 3 else "보통" if clk >= m else "낮음"
+
+
+def _won(v: float) -> str:
+    return f"{round(v):,}원"
+
+
+def build_plan(report: dict) -> list[dict]:
+    mode = report.get("mode")
+    days = max((report.get("period") or {}).get("days") or 14, 1)
+    st = report.get("settings") or {}
+    min_clk = st.get("minClicks") or 30
+    step = st.get("step") or 0.2
+    step = step / 100 if step > 1 else step
+    tot = report.get("totals") or {}
+    acct_cpc = (tot.get("cost") or 0) / tot["clk"] if tot.get("clk") else 0
+    profit_mode = mode == "profit"
+    out: list[dict] = []
+
+    def add(pid, kind, title, why, how, conf, save=0.0, gain=0.0, clicks=0.0, extra=None):
+        row = {"id": pid, "kind": kind, "title": title, "why": why, "how": "auto" if how == "auto" else "manual",
+               "howText": HOW.get(how, how), "confidence": conf,
+               "saveDay": round(max(save, 0)), "gainDay": round(max(gain, 0)), "clicksDay": round(max(clicks, 0), 1)}
+        if extra:
+            row.update(extra)
+        out.append(row)
+
+    items = [it for it in report.get("items", []) if it.get("level") == "keyword"]
+    # 1) 키워드 끄기 · 낮추기 · 올리기
+    for it in items:
+        v, cost, clk = it.get("verdict"), it.get("cost") or 0, it.get("clk") or 0
+        name, grp = it.get("name", ""), it.get("adgroup", "")
+        conf = _conf(clk, min_clk)
+        bid, sb = it.get("bid") or 0, it.get("suggestedBid") or 0
+        if v == "중단 검토":
+            why = f"{days}일 광고비 {_won(cost)} · 클릭 {clk:,}번" + (f" · 남은 돈 {_won(it.get('profit') or 0)}" if profit_mode else "")
+            add(f"stop:{it.get('id')}", "stop", f"'{name}' ({grp}) 광고 끄기", why + (f" — {it['note']}" if it.get("note") else ""),
+                "auto", conf, save=cost / days, gain=(-(it.get("profit") or 0)) / days if profit_mode else 0)
+        elif v == "감액" and cost > 0:
+            frac = (1 - sb / bid) if bid and 0 < sb < bid else step
+            to = f" {bid:,}원 → {sb:,}원" if bid and 0 < sb < bid else f" {round(step * 100)}% 낮추기"
+            add(f"down:{it.get('id')}", "down", f"'{name}' ({grp}) 입찰가{to}",
+                f"{days}일 광고비 {_won(cost)} · 클릭 {clk:,}번" + (f" · 평균 {it['rank']}위" if it.get("rank") else "")
+                + (f" — {it['note']}" if it.get("note") else ""),
+                "auto", conf, save=cost / days * frac * DOWN_KEEP)
+        elif v == "증액" and clk > 0:
+            frac = (sb / bid - 1) if bid and sb > bid else step
+            to = f" {bid:,}원 → {sb:,}원" if bid and sb > bid else f" {round(step * 100)}% 올리기"
+            add(f"up:{it.get('id')}", "up", f"'{name}' ({grp}) 입찰가{to}",
+                (f"{days}일 남은 돈 {_won(it.get('profit') or 0)} · " if profit_mode else "") + f"클릭 {clk:,}번"
+                + (f" — {it['note']}" if it.get("note") else ""),
+                "auto", conf, clicks=clk / days * frac,
+                gain=(it.get("profit") or 0) / days * frac * 0.5 if profit_mode and (it.get("profit") or 0) > 0 else 0)
+
+    # 2) 제외 키워드 — 한 줄로 묶음
+    neg = report.get("negativeKeywords") or []
+    if neg:
+        cost = sum(n.get("cost") or 0 for n in neg)
+        sure = [n for n in neg if n.get("kind") != "ai"]
+        add("neg", "neg", f"제외 키워드 {len(neg)}개 등록: " + ", ".join(n["term"] for n in neg[:5]) + (" 등" if len(neg) > 5 else ""),
+            f"최근 {SEARCH_TERM_DAYS}일 이 검색어들로 {_won(cost)}가 나갔고 살 사람이 아닐 가능성이 큽니다"
+            + (f" (AI 판단 {len(neg) - len(sure)}개는 사람이 확인)" if len(sure) < len(neg) else ""),
+            "auto", "높음" if sure else "보통", save=cost / SEARCH_TERM_DAYS,
+            extra={"terms": [n["term"] for n in neg[:20]]})
+
+    # 3) 새 키워드 — 실제 검색어(클릭 확인) · AI 제안(검색수 확인)
+    pos = report.get("positiveKeywords") or []
+    if pos:
+        real = [p for p in pos if p.get("source") != "ai"]
+        ai = [p for p in pos if p.get("source") == "ai"]
+        clicks = sum((p.get("clk") or 0) / (p.get("costDays") or SEARCH_TERM_DAYS) for p in real) \
+            + sum((p.get("monthly") or 0) / 30 * NEW_KW_CTR for p in ai)
+        parts = []
+        if real:
+            parts.append(f"손님이 실제로 검색해 클릭한 말 {len(real)}개")
+        if ai:
+            parts.append(f"네이버 연관 검색어에서 고른 말 {len(ai)}개 (월 검색 합계 {sum(p.get('monthly') or 0 for p in ai):,}회)")
+        add("add", "add", f"새 키워드 {len(pos)}개 등록: " + ", ".join(p["term"] for p in pos[:5]) + (" 등" if len(pos) > 5 else ""),
+            " · ".join(parts) + " — 키워드로 등록하면 입찰가를 따로 정하고 성과를 따로 봅니다",
+            "auto", "보통" if real else "낮음", clicks=clicks,
+            extra={"terms": [p["term"] for p in pos[:20]]})
+
+    # 4) 예산
+    for b in report.get("budgetShift") or []:
+        add(f"shift:{b.get('fromId')}:{b.get('toId')}", "budget", b["title"], b.get("detail", "") + " (총 광고비는 그대로)",
+            "budget", "보통")
+    for b in report.get("budgetLimited") or []:
+        add(f"budget:{b.get('campaignId')}", "budget", b.get("title", ""), b.get("detail", ""), "budget", "보통")
+
+    # 5) 시간대 · 기기 — 이익 기준 제안은 리포트 인사이트에서, 전환이 없는 계정은 클릭 단가로
+    for x in report.get("insights") or []:
+        if x.get("type") in ("hour", "device", "weekday"):
+            add(f"seg:{x['type']}:{x['title']}", "segment", x["title"], x.get("detail", ""), "segment", "보통")
+    if not profit_mode:
+        bd = report.get("breakdown") or {}
+        for kind, label in (("device", "기기"), ("hour", "시간대")):
+            rows = bd.get(kind) or []
+            if kind == "hour" and rows:
+                blk: dict[int, list[float]] = {}
+                for r in rows:
+                    try:
+                        b = int(r["key"]) // 4
+                    except (TypeError, ValueError):
+                        continue
+                    a = blk.setdefault(b, [0.0, 0.0])
+                    a[0] += r.get("cost") or 0; a[1] += r.get("clk") or 0
+                rows = [{"key": f"{b * 4}~{b * 4 + 3}시", "cost": a[0], "clk": a[1]} for b, a in sorted(blk.items())]
+            total, clk_t = sum(r.get("cost") or 0 for r in rows), sum(r.get("clk") or 0 for r in rows)
+            if total <= 0 or clk_t <= 0 or len(rows) < 2:
+                continue
+            avg = total / clk_t
+            for r in rows:
+                c, k = r.get("cost") or 0, r.get("clk") or 0
+                if k and c / total >= SEG_SHARE and c / k >= avg * SEG_CPC:
+                    w = max(50, min(90, round(avg / (c / k) * 100 / 10) * 10))
+                    add(f"cpc:{kind}:{r['key']}", "segment", f"{label} '{r['key']}' 입찰 가중치 {w}% 로 낮추기",
+                        f"이 구간 클릭 1번에 {_won(c / k)} — 평균 {_won(avg)}보다 비쌈 ({days}일 광고비 {_won(c)})",
+                        "segment", _conf(k, min_clk), save=c / days * (1 - w / 100) * DOWN_KEEP)
+
+    # 6) 광고 문구 · 품질 · 확장소재
+    for t in report.get("adTests") or []:
+        add(f"ab:{t.get('loserAdId')}", "copy", f"'{t.get('adgroup')}' 덜 눌리는 문구 끄기: '{t.get('loser')}'",
+            f"클릭률 {round((t.get('loserCtr') or 0) * 100, 2)}% vs 이긴 문구 {round((t.get('winnerCtr') or 0) * 100, 2)}%"
+            f" (확실도 {round((t.get('confidence') or 0) * 100)}%)", "auto", "높음")
+    for q in report.get("lowQuality") or []:
+        add(f"qi:{q.get('id')}", "quality", f"'{q.get('name')}' 품질지수 올리기 ({q.get('qi')}단계)",
+            f"{q.get('fix', '')} — 품질지수가 오르면 같은 순위를 더 싸게 삽니다 ({days}일 광고비 {_won(q.get('cost') or 0)})",
+            "quality", "보통", save=(q.get("cost") or 0) / days * 0.1)
+    ext = report.get("extensionIdeas") or []
+    if ext:
+        add("ext", "ext", f"확장소재 붙이기: " + ", ".join(e["adgroup"] for e in ext[:3]) + (" 등" if len(ext) > 3 else ""),
+            "확장소재(전화 · 홍보문구 · 서브링크)가 붙으면 광고가 커져 클릭률이 오릅니다", "ext", "보통")
+
+    # 7) 세팅 점검표의 할 일 (전환 추적 · 예산 없음 등) — 돈으로 못 재지만 영향이 큰 것
+    have = {o["kind"] for o in out}
+    for r in (report.get("setupPlan") or {}).get("items", []):
+        if r.get("status") != "todo" or SETUP_KIND.get(r.get("area")) in have:   # 위에서 이미 구체적인 할 일로 나온 영역은 빼기
+            continue
+        if not any(o["title"] == r.get("title") for o in out):
+            add(f"setup:{r.get('area')}:{r.get('title')}", "setup", f"{r.get('area')} — {r.get('title')}", "",
+                r.get("action") or "", "높음", extra={"impact": r.get("impact", 2)})
+
+    def score(o):
+        v = o["gainDay"] + o["saveDay"] + o["clicksDay"] * acct_cpc * 0.5
+        if o["kind"] == "setup":                # 돈으로 못 재는 세팅 — 전환 추적처럼 영향이 아주 큰 것(5)만 맨 위로
+            v += 1e6 if o.get("impact", 2) >= 5 else o.get("impact", 2) * 300
+        return v * {"높음": 1.0, "보통": 0.8, "낮음": 0.5}[o["confidence"]]
+    out.sort(key=score, reverse=True)
+    for o in out:
+        o.pop("impact", None)
+        o["effect"] = effect_text(o)
+    return out[:PLAN_MAX]
+
+
+def effect_text(o: dict) -> str:
+    """한 달 기준 어림 효과 한 마디."""
+    if o.get("gainDay"):
+        return f"한 달 약 {_won(o['gainDay'] * 30)} 더 남음 (어림)"
+    if o.get("saveDay"):
+        return f"한 달 약 {_won(o['saveDay'] * 30)} 절약 (어림)"
+    if o.get("clicksDay"):
+        return f"한 달 클릭 약 {round(o['clicksDay'] * 30):,}번 더 (어림)"
+    return ""

@@ -104,7 +104,8 @@ class Dashboard:
         return self.call("POST", "/ads/api/clients/sync" + ("?mode=send" if mode == "send" else ""), {"clients": clients})
 
     def put_report(self, cid: str, report: dict) -> None:
-        self.call("PUT", f"/ads/api/reports/{cid}", report)
+        res = self.call("PUT", f"/ads/api/reports/{cid}", report) or {}
+        carry_plan(report, res.get("plan") if isinstance(res, dict) else None)
 
     def notify(self, cid: str, payload: dict) -> dict:
         """알림톡 (홈페이지의 알림톡 기능으로 발송). 템플릿 승인 전이면 {ok: False, reason}."""
@@ -128,6 +129,17 @@ class Dashboard:
 
 
 FREQUENCIES = ("daily", "weekly", "monthly")
+
+
+def carry_plan(report: dict, carried) -> None:
+    """홈페이지가 어제 저장본과 맞춰 준 '처음 나온 날 · 며칠째'를 메일용 리포트에도 붙임."""
+    if not isinstance(carried, dict):
+        return
+    for p in report.get("plan") or []:
+        c = carried.get(p.get("id"))
+        if isinstance(c, dict):
+            p["firstSeen"] = c.get("firstSeen", p.get("firstSeen"))
+            p["pendingDays"] = int(c.get("pendingDays") or 0)
 
 
 def is_mail_day(freq: str, today: dt.date, alerts: list[dict]) -> bool:

@@ -76,6 +76,19 @@ def build_html(report: dict, link: str, comment_lines: list[str], variant: str =
         f'<span style="font-size:11px;font-weight:700;padding:2px 6px;border-radius:2px;background:{BG[it["verdict"]]};color:{COLORS[it["verdict"]]}">{it["verdict"]}</span>'
         f'<div style="font-size:11px;color:#64748b">{_e(it["action"])}</div></td></tr>'
         for it in actions)
+    plan = (report.get("plan") or [])[:5]
+    if plan:                     # 실행 계획표가 있으면 '추천 조치'를 기대 효과 큰 순 할 일로 바꿔 보여 줌
+        rows = "".join(
+            f'<tr><td style="padding:10px 6px;border-top:1px solid #dfe3e8;vertical-align:top;width:22px;color:#1747e6;font-weight:700">{i}</td>'
+            f'<td style="padding:10px 6px;border-top:1px solid #dfe3e8">'
+            f'<div style="font-weight:600">{_e(x["title"])}</div>'
+            + (f'<div style="font-size:12px;color:#646b75;margin-top:2px">{_e(x["why"])}</div>' if x.get("why") else "")
+            + f'<div style="font-size:12px;margin-top:4px">'
+            + (f'<b style="color:#059669">{_e(x["effect"])}</b> · ' if x.get("effect") else "")
+            + f'확실도 {_e(x["confidence"])} · {"자동 운영 가능" if x.get("how") == "auto" else "직접 설정"}'
+            + (f' · <span style="color:#c0262d">{x["pendingDays"]}일째 대기</span>' if (x.get("pendingDays") or 0) >= 3 else "")
+            + "</div></td></tr>"
+            for i, x in enumerate(plan, 1))
     from ai import plain_text      # 예전에 저장된 코멘트 · 다른 경로로 온 글도 기호 없이
     comment = "".join(f'<p style="margin:0 0 8px">{_e(plain_text(l))}</p>' for l in comment_lines if l.strip())
     alerts = "".join(
@@ -107,7 +120,7 @@ def build_html(report: dict, link: str, comment_lines: list[str], variant: str =
   {('<h2 style="font-size:15px;font-weight:600;margin:20px 0 0">📊 지난주와 비교</h2>' + compare_table(report["weekly"]["this"], report["weekly"]["prev"], "이번 주(최근 7일)", "지난주", efficiency)) if variant == "weekly" and report.get("weekly") else ''}
   <h2 style="font-size:15px;font-weight:600;margin:20px 0 8px">💡 오늘의 코멘트</h2>
   <div style="font-size:14px;line-height:1.7;color:#334155">{comment}</div>
-  {f'<h2 style="font-size:15px;font-weight:600;margin:20px 0 4px">추천 조치</h2><table style="width:100%;border-collapse:collapse;font-size:13px">{rows}</table>' if rows else ''}
+  {f'<h2 style="font-size:15px;font-weight:600;margin:20px 0 4px">{"이번에 할 일 (효과 큰 순)" if plan else "추천 조치"}</h2><table style="width:100%;border-collapse:collapse;font-size:13px">{rows}</table>' if rows else ''}
   <div style="text-align:center;margin:24px 0 4px">
    <a href="{_e(link)}" style="display:inline-block;background:#1747e6;color:#ffffff;text-decoration:none;font-weight:600;padding:13px 26px;border-radius:4px">전체 대시보드 보기</a>
   </div>
