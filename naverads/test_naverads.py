@@ -2853,3 +2853,29 @@ class EfficiencyGroupBaselineTest(unittest.TestCase):
         self.assertEqual(v["k10"], "유지")               # 계정 평균(싼 브랜드 포함)으로는 '비쌈'이지만 같은 그룹 안에서는 보통
         self.assertEqual(v["k12"], "감액")               # 같은 그룹 평균보다 1.5배 넘게 비싸고 클릭률도 낮음
         self.assertIn("같은 그룹", generic[2].note)
+
+
+class IntentScoreTest(unittest.TestCase):
+    def test_low_intent_cut_high_intent_protected(self):
+        from analyze import apply_intent, judge_efficiency
+        s = Settings(min_clicks=10)
+        a = Item(id="a", name="만화카페뜻", level="keyword", adgroup_id="g", clk=50, imp=1000, cost=50 * 100)
+        b = Item(id="b", name="이대만화카페", level="keyword", adgroup_id="g", clk=50, imp=3000, cost=50 * 400)
+        c = Item(id="c", name="만화카페", level="keyword", adgroup_id="g", clk=50, imp=1500, cost=50 * 120)
+        judge_efficiency([a, b, c], s)
+        self.assertEqual(b.verdict, "감액")                       # 효율만 보면 비싼 클릭
+        out = apply_intent([a, b, c], {"만화카페뜻": 10, "이대만화카페": 92, "만화카페": 55}, s)
+        self.assertEqual(a.verdict, "감액")                       # 의도 약함 → 감액
+        self.assertEqual(b.verdict, "유지")                       # 의도 강함 → 비싸도 지킴
+        self.assertEqual(c.verdict, "유지")
+        self.assertEqual(out["scored"], 3)
+        self.assertGreater(out["lowShare"], 0)
+        self.assertEqual(b.to_dict().get("intent"), 92)
+
+    def test_setup_plan_flags_low_intent_spend(self):
+        from setup_plan import setup_plan
+        p = setup_plan({"mode": "efficiency", "client": {"name": "샵"}, "insights": [], "breakdown": {},
+                        "intent": {"scored": 10, "lowShare": 0.3}})
+        row = next(i for i in p["items"] if i["area"] == "검색 의도")
+        self.assertEqual(row["status"], "todo")
+        self.assertIn("30%", row["title"])

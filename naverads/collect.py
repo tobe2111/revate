@@ -731,6 +731,17 @@ def build_report(api: NaverAds, client: dict, s: Settings, today: dt.date, *,
     if kind == "daily" and HISTORY_DAYS and items:
         soft_history(api, cid, items, since, conv, diagnostics)
     result = analyze(items, s)
+    if kind == "daily" and use_ai and result.get("mode") == "efficiency":
+        # 전환 추적이 없으면 AI 가 검색 의도로 '손님이 될 클릭'을 가늠해 판단을 다듬음 (광고비 큰 키워드부터)
+        try:
+            from ai import intent_scores
+            from analyze import apply_intent
+            top = sorted((it for it in result["items"] if it.level == "keyword" and it.cost > 0), key=lambda it: -it.cost)[:150]
+            sc = intent_scores([it.name for it in top], client.get("name", ""))
+            if sc:
+                result["intent"] = apply_intent(result["items"], sc, s)
+        except Exception as e:  # noqa: BLE001
+            diagnostics.append(f"검색 의도 점수 실패: {type(e).__name__}")
 
     # 캠페인별
     cst = api.stats(cid, list(camp_name), d(since), d(until)) if camp_name else {}
