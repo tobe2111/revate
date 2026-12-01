@@ -2775,3 +2775,17 @@ class SetupPlanTest(unittest.TestCase):
         self.assertFalse(p["local"])
         self.assertTrue(is_local("한라원 제주신화월드점"))
         self.assertTrue(is_local("법무법인 소예"))
+
+
+class ProbeShapeTest(unittest.TestCase):
+    def test_shape_keeps_keys_and_codes_but_no_values(self):
+        from probe import shape
+        sh = shape({"name": "벌툰 이대점", "phone": "01012345678", "adgroupType": "WEB_SITE", "status": "ELIGIBLE",
+                    "pcNetworkBidWeight": 100, "brand": "NIKE", "url": "https://shop.kr",
+                    "targets": [{"targetTp": "TIME_WEEKLY_TARGET", "target": {"mon": [1, 0]}}]})
+        txt = json.dumps(sh, ensure_ascii=False)
+        for secret in ("벌툰", "01012345678", "NIKE", "shop.kr"):
+            self.assertNotIn(secret, txt)
+        self.assertIn("CODE:WEB_SITE", txt)
+        self.assertIn("CODE:TIME_WEEKLY_TARGET", txt)
+        self.assertIn("pcNetworkBidWeight", txt)
