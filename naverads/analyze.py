@@ -36,6 +36,7 @@ class Settings:
     down_ratio: float = 0.7    # 이 배수 미만이면 중단 검토 (그 사이 1 미만은 감액)
     step: float = 0.2          # 증액·감액 추천 폭
     refund: float = 0.0        # 반품·취소로 사라지는 매출 비율 % (스마트스토어 연결 시 자동)
+    target_roas: float = 0.0   # 고객이 원하는 목표 ROAS % (실제 ROAS 기준, 0 = 없음 — 손익분기로만 판단)
     conv_basis: str = "purchase"   # all | purchase | purchase_direct (전환 상세 보고서가 있을 때)
     product_margins: dict = field(default_factory=dict)   # 상품명 → 마진 % (마진 계산기에서 가져옴)
     prior_clicks: int = 40     # 통계 보정 세기: 클릭이 이만큼일 때 내 성과와 그룹 평균을 반반 믿음
@@ -90,6 +91,7 @@ class Settings:
             product_margins=d.get("productMargins") if isinstance(d.get("productMargins"), dict) else {},
             experiment=bool(d.get("experiment", False)),
             goal="growth" if d.get("goal") == "growth" else "profit",
+            target_roas=f("targetRoas", 0.0, float, 0, 5000),
         )
 
     @property
@@ -198,9 +200,13 @@ def judge(item: Item, s: Settings) -> str:
     ratio = item.real_roas / item.be
     if not enough and ratio < 1:
         return "판단 보류"
-    if ratio >= s.up_line:
+    target = s.target_roas / 100 if s.target_roas else 0
+    if ratio >= s.up_line and item.real_roas >= target:
         return "증액"
     if ratio >= 1.0:
+        # 이익은 나지만 고객이 정한 목표 ROAS 에 못 미치면 조금 낮춰 효율을 목표 쪽으로 (끄지는 않음 — 이익이 나는 키워드)
+        if target and item.real_roas < target * 0.9 and enough:
+            return "감액"
         return "유지"
     if ratio >= s.down_ratio:
         return "감액"
