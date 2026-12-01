@@ -2879,3 +2879,26 @@ class IntentScoreTest(unittest.TestCase):
         row = next(i for i in p["items"] if i["area"] == "검색 의도")
         self.assertEqual(row["status"], "todo")
         self.assertIn("30%", row["title"])
+
+
+class IndustrySeedTest(unittest.TestCase):
+    def test_new_client_starts_from_peer_median(self):
+        from industry import category, industry_seeds
+        self.assertEqual(category("벌툰 이대점", "만화카페"), "카페·디저트")
+        self.assertEqual(category("법무법인 소예 경매"), "법률·전문")
+        sim = lambda u, d: {"upRatio": u, "downRatio": d, "step": 0.2, "basis": {"source": "sim"}}
+        cfg = {"1": {"name": "A카페", "tuning": sim(1.4, 0.75), "enabled": True},
+               "2": {"name": "B카페", "tuning": sim(1.2, 0.85), "enabled": True},
+               "3": {"name": "C카페", "tuning": None, "enabled": True},
+               "4": {"name": "D골프", "tuning": None, "enabled": True}}
+        seeds = industry_seeds(cfg)
+        self.assertEqual(set(seeds), {"3"})                         # 같은 업종 2곳 이상일 때만, 골프는 없음
+        self.assertEqual(seeds["3"]["upRatio"], 1.3)
+        self.assertEqual(seeds["3"]["basis"]["source"], "industry")
+
+    def test_sim_can_replace_industry_seed(self):
+        import run
+        saved = []
+        dash = types.SimpleNamespace(put_tuning=lambda cid, t: saved.append(t))
+        conf = {"tuning": {"upRatio": 1.3, "downRatio": 0.7, "step": 0.2, "basis": {"source": "industry"}}}
+        self.assertTrue(run.apply_sim_tune(dash, "1", conf, {"suggest": {"upRatio": 1.4, "downRatio": 0.7}, "judged": 50}))

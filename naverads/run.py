@@ -482,7 +482,7 @@ def apply_sim_tune(dash, cid: str, conf: dict, sim: dict | None) -> bool:
         return False
     cur = conf.get("tuning") if isinstance(conf.get("tuning"), dict) else {}
     basis = cur.get("basis") or {}
-    if basis and basis.get("source") != "sim":
+    if basis and basis.get("source") not in ("sim", "industry"):
         return False
     from calibrate import DEFAULT as TUNE_DEFAULT       # 홈페이지는 upRatio · downRatio · step 셋 다 있어야 받음
     new = {**TUNE_DEFAULT, **{k: v for k, v in cur.items() if k != "basis"}, **sim["suggest"],
@@ -519,6 +519,17 @@ def auto_tune(dash, configs: dict, today: dt.date, acts: list[dict] | None = Non
                 changed += 1
             except Exception as e:  # noqa: BLE001
                 log(f"기준값 저장 실패 ({type(e).__name__})")
+    # 업종 출발점 — 기준이 아직 없는 업체는 같은 업종 업체들이 다듬은 기준의 가운데 값으로 시작
+    try:
+        from industry import industry_seeds
+        for cid, t in industry_seeds(configs).items():
+            if not configs[cid].get("enabled"):
+                continue
+            dash.put_tuning(cid, t)
+            configs[cid]["tuning"] = t
+            changed += 1
+    except Exception as e:  # noqa: BLE001
+        log(f"업종 기준 공유 건너뜀 ({type(e).__name__})")
     log(f"기준값 자동 조정: 측정된 조치 {sum(1 for a in acts if a.get('after'))}건, 조정된 고객 {changed}곳")
     return acts
 
