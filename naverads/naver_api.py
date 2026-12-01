@@ -14,6 +14,7 @@ import hmac
 import json
 import math
 import random
+import re
 import time
 import urllib.error
 import urllib.parse
@@ -24,9 +25,21 @@ STAT_FIELDS = ["impCnt", "clkCnt", "salesAmt", "ccnt", "convAmt", "avgRnk"]
 
 
 class NaverAdsError(RuntimeError):
-    def __init__(self, status: int, message: str):
+    def __init__(self, status: int, message: str, where: str = ""):
         super().__init__(f"HTTP {status}: {message}")
         self.status = status
+        self.where = where          # 'GET /ncc/keywords' 처럼 — 번호(계정 · 캠페인 ID)는 가림
+        self.code = ""              # 네이버 오류 번호 (본문의 code) — 공개 로그에 남겨도 되는 것만
+        try:
+            c = json.loads(message).get("code")
+            self.code = str(c) if isinstance(c, (int, str)) and str(c).isdigit() else ""
+        except (ValueError, AttributeError):
+            pass
+
+
+def mask_path(path: str) -> str:
+    """경로 속 번호 · ID 를 가림 (공개 로그용): /ncc/keywords/nkw-a001-01-0000 → /ncc/keywords/:id"""
+    return "/".join(":id" if re.search(r"\d", seg) else seg for seg in path.split("/"))
 
 
 def signature(secret: str, timestamp: str, method: str, uri: str) -> str:
@@ -84,7 +97,7 @@ class NaverAds:
                 if (e.code == 429 or e.code >= 500) and attempt < retries:
                     time.sleep(2 ** attempt + 1 + random.random() * 2)   # 여러 묶음이 같은 키로 돌 때 동시에 다시 부르지 않게
                     continue
-                raise NaverAdsError(e.code, msg) from None
+                raise NaverAdsError(e.code, msg, f"{method} {mask_path(path)}") from None
             except (urllib.error.URLError, TimeoutError, ConnectionError) as e:
                 if attempt < retries:
                     time.sleep(2 ** attempt + 1 + random.random() * 2)   # 여러 묶음이 같은 키로 돌 때 동시에 다시 부르지 않게

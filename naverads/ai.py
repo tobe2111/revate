@@ -28,6 +28,14 @@ def _env(name: str) -> str:
     return os.environ.get(name, "").strip()
 
 
+def _why(e: Exception) -> str:
+    """실패 이유 — 이름만. AI 연결(페더레이션) 실패는 짧은 설명도 (콘솔 인증 기록에서 찾을 수 있게, 비밀값은 없음)."""
+    name = type(e).__name__
+    if "WorkloadIdentity" in name or "IdentityToken" in name:
+        return f"{name} — {' '.join(str(e).split())[:140]}"
+    return name
+
+
 def federation_ready() -> bool:
     """ID 페더레이션에 필요한 번호가 다 있고, 출입증을 받을 곳(GitHub Actions 또는 토큰 파일)이 있는지."""
     return all(_env(v) for v in FED_VARS) and bool(
@@ -159,7 +167,7 @@ def write_comment(report: dict) -> str | None:
             ]
         return None
     except Exception as e:  # noqa: BLE001 — AI 가 실패해도 리포트·메일은 나가야 함 (SDK 버전 차이 등)
-        print(f"  AI 코멘트 실패: {type(e).__name__}", flush=True)
+        print(f"  AI 코멘트 실패: {_why(e)}", flush=True)
         return None
 
 
@@ -220,7 +228,7 @@ def suggest_ad_copy(candidates: list[dict], winners: list[dict] | None = None) -
             return {}
         data = json.loads(next(b.text for b in resp.content if b.type == "text"))
     except Exception as e:  # noqa: BLE001
-        print(f"  광고 문구 제안 실패: {type(e).__name__}", flush=True)
+        print(f"  광고 문구 제안 실패: {_why(e)}", flush=True)
         return {}
     valid_ids = {c["adId"] for c in candidates}
     out: dict[str, list[dict]] = {}
@@ -276,7 +284,7 @@ def classify_search_terms(terms: list[str], keywords: list[str], business: str =
             return {}
         data = json.loads(next(b.text for b in resp.content if b.type == "text"))
     except Exception as e:  # noqa: BLE001 — AI 가 실패해도 리포트는 나감
-        print(f"  검색어 분류 실패: {type(e).__name__}", flush=True)
+        print(f"  검색어 분류 실패: {_why(e)}", flush=True)
         return {}
     allowed = set(terms)
     return {x["term"]: {"intent": x["intent"], "why": str(x.get("why", ""))[:30]}
@@ -299,7 +307,7 @@ def _ask_json(system: str, user: str, schema: dict, effort: str = "low") -> dict
             return None
         return json.loads(next(b.text for b in resp.content if b.type == "text"))
     except Exception as e:  # noqa: BLE001
-        print(f"  AI 호출 실패: {type(e).__name__}", flush=True)
+        print(f"  AI 호출 실패: {_why(e)}", flush=True)
         return None
 
 
@@ -326,7 +334,7 @@ def _ask_text(system: str, user: str, payload: dict) -> str | None:
                           + ". 데이터에 있는 숫자만 써서 전체를 다시 써주세요."}]
         return None
     except Exception as e:  # noqa: BLE001
-        print(f"  AI 글쓰기 실패: {type(e).__name__}", flush=True)
+        print(f"  AI 글쓰기 실패: {_why(e)}", flush=True)
         return None
 
 
