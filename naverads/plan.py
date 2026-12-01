@@ -8,7 +8,7 @@ id 는 날마다 같은 제안이면 같게 만들어, 홈페이지가 '며칠�
 """
 from __future__ import annotations
 
-SEARCH_TERM_DAYS = 3      # 검색어 보고서 기간 (collect.SEARCH_TERM_DAYS 와 같게)
+SEARCH_TERM_DAYS = 7      # 검색어 보고서 기간 (collect.SEARCH_TERM_DAYS 와 같게)
 NEW_KW_CTR = 0.02         # AI 새 키워드 클릭 어림에 쓰는 클릭률 (collect.AI_KW_EST_CTR 와 같게)
 DOWN_KEEP = 0.6           # 입찰가를 낮추면 광고비가 그 비율만큼 그대로 줄지 않음(순위가 조금 내려가며 클릭 단가가 덜 내려감) — 보수적으로
 SEG_SHARE = 0.08          # 광고비의 8% 이상 쓰는 구간만

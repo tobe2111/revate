@@ -849,7 +849,7 @@ class ConversionBasisTest(unittest.TestCase):
         self.assertEqual((good["conv"], good["sales"]), (20, 900000))       # 회원가입 5건은 빠짐
         self.assertEqual(api.report_days["AD_CONVERSION_DETAIL"][0], "2026-11-02")
         self.assertEqual(api.report_days["AD_CONVERSION_DETAIL"][-1], "2026-11-29")
-        self.assertEqual(api.report_days["EXPKEYWORD"], ["2026-11-29", "2026-11-28", "2026-11-27"])
+        self.assertEqual(api.report_days["EXPKEYWORD"], [f"2026-11-{d}" for d in range(29, 22, -1)])   # 최근 7일
 
     def test_direct_purchase_only(self):
         _, rep = self.rep("purchase_direct")
@@ -3490,14 +3490,14 @@ class ActionPlanTest(unittest.TestCase):
     def test_plan_sorted_by_effect_with_confidence(self):
         from plan import build_plan
         p = build_plan(self._rep())
-        self.assertEqual([x["kind"] for x in p], ["down", "neg", "stop"])
+        self.assertEqual([x["kind"] for x in p], ["down", "stop", "neg"])   # 끄기 900원/일 × 확실도 낮음 0.5 > 제외 429원/일
         down = p[0]
         self.assertEqual(down["title"], "'비싼말' (g) 입찰가 1,000원 → 600원")
         self.assertEqual(down["saveDay"], 1200)                     # 5,000원/일 × 40% × 0.6
         self.assertEqual(down["confidence"], "높음")                # 클릭 70 = 기준 20의 3배 이상
         self.assertEqual(down["effect"], "한 달 약 36,000원 절약 (어림)")
-        self.assertEqual(p[1]["saveDay"], 1000)                     # 3일 3,000원
-        self.assertEqual(p[2]["confidence"], "낮음")                # 클릭 5번
+        self.assertEqual(p[2]["saveDay"], 429)                      # 7일 3,000원
+        self.assertEqual(p[1]["confidence"], "낮음")                # 클릭 5번
 
     def test_efficiency_account_gets_cpc_segment_advice(self):
         from plan import build_plan
@@ -3640,3 +3640,10 @@ class SplitPlanTest(unittest.TestCase):
         kws = [Item(id=str(i), name=n, level="keyword", adgroup="g", adgroup_id="grp-2", cost=1000)
                for i, n in enumerate(["원목침대", "원목침대퀸", "원목침대추천", "원목침대가격", "원목침대싱글", "원목침대프레임"])]
         self.assertIsNone(split_plan(kws))
+
+
+class SearchTermWindowTest(unittest.TestCase):
+    def test_plan_and_collect_agree(self):
+        import collect, plan
+        self.assertEqual(collect.SEARCH_TERM_DAYS, plan.SEARCH_TERM_DAYS)
+        self.assertGreaterEqual(collect.SEARCH_TERM_DAYS, 7)
