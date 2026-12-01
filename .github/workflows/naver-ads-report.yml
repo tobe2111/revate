@@ -39,7 +39,8 @@ permissions:
   id-token: write  # AI 연결(ID 페더레이션) — 실행마다 몇 분짜리 출입증을 받아 Anthropic 에 보여 줌 (키 보관 없음)
 
 concurrency:
-  group: naver-ads-report
+  # 시험 · 점검 실행(콘솔 '지금 실행')이 같은 줄에 서면 기다리던 08:20 예비 실행을 밀어내 취소시킬 수 있음 — 종류별로 줄을 나눔
+  group: naver-ads-report-${{ inputs.mode || 'send' }}
   cancel-in-progress: false
 
 jobs:

@@ -170,8 +170,8 @@ def _settings_payload(report: dict) -> dict:
         if it.get("suggestedBid") and it.get("suggestedBid") != it.get("bid"):
             row["제안입찰가"] = it["suggestedBid"]
         for k in ("leads", "cpl", "profit"):
-            if k in it and report.get("mode") != "efficiency":
-                row[k] = it[k]
+            if k in it and (report.get("mode") == "profit" or (report.get("mode") == "leads" and k != "profit")):
+                row[k] = it[k]                 # 문의 기준 계정의 '이익'은 비교용 가상 숫자라 AI 에 넘기지 않음
         top.append(row)
     if top:
         out["광고비큰키워드"] = top

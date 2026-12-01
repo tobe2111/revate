@@ -42,7 +42,13 @@ def _delta(now: float, before: float, good_up: bool = True) -> str:
     return f'<span style="color:{color};font-weight:600">{"▲" if up else "▼"} {abs(r) * 100:.0f}%</span>'
 
 
-def compare_table(this: dict, prev: dict, this_label: str, prev_label: str, efficiency: bool) -> str:
+def compare_table(this: dict, prev: dict, this_label: str, prev_label: str, efficiency: bool,
+                  days: tuple[int, int] | None = None) -> str:
+    """days=(이번 일수, 지난 일수)가 다르면 하루 평균으로 견줌 (2월 28일 vs 1월 31일을 합계로 견주면 같은 하루 광고비도 '▼10%')."""
+    if days and days[0] and days[1] and days[0] != days[1]:
+        per = lambda d, n: {k: (v / n if isinstance(v, (int, float)) and v is not None else v) for k, v in d.items()}
+        this, prev = per(this, days[0]), per(prev, days[1])
+        this_label, prev_label = this_label + " 하루 평균", prev_label + " 하루 평균"
     rows = [("광고비", "cost", False, won), ("클릭", "clk", True, lambda v: f"{round(v):,}회"),
             ("전환매출", "sales", True, won)]
     if not efficiency:
@@ -151,7 +157,8 @@ def build_monthly_html(report: dict, link: str) -> str:
     + "".join(f'<div style="font-size:14px;margin-top:4px">· {_e(l)}</div>' for l in report["proof"])
     + f'<div style="font-size:11px;color:#646b75;margin-top:6px">서비스 시작 전 30일과 견준 단순 비교입니다. 계절 · 광고비 변화가 함께 섞여 있습니다.</div></div>')
    if report.get("proof") else ''}
- {compare_table(this, pm, f"{int(m)}월", f"{int(pmm)}월" if pmm else "지난달", efficiency)}
+ {compare_table(this, pm, f"{int(m)}월", f"{int(pmm)}월" if pmm else "지난달", efficiency,
+                (report["period"].get("days") or 0, pm.get("days") or 0))}
  {(f'<p style="font-size:14px;margin-top:12px">📞 광고로 온 문의 <b>{li["matched"]:,}건</b> · 문의 1건에 <b>{won(li["cpl"])}</b> (전화 · 카톡 · 상담 신청)</p>') if li.get("matched") else ''}
  {'<p style="font-size:13px;color:#d97706;margin-top:12px">전환 추적이 설정되지 않아 이익은 계산하지 않았습니다.</p>' if report.get("mode") == "efficiency" else ''}
  {f'<h2 style="font-size:15px;font-weight:600;margin:20px 0 0">캠페인 상위 5개</h2><table style="width:100%;border-collapse:collapse;font-size:13px"><tr style="color:#646b75;font-size:12px"><td></td><td style="text-align:right;padding:0 6px">광고비</td><td style="text-align:right;padding:0 6px">실제 이익</td></tr>{camps}</table>' if camps else ''}
