@@ -269,6 +269,16 @@ def main() -> None:
                     report.setdefault("diagnostics", []).append("서비스 전 기준값 조회 실패")
             report.pop("_campaign_ids", None)
             apply_sim_tune(dash, client["id"], conf, report.get("simTune"))
+            if os.environ.get("NAVER_DATALAB_ID") and (today.weekday() == 0 or mode == "test"):   # 수요 예측 — 주 1회
+                try:
+                    from demand import demand_for
+                    dm = demand_for(report, today)
+                    if dm:
+                        report["demand"] = dm
+                        if dm.get("advice"):
+                            report.setdefault("insights", []).append({"type": "budget", "title": "검색 수요 예측", "detail": dm["advice"]})
+                except Exception as e:  # noqa: BLE001
+                    report.setdefault("diagnostics", []).append(f"수요 예측 실패: {type(e).__name__}")
             brief = conf.get("setupBrief") if isinstance(conf.get("setupBrief"), dict) else None
             if brief and brief.get("business") and (mode == "test" or str(brief.get("at", ""))[:10] >= (today - dt.timedelta(days=2)).isoformat()
                                                    or not report.get("campaigns")):
