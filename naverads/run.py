@@ -214,6 +214,7 @@ def main() -> None:
     failed = 0
     failed_partial = 0      # 일일 처리는 됐지만 일부(월간 보고서)가 실패
     force = os.environ.get("FORCE_RESEND", "").strip() in ("1", "true")    # 사람이 손으로 돌린 send — 다시 보내려는 것
+    probed = False
     for n, client in enumerate(targets, 1):
         conf = configs.get(client["id"], {})
         if mode == "send" and not force and conf.get("sentOn") == today.isoformat():
@@ -268,6 +269,18 @@ def main() -> None:
                     report.setdefault("diagnostics", []).append("서비스 전 기준값 조회 실패")
             report.pop("_campaign_ids", None)
             apply_sim_tune(dash, client["id"], conf, report.get("simTune"))
+            if mode == "test" and not probed and os.environ.get("PROBE", "1") != "0":
+                probed = True
+                try:
+                    import json as _json
+                    from probe import probe
+                    camp = next((c for c in report.get("campaigns") or [] if c.get("id")), None)
+                    grp = next((i.get("adgroupId") for i in report.get("items") or [] if i.get("adgroupId")), None)
+                    if camp and grp:
+                        for label, sh in probe(api, client["id"], camp["id"], grp):
+                            log(f"API 모양 · {label}: {_json.dumps(sh, ensure_ascii=False)[:3000]}")
+                except Exception as e:  # noqa: BLE001
+                    log(f"API 모양 읽기 실패 ({type(e).__name__})")
             if not report.get("summary"):
                 report["summary"] = rule_summary({**report, "items": _items(report)}, s, "키워드")
             comment = write_comment(report) if mode != "dry-run" else None
