@@ -891,6 +891,15 @@ def build_report(api: NaverAds, client: dict, s: Settings, today: dt.date, *,
             # 월요일 리포트에 '계약 표시 안 한 문의' — 표시가 쌓여야 문의 가치를 실제 기록으로 계산할 수 있음
             if today.weekday() == 0 and lead_info.get("unmarked"):
                 lead_info["askMark"] = True
+            from leads import lead_positive_queries
+            have_pos = {p["term"].replace(" ", "") for p in extra.get("positiveKeywords") or []}
+            lp = lead_positive_queries(lead_info, result["items"], group_names, have_pos)
+            if lp:
+                extra["positiveKeywords"] = lp + (extra.get("positiveKeywords") or [])
+                extra.setdefault("insights", []).insert(0, {
+                    "type": "expand", "title": f"문의가 난 검색어 {len(lp)}개를 키워드로 등록",
+                    "detail": "손님이 이 말로 검색해 광고로 들어와 실제로 문의했습니다. 아직 키워드로 등록되지 않아 입찰가를 따로 걸 수 없습니다. "
+                              f"예) {', '.join(p['term'] + f'(문의 {p['leads']}건)' for p in lp[:3])}"})
             from leads import negative_queries
             have = {n["term"].replace(" ", "") for n in extra.get("negativeKeywords") or []}
             nq = negative_queries(lead_info, result["items"], group_names, have)
