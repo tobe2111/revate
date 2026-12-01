@@ -34,9 +34,10 @@ DEVICE_API = {"PC": "PC", "모바일": "MOBILE"}
 WEIGHT_GROUPS = 5         # 가중치 '적용' 버튼을 달 광고그룹 수 (광고비 큰 순)
 
 
-def weight_targets(items: list[dict], device: str, w: int) -> list[dict]:
+def weight_targets(items: list[dict], device: str, w: int) -> tuple[list[dict], float]:
     """기기 가중치를 바꿀 광고그룹 — 광고비가 큰 순으로. 홈페이지 '적용'이 이 id 로 리포트에 있는 제안인지 확인함.
-    광고그룹마다 지금 가중치에 w% 를 곱해 낮춤 (지금 120% 면 96%)."""
+    w 는 '목표 가중치'(절대값) — 이미 그 이하면 홈페이지가 바꾸지 않음 (같은 제안을 다시 눌러 계속 내려가지 않게).
+    둘째 값은 이 광고그룹들이 계정 키워드 광고비에서 차지하는 몫 (효과 어림에 씀)."""
     cost: dict[str, list] = {}
     for it in items:
         gid = it.get("adgroupId") or ""
@@ -44,7 +45,9 @@ def weight_targets(items: list[dict], device: str, w: int) -> list[dict]:
             c = cost.setdefault(gid, [it.get("adgroup", ""), 0.0])
             c[1] += it.get("cost") or 0
     top = sorted(cost.items(), key=lambda kv: -kv[1][1])[:WEIGHT_GROUPS]
-    return [{"op": "device_weight", "id": f"dev:{gid}|{device}|{w}", "label": f"'{name}' 에 적용"} for gid, (name, _) in top]
+    total = sum(c for _, c in cost.values())
+    share = sum(c for _, (_, c) in top) / total if total else 0.0
+    return [{"op": "device_weight", "id": f"dev:{gid}|{device}|{w}", "label": f"'{name}' 에 적용"} for gid, (name, _) in top], share
 
 
 def _conf(clk: float, min_clicks: float) -> str:
@@ -166,10 +169,11 @@ def build_plan(report: dict) -> list[dict]:
                 if k and c / total >= SEG_SHARE and c / k >= avg * SEG_CPC:
                     w = max(70, min(90, round(avg / (c / k) * 100 / 10) * 10))     # 한 번에 30% 넘게 내리지 않음
                     dev = DEVICE_API.get(r["key"]) if kind == "device" else None
+                    targets, share = weight_targets(items, dev, w) if dev else ([], 1.0)
                     add(f"cpc:{kind}:{r['key']}", "segment", f"{label} '{r['key']}' 입찰 가중치 {w}% 로 낮추기",
                         f"이 구간 클릭 1번에 {_won(c / k)} — 평균 {_won(avg)}보다 비쌈 ({days}일 광고비 {_won(c)})",
-                        "segment", _conf(k, min_clk), save=c / days * (1 - w / 100) * DOWN_KEEP,
-                        extra={"apply": weight_targets(items, dev, w)} if dev else None)
+                        "segment", _conf(k, min_clk), save=c / days * (1 - w / 100) * DOWN_KEEP * share,   # 버튼이 닿는 광고그룹 몫만
+                        extra={"apply": targets} if targets else None)
 
     # 6) 광고 문구 · 품질 · 확장소재
     for t in report.get("adTests") or []:
