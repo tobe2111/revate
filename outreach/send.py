@@ -97,7 +97,8 @@ STOP_AFTER_SEC = 4.5 * 3600     # 이 시간이 지나면 남은 건 다음 날�
 RECORD_EVERY = 10               # 몇 통마다 시트에 기록할지
 RECONNECT_EVERY = 50            # 몇 통마다 메일 서버에 다시 접속할지
 MAX_CONSECUTIVE_ERRORS = 3      # 연속 오류가 이만큼 나면 그날은 중단
-UNSUB_LOOKBACK_DAYS = 14        # 수신거부·반송 확인할 기간
+UNSUB_LOOKBACK_DAYS = 14        # 수신거부·반송·답장 확인할 기간
+STATS_DAYS = 14                 # 조합별 반응을 셀 기간
 
 # ───────── 안전장치 (계정 정지·평판 하락 예방) ─────────
 # 최근 SAFETY_WINDOW_DAYS 일 동안 보낸 메일 대비 반송·수신거부 비율이 기준을 넘으면 그날은 보내지 않고 보고만 함.
@@ -107,6 +108,7 @@ SAFETY_MIN_SENT = 100           # 이만큼은 보내 본 뒤부터 비율을 �
 BOUNCE_LIMIT = 0.05             # 반송 5% 초과 → 멈춤 (주소 목록 품질 문제, 계속 보내면 평판 하락)
 UNSUB_LIMIT = 0.01              # 수신거부 회신 1% 초과 → 멈춤 (스팸 신고도 비슷하게 늘고 있다는 신호)
 RUN_FAIL_LIMIT = 0.10           # 발송 중 즉시 거절 10% 초과(50통 이후) → 그날 중단
+REPLY_SUBJECT_KEYS = ("제휴 제안", "광고비 절감 제안", "네이버 광고")   # 우리 메일에 대한 답장으로 볼 제목
 UNSUB_WORDS = ("수신거부", "수신 거부", "거부합니다", "보내지 마", "unsubscribe")
 
 
@@ -208,21 +210,30 @@ def personalize(template: str, name: str, is_html: bool) -> str:
     return template.replace("{{NAME}}", html_escape(name) if is_html else name)
 
 
-def pick_variant(to_addr: str, name: str) -> tuple[str, str]:
-    """받는 주소로 정해지는 제목·첫 문단 (같은 곳은 늘 같은 조합, 전체로는 고르게 섞임)."""
-    h = sum(ord(c) for c in to_addr.lower())
+def variant_of(to_addr: str) -> tuple[int, int]:
+    """받는 주소로 정해지는 (제목 번호, 첫 문단 번호). 같은 곳은 늘 같은 조합, 전체로는 고르게 섞임."""
+    h = sum(ord(c) for c in to_addr.strip().lower())
+    return h % len(SUBJECTS), (h // len(SUBJECTS)) % len(OPENINGS)
+
+
+def pick_variant(to_addr: str, name: str) -> tuple[str, str, str]:
+    """(제목, 첫 문단, 조합 이름 예: '제목2·문단3')."""
+    si, oi = variant_of(to_addr)
     clean = clean_name(name)
-    subj = SUBJECTS[h % len(SUBJECTS)]
+    subj = SUBJECTS[si]
     if "{{NAME}}" in subj:
-        subj = subj.replace("{{NAME}}", clean) if clean else SUBJECTS[0]
-    return subj, OPENINGS[(h // len(SUBJECTS)) % len(OPENINGS)]
+        if clean:
+            subj = subj.replace("{{NAME}}", clean)
+        else:
+            si, subj = 0, SUBJECTS[0]
+    return subj, OPENINGS[oi], f"제목{si + 1}·문단{oi + 1}"
 
 
 def build_message(to_addr: str, html: str, text: str, name: str = "", subject: str | None = None) -> EmailMessage:
     msg = EmailMessage(policy=email.policy.SMTP)
     msg["From"] = Address(FROM_NAME, addr_spec=FROM_ADDR)
     msg["To"] = to_addr                      # 받는 사람은 항상 1명
-    auto_subject, opening = pick_variant(to_addr, name)
+    auto_subject, opening, _ = pick_variant(to_addr, name)
     html = html.replace("{{OPENING}}", opening)
     text = text.replace("{{OPENING}}", opening)
     msg["Subject"] = subject or auto_subject
@@ -344,7 +355,9 @@ def scan_mailbox(user: str, password: str) -> list[dict]:
                 recent = True
             bounce = frm.startswith(("mailer-daemon", "postmaster")) or "delivery status" in subj.lower() \
                 or "undeliver" in subj.lower() or "반송" in subj or "전송 실패" in subj
-            reply = "제휴 제안" in subj or any(w in subj for w in UNSUB_WORDS)
+            is_re = bool(re.match(r"^\s*(re|회신|답장|답변)\s*[:：]", subj, re.I))
+            reply = (any(k in subj for k in REPLY_SUBJECT_KEYS) or is_re
+                     or any(w in subj for w in UNSUB_WORDS))
             if not (bounce or reply):
                 continue
             typ, full = imap.fetch(mid, "(BODY.PEEK[])")
@@ -362,12 +375,79 @@ def scan_mailbox(user: str, password: str) -> list[dict]:
             elif frm and frm != FROM_ADDR and (any(w in subj for w in UNSUB_WORDS) or
                                                any(w in text[:3000] for w in UNSUB_WORDS)):
                 items.append({"email": frm, "reason": "수신거부 회신", "recent": recent})
+            elif frm and frm != FROM_ADDR and not frm.endswith("@ur-team.com"):
+                items.append({"email": frm, "reason": "답장", "recent": recent})
     finally:
         try:
             imap.logout()
         except Exception:  # noqa: BLE001
             pass
     return items
+
+
+def sent_recipients(user: str, password: str, days: int) -> dict[str, int]:
+    """보낸편지함에서 최근 days 일 동안 우리 제휴 메일을 받은 주소 → 실제로 받은 제목 번호(0부터)."""
+    since = (dt.datetime.now(KST) - dt.timedelta(days=days)).strftime("%d-%b-%Y")
+    out: dict[str, int] = {}
+    imap = imaplib.IMAP4_SSL(IMAP_HOST, IMAP_PORT)
+    try:
+        imap.login(user, password)
+        imap.select(sent_folder(imap), readonly=True)
+        typ, data = imap.search(None, "SINCE", since)
+        ids = data[0].split() if typ == "OK" and data and data[0] else []
+        for i in range(0, len(ids), 500):
+            typ, rows = imap.fetch(b",".join(ids[i:i + 500]), "(BODY.PEEK[HEADER.FIELDS (TO SUBJECT)])")
+            for r in rows or []:
+                if not isinstance(r, tuple):
+                    continue
+                h = email.message_from_bytes(r[1])
+                subj = decode_header(h.get("Subject"))
+                if any(k in subj for k in REPLY_SUBJECT_KEYS) and "보고" not in subj:
+                    to = parseaddr(decode_header(h.get("To")))[1].lower()
+                    if to:
+                        out[to] = 0 if subj.strip() == SUBJECTS[0] else 1
+    finally:
+        try:
+            imap.logout()
+        except Exception:  # noqa: BLE001
+            pass
+    return out
+
+
+def variant_report(sent: dict[str, int], found: list[dict]) -> str:
+    """제목·첫 문단 조합별 보낸 수 · 답장 수 · 수신거부 수 (최근 STATS_DAYS 일)."""
+    sent_set = set(sent)
+    key = lambda a: (sent[a], variant_of(a)[1])  # noqa: E731  실제 받은 제목 · 첫 문단
+    stats: dict[tuple[int, int], list[int]] = {}
+    for a in sent_set:
+        stats.setdefault(key(a), [0, 0, 0])[0] += 1
+    seen: set[tuple[str, str]] = set()
+    for f in found:
+        if f["email"] not in sent_set or (f["email"], f["reason"]) in seen:
+            continue
+        seen.add((f["email"], f["reason"]))
+        if f["reason"] == "답장":
+            stats[key(f["email"])][1] += 1
+        elif f["reason"] == "수신거부 회신":
+            stats[key(f["email"])][2] += 1
+    if not stats:
+        return ""
+    lines = [f"[제목·첫 문단 조합별 반응 — 최근 {STATS_DAYS}일]",
+             "조합 | 보낸 곳 | 답장 | 답장률 | 수신거부"]
+    for (si, oi), (n, r, u) in sorted(stats.items(), key=lambda x: -(x[1][1] / max(x[1][0], 1))):
+        lines.append(f"제목{si + 1}·문단{oi + 1} | {n} | {r} | {r / max(n, 1):.1%} | {u}")
+    lines.append("(제목1=[제휴 제안]… / 제목2=OO 담당자님께, 네이버 광고비 절감 제안드립니다)")
+    return "\n".join(lines)
+
+
+def sent_folder(imap: imaplib.IMAP4_SSL) -> str:
+    typ, data = imap.list()
+    for raw in data or []:
+        line = raw.decode("utf-8", "replace") if isinstance(raw, bytes) else str(raw)
+        m = re.search(r'\(([^)]*)\) "[^"]*" (.+)$', line)
+        if m and "\\Sent" in m.group(1):
+            return m.group(2).strip()
+    raise RuntimeError("보낸편지함을 찾지 못함")
 
 
 def count_sent(user: str, password: str, days: int) -> int:
@@ -399,7 +479,7 @@ def count_sent(user: str, password: str, days: int) -> int:
 def safety_check(found: list[dict], sent: int) -> str:
     """반송·수신거부 비율이 기준을 넘으면 멈춤 사유를, 괜찮으면 빈 문자열을 돌려줌."""
     bounces = {f["email"] for f in found if f.get("recent") and f["reason"] == "반송"}
-    unsubs = {f["email"] for f in found if f.get("recent") and f["reason"] != "반송"}
+    unsubs = {f["email"] for f in found if f.get("recent") and f["reason"] == "수신거부 회신"}
     if sent < SAFETY_MIN_SENT:
         log(f"안전장치: 최근 {SAFETY_WINDOW_DAYS}일 발송 {sent}통 (기준 {SAFETY_MIN_SENT}통 미만이라 비율 확인 생략)")
         return ""
@@ -480,7 +560,7 @@ def main() -> None:
     found: list[dict] = []
     try:
         found = scan_mailbox(smtp_user, smtp_pass)
-        added = sheet.suppress(found) if mode == "send" else 0
+        added = sheet.suppress([f for f in found if f["reason"] != "답장"]) if mode == "send" else 0
         log(f"수신거부·반송 확인: 찾은 {len(found)}건, 새로 등록 {added}건")
     except Exception as e:  # noqa: BLE001
         log(f"수신거부 확인은 건너뜀(발송은 계속): {type(e).__name__}")
@@ -535,7 +615,8 @@ def main() -> None:
         try:
             msg = build_message(t["email"], html, text, t.get("name", ""))
             mailer.send(msg, t["email"])
-            pending.append({**t, "ts": ts, "result": "보냄", "ok": True})
+            label = pick_variant(t["email"], t.get("name", ""))[2]
+            pending.append({**t, "ts": ts, "result": f"보냄 ({label})", "ok": True})
             ok += 1
             consecutive = 0
         except (smtplib.SMTPRecipientsRefused, smtplib.SMTPDataError, smtplib.SMTPSenderRefused,
@@ -577,6 +658,12 @@ def main() -> None:
         + (f"중단 사유: {stop_reason}\n" if stop_reason else "")
         + "\n자세한 내역은 시트의 '자동발송_로그' 탭을 확인하세요."
     )
+    try:
+        vr = variant_report(sent_recipients(smtp_user, smtp_pass, STATS_DAYS), found)
+        if vr:
+            summary += "\n\n" + vr
+    except Exception as e:  # noqa: BLE001
+        log(f"조합별 반응 집계는 건너뜀: {type(e).__name__}")
     log(summary.replace("\n", " | "))
 
     # 4) 보고 메일
