@@ -58,6 +58,28 @@ def setup_plan(report: dict) -> dict:
     add("예산", "todo" if b else "ok", b[0]["title"] if b else "하루 예산이 잡혀 있습니다",
         b[0].get("detail", "") if b else "", auto=bool(b), impact=3)
 
+    # 2-1) 광고 페이지 — 들어온 손님이 바로 연락할 수 있는지 · 검색한 내용이 보이는지 (사람 마케터가 가장 먼저 보는 것)
+    tr = report.get("tracking") or {}
+    ld = tr.get("landing") or {}
+    if ld.get("checked"):
+        bad = [p for p in tr.get("pages") or [] if p.get("contact") == [] or p.get("keywordMatch") is False
+               or (p.get("contact") and "tel" not in p["contact"])]
+        if bad:
+            parts = []
+            if ld.get("noContact"):
+                parts.append(f"연락 버튼이 없는 페이지 {ld['noContact']}곳")
+            if ld.get("noTel"):
+                parts.append(f"전화 걸기 버튼이 없는 페이지 {ld['noTel']}곳")
+            if ld.get("offTopic"):
+                parts.append(f"광고 키워드 내용이 안 보이는 페이지 {ld['offTopic']}곳")
+            first = bad[0]
+            add("광고 페이지", "todo", " · ".join(parts),
+                f"예) {first['url']} — {' / '.join(n for n in first.get('notes', []) if '버튼' in n or '키워드' in n)}. "
+                "휴대폰 화면 아래에 늘 보이는 '전화 걸기 · 카톡 상담' 버튼을 붙이고, 첫 화면 제목에 광고 키워드(상품 · 지역)를 넣으세요. "
+                "광고비는 그대로 두고 문의만 느는 가장 싼 개선입니다.", impact=5 if ld.get("noContact") else 4)
+        else:
+            add("광고 페이지", "ok", "광고 페이지에 연락 버튼이 있고 광고 키워드 내용이 보입니다")
+
     # 3) 확장소재 — 노출 면적 · 클릭률 · 품질지수
     e = _has(ins, "확장소재")
     if local:
