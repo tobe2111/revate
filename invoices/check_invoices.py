@@ -1,5 +1,5 @@
 """
-다음 메일(jiwon@ur-team.com)에서 세금계산서 메일을 찾아, 정산 사이트용 앱스 스크립트에 저장합니다.
+jiwon@ur-team.com 메일함(구글 워크스페이스)에서 세금계산서 메일을 찾아, 정산 사이트용 앱스 스크립트에 저장합니다.
 
 - 국세청 메일 제목: "리스터코퍼레이션 (호자 인터내셔널->리스터코퍼레이션)"  → 발행 회사 = 화살표 앞
 - 팝빌 등 메일 제목: "[애드서포터]에서 전자세금계산서가 발행 되었습니다."  → 발행 회사 = 대괄호 안
@@ -10,7 +10,7 @@
 - 저장소가 공개라서 실행 기록(로그)에는 회사 이름·금액을 남기지 않고 개수만 남깁니다.
 
 환경 변수
-  SMTP_USER / SMTP_PASS   다음 메일 아이디 / 앱 비밀번호 (제휴 메일 발송과 같은 값)
+  SMTP_USER / SMTP_PASS   jiwon@ur-team.com / 구글 앱 비밀번호 (제휴 메일 발송과 같은 값)
   MAILER_URL              정산 사이트 [메일 자동 발송]에 넣은 앱스 스크립트 웹 앱 주소
   MAILER_SECRET           그 앱스 스크립트의 SECRET 비밀번호
   DAYS                    최근 며칠치를 볼지 (기본 60)
@@ -29,7 +29,7 @@ import urllib.request
 from email.header import decode_header as _decode_header
 from email.utils import parsedate_to_datetime
 
-IMAP_HOST, IMAP_PORT = "imap.daum.net", 993
+IMAP_HOST, IMAP_PORT = "imap.gmail.com", 993
 KST = dt.timezone(dt.timedelta(hours=9))
 
 NTS_SENDER = re.compile(r"국세청|hometax|nts\.go\.kr", re.I)
@@ -320,7 +320,7 @@ def main() -> None:
         print("MAILER_URL / MAILER_SECRET 이 아직 등록되지 않아 건너뜁니다.")
         return
     if not (user and password):
-        sys.exit("SMTP_USER / SMTP_PASS (다음 메일 로그인 정보)가 없습니다.")
+        sys.exit("SMTP_USER / SMTP_PASS (jiwon@ur-team.com 구글 로그인 정보)가 없습니다.")
 
     biz_no = os.environ.get("BIZ_NO", "").strip()
     reader = SecureMailReader(biz_no) if biz_no else None

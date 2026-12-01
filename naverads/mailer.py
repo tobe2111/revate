@@ -1,4 +1,4 @@
-"""고객사별 아침 리포트 메일 (다음 메일 서버, 제휴 메일과 같은 계정)."""
+"""고객사별 아침 리포트 메일 (구글 워크스페이스 메일 서버 jiwon@ur-team.com, 제휴 메일과 같은 계정)."""
 
 from __future__ import annotations
 
@@ -14,7 +14,7 @@ from analyze import pct, won
 
 FROM_ADDR = "jiwon@ur-team.com"
 FROM_NAME = "유어팀 광고리포트"
-SMTP_HOST, SMTP_PORT = "smtp.daum.net", 465
+SMTP_HOST, SMTP_PORT = "smtp.gmail.com", 465
 
 COLORS = {"증액": "#166534", "유지": "#075985", "감액": "#92400e", "중단 검토": "#991b1b", "판단 보류": "#475569"}
 BG = {"증액": "#dcfce7", "유지": "#e0f2fe", "감액": "#fef3c7", "중단 검토": "#fee2e2", "판단 보류": "#f1f5f9"}
