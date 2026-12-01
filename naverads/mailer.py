@@ -146,6 +146,11 @@ def build_monthly_html(report: dict, link: str) -> str:
  <div style="font-size:13px;color:#1747e6;font-weight:600">유어팀 월간 광고 보고서</div>
  <h1 style="font-size:21px;font-weight:600;letter-spacing:-0.02em;margin:6px 0 4px">{_e(report['client']['name'])} 님 {int(y)}년 {int(m)}월 네이버 광고 결산</h1>
  <div style="font-size:12px;color:#646b75">{report['period']['since']} ~ {report['period']['until']} · 마진 {report['settings']['margin']:g}% 기준</div>
+ {(f'<div style="margin-top:16px;padding:14px 16px;border-radius:4px;background:#eef2fd;color:#0f36b8">'
+    f'<div style="font-weight:600;font-size:14px">유어팀 운영 전과 비교 (하루 평균)</div>'
+    + "".join(f'<div style="font-size:14px;margin-top:4px">· {_e(l)}</div>' for l in report["proof"])
+    + f'<div style="font-size:11px;color:#646b75;margin-top:6px">서비스 시작 전 30일과 견준 단순 비교입니다. 계절 · 광고비 변화가 함께 섞여 있습니다.</div></div>')
+   if report.get("proof") else ''}
  {compare_table(this, pm, f"{int(m)}월", f"{int(pmm)}월" if pmm else "지난달", efficiency)}
  {(f'<p style="font-size:14px;margin-top:12px">📞 광고로 온 문의 <b>{li["matched"]:,}건</b> · 문의 1건에 <b>{won(li["cpl"])}</b> (전화 · 카톡 · 상담 신청)</p>') if li.get("matched") else ''}
  {'<p style="font-size:13px;color:#d97706;margin-top:12px">전환 추적이 설정되지 않아 이익은 계산하지 않았습니다.</p>' if report.get("mode") == "efficiency" else ''}

@@ -518,6 +518,22 @@ class FrequencyMonthlyTest(unittest.TestCase):
         with mock.patch.dict("os.environ", {"MONTH": "2026-10"}):
             self.assertEqual(run.monthly_target(dt.date(2026, 12, 2)), (2026, 10))
 
+    def test_monthly_proof_vs_before_service(self):
+        """월간 보고서 첫 줄 — 서비스 시작 전 30일 vs 그 달 (하루 평균, 네이버 표시 기준)."""
+        from collect import build_monthly, proof_lines
+        from mailer import build_monthly_html
+        rep = build_monthly(FakeAPI(), {"id": "1", "name": "샵"}, Settings(), 2026, 2, started_at="2026-01-10")
+        self.assertEqual(rep["baseline"]["since"], "2025-12-11")   # 시작 전날까지 30일
+        self.assertNotIn("_campaign_ids", rep)
+        self.assertTrue(rep["proof"][0].startswith("클릭 1번 비용"))
+        self.assertIn("유어팀 운영 전과 비교", build_monthly_html(rep, "https://x"))
+        late = build_monthly(FakeAPI(), {"id": "1", "name": "샵"}, Settings(), 2026, 2, started_at="2026-02-10")
+        self.assertNotIn("proof", late)                                       # 그 달 안에 시작했으면 비교 안 함
+        lines = proof_lines({"mode": "efficiency", "baseline": {"perDay": {"cost": 50000, "clk": 50}},
+                             "recentPerDay": {"cost": 48000, "clk": 60}})
+        self.assertEqual(lines, ["클릭 1번 비용 1,000원 → 800원 (20% 낮아짐)", "같은 광고비로 받는 클릭 약 25% 더",
+                                 "하루 클릭 50번 → 60번 (20% 늘어남)"])
+
     def test_monthly_report(self):
         from collect import build_monthly
         api = FakeAPI()
