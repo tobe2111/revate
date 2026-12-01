@@ -2523,3 +2523,42 @@ class FederationTest(unittest.TestCase):
         empty = {k: "" for k in env}
         with mock.patch.dict(os.environ, empty):
             self.assertEqual(check_ai(empty)[0][0], WARN)
+
+
+class ManualClientTest(unittest.TestCase):
+    """홈페이지 '고객 추가'로 넣은(네이버 목록에 없는) 광고 계정도 발송을 켜면 대행사 키로 처리."""
+
+    def test_manual_enabled_client_runs_with_agency_key(self):
+        import run
+        puts = []
+
+        class FakeDash:
+            url = "https://site"
+            def __init__(self, *a): pass
+            def sync_clients(self, clients):
+                return {"added": 0, "clients": {"1248759": {"enabled": True, "email": "", "token": "tok", "name": "직접추가",
+                                                             "frequency": "daily", "margin": 25},
+                                                 "555": {"enabled": False, "token": "t2"}}}
+            def put_report(self, cid, rep): puts.append(cid)
+            def put_monthly(self, *a): pass
+            def mark_sent(self, *a): pass
+            def __getattr__(self, n): return lambda *a, **k: {}
+
+        class FakeMailer:
+            def __init__(self, *a): pass
+            def send(self, *a): pass
+            def close(self): pass
+
+        envs = {"MODE": "send", "NAVER_API_KEY": "k", "NAVER_SECRET_KEY": "s", "NAVER_CUSTOMER_ID": "1",
+                "DASHBOARD_URL": "u", "DASHBOARD_TOKEN": "t", "SMTP_USER": "u", "SMTP_PASS": "p",
+                "REPORT_TO": "", "MONTH": "", "MONTHLY": "", "ONLY": "", "ANTHROPIC_API_KEY": "", "SHARDS": "", "SHARD": ""}
+        with mock.patch.dict("os.environ", envs), mock.patch.object(run, "NaverAds", lambda *a, **k: FakeAPI()), \
+                mock.patch.object(run, "dashboard_accounts", lambda *a, **k: ([], "")), \
+                mock.patch.object(run, "Dashboard", FakeDash), mock.patch.object(run, "Mailer", FakeMailer), \
+                mock.patch.object(run.time, "sleep", lambda s: None), mock.patch("builtins.print"):
+            try:
+                run.main()
+            except SystemExit:
+                pass
+        self.assertIn("1248759", puts)
+        self.assertNotIn("555", puts)
