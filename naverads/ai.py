@@ -162,8 +162,8 @@ def _settings_payload(report: dict) -> dict:
     if todo:
         out["세팅점검표_할일"] = todo[:10]
     top = []
-    for it in sorted(kws, key=lambda i: -i.get("cost", 0))[:15]:
-        clk, imp, cost = it.get("clk", 0), it.get("imp", 0), it.get("cost", 0)
+    for it in sorted(kws, key=lambda i: -(i.get("cost") or 0))[:15]:
+        clk, imp, cost = it.get("clk") or 0, it.get("imp") or 0, it.get("cost") or 0
         row = {"키워드": it.get("name"), "광고그룹": it.get("adgroup"), "광고비": cost, "클릭": clk,
                "클릭률%": round(clk / imp * 100, 1) if imp else 0, "클릭당비용": round(cost / clk) if clk else 0,
                "평균순위": it.get("rank"), "현재입찰가": it.get("bid"), "판정": it.get("verdict"), "메모": it.get("note")}

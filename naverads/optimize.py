@@ -181,6 +181,8 @@ def efficiency_bids(api, cid: str, items: list[Item], s: Settings, diagnostics: 
         if best["bid"] == it.bid or abs(best["bid"] - it.bid) / it.bid < 0.05:
             continue
         up = best["bid"] > it.bid
+        if up and it.verdict != "유지":
+            continue           # 앞선 판단(검색 의도 낮음 · 비싼 클릭)이 '감액'이면 예상치가 좋아도 올리지 않음
         dk, dc = best["clicks"] - cur["clicks"], (best["cost"] - cur["cost"]) * vat
         if up and dk <= 0:
             continue

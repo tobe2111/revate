@@ -3571,6 +3571,19 @@ class EfficiencyBidTest(unittest.TestCase):
         self._run(est, pc=True)
         self.assertEqual(self.asked, ["PC"])
 
+    def test_never_raises_a_keyword_already_judged_down(self):
+        from optimize import efficiency_bids
+        est = {700: {"clicks": 60, "cost": 25000}, 850: {"clicks": 80, "cost": 33000}, 1000: {"clicks": 100, "cost": 42000},
+               1150: {"clicks": 130, "cost": 54000}, 1300: {"clicks": 135, "cost": 62000}}
+        it = Item(id="k", name="무료견적방법", level="keyword", adgroup="g", adgroup_id="g1", campaign="c",
+                  bid=1000, clk=100, cost=42000, verdict="감액")              # 검색 의도가 낮아 이미 '감액'
+
+        class Api:
+            def performance(self, cid, kid, bids, device="MOBILE"):
+                return [{"bid": b, **est[b]} for b in bids if b in est]
+        efficiency_bids(Api(), "1", [it], Settings(vat=False, min_clicks=30), [])
+        self.assertEqual(it.verdict, "감액")                                 # 예상치가 좋아도 올리지 않음
+
     def test_keeps_bid_when_already_at_knee(self):
         est = {700: {"clicks": 80, "cost": 32000}, 850: {"clicks": 95, "cost": 40000}, 1000: {"clicks": 100, "cost": 47000},
                1150: {"clicks": 101, "cost": 52000}, 1300: {"clicks": 102, "cost": 57000}}
@@ -3589,6 +3602,7 @@ class DeviceWeightPlanTest(unittest.TestCase):
         self.assertIn("70%", row["title"])                                 # 한 번에 30% 넘게는 안 내림
         self.assertEqual([a["id"] for a in row["apply"]], ["dev:grp-big|PC|70", "dev:grp-small|PC|70"])
         self.assertEqual(row["apply"][0]["op"], "device_weight")
+        self.assertEqual(row["saveDay"], round(60000 / 10 * 0.3 * 0.6))   # 버튼이 닿는 그룹이 광고비 전부 — 몫 100%
 
 
 class ShapeProbeTest(unittest.TestCase):
