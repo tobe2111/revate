@@ -96,7 +96,9 @@ jobs:
 
       - name: 오늘은 이미 보냄 → 건너뜀
         if: env.MODE == 'send' && steps.done.outputs.cache-hit == 'true'
-        run: echo "묶음 ${{ matrix.shard }} — 오늘(${{ steps.day.outputs.date }})은 이미 보냈습니다." >> "$GITHUB_STEP_SUMMARY"
+        run: |
+          echo "묶음 ${{ matrix.shard }} — 오늘(${{ steps.day.outputs.date }})은 이미 보냈습니다." >> "$GITHUB_STEP_SUMMARY"
+          echo "묶음 $(( ${{ matrix.shard }} + 1 ))/4 — 오늘은 이미 보냄 (예약 실행이 건너뜀)" > "ads-summary-${{ matrix.shard }}.txt"
 
       - uses: actions/checkout@v4
         if: steps.done.outputs.cache-hit != 'true'
@@ -146,7 +148,7 @@ jobs:
         run: python naverads/run.py
 
       - name: 결과 남기기 (마지막에 한 통으로 모음)
-        if: always() && steps.done.outputs.cache-hit != 'true'
+        if: always()
         uses: actions/upload-artifact@v4
         with:
           name: ads-summary-${{ matrix.shard }}
@@ -188,6 +190,8 @@ jobs:
           path: summaries
       - name: 결과 메일 한 통
         env:
+          SHARDS: 4
+          REPORT_RESULT: ${{ needs.report.result }}   # 묶음 중 하나라도 실패 · 끊김이면 결과 없는 묶음을 메일에 적음
           DASHBOARD_URL: ${{ secrets.DASHBOARD_URL }}
           SMTP_USER: ${{ secrets.SMTP_USER }}
           SMTP_PASS: ${{ secrets.SMTP_PASS }}

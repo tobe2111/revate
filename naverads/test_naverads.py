@@ -2401,3 +2401,49 @@ class StickyControlAndSentTest(unittest.TestCase):
         src = Path(__file__).with_name("run.py").read_text()
         self.assertIn('conf.get("sentOn") == today.isoformat()', src)
         self.assertIn("dash.mark_sent(client[\"id\"], today.isoformat())", src)
+
+
+class ThirdReviewFixesTest(unittest.TestCase):
+    def _summ(self, files: dict, result: str):
+        import tempfile
+        from contextlib import redirect_stdout
+        from io import StringIO
+        from unittest import mock
+        from run import summarize
+        with tempfile.TemporaryDirectory() as d:
+            for name, text in files.items():
+                Path(d, name).write_text(text)
+            buf = StringIO()
+            with redirect_stdout(buf), mock.patch.dict(os.environ, {"MODE": "test", "REPORT_TO": "", "SHARDS": "4", "REPORT_RESULT": result}):
+                summarize(d)
+        return buf.getvalue()
+
+    def test_missing_shard_is_reported(self):
+        out = self._summ({"ads-summary-0.txt": "묶음 1/4 — 3곳", "ads-summary-1.txt": "묶음 2/4 — 2곳"}, "failure")
+        self.assertIn("묶음 3, 4 의 결과가 없습니다", out)
+        self.assertIn("모을 결과가 없습니다", self._summ({}, "skipped"))   # 점검(check) 등으로 묶음이 아예 안 돈 경우는 메일 없이
+
+    def test_backup_run_with_everything_sent_sends_no_mail(self):
+        files = {f"ads-summary-{i}.txt": f"묶음 {i + 1}/4 — 오늘은 이미 보냄 (예약 실행이 건너뜀)" for i in range(4)}
+        self.assertNotIn("묶음 1/4", self._summ(files, "success"))
+
+    def test_partial_failure_exit_does_not_send_crash_mail(self):
+        src = Path(__file__).with_name("run.py").read_text()
+        self.assertIn("sys.exit(PARTIAL_EXIT)", src)
+        self.assertIn("e.code not in (0, None, PARTIAL_EXIT)", src)
+        self.assertIn('conf.get("autopilot") and not force', src)   # 다시 보내기는 메일만, 계정은 또 안 바꿈
+
+    def test_guard_held_counted_once_per_item(self):
+        from run import run_autopilot
+
+        class Dash:
+            def call(self, method, path, body=None):
+                if path.endswith("/bids"):
+                    return {"ok": True, "done": [{"name": "x"}], "remaining": 3,
+                            "skipped": [{"name": "같은것", "guard": True}]}
+                return {"ok": True, "done": []}
+        self.assertIn("멈춘 조치 1개", run_autopilot(Dash(), "1"))   # 6번 불러도 같은 항목은 1개
+
+    def test_conv_fallback_flag(self):
+        rep = build_report(FakeAPI(), {"id": "1", "name": "샵"}, Settings(margin=25), dt.date(2026, 11, 30))
+        self.assertIn(rep["convBasis"].get("fallback", ""), ("", "failed", "nodata"))

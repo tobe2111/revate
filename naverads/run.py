@@ -45,6 +45,7 @@ from naver_api import NaverAds, NaverAdsError      # noqa: E402
 from accounts import dashboard_accounts, load_accounts   # noqa: E402
 
 KST = dt.timezone(dt.timedelta(hours=9))
+PARTIAL_EXIT = 3          # 일부 고객만 실패 — 예비 실행이 다시 돌게 하되 '멈춤' 비상 메일은 보내지 않음
 
 
 def log(msg: str) -> None:
@@ -196,7 +197,19 @@ def main() -> None:
     for n, client in enumerate(targets, 1):
         conf = configs.get(client["id"], {})
         if mode == "send" and not force and conf.get("sentOn") == today.isoformat():
-            results.append(f"{n}번째: 오늘 이미 보냄 — 건너뜀")     # 앞 실행이 도중에 멈춰 예비 실행이 다시 돌 때 두 번 안 가게
+            # 앞 실행이 도중에 멈춰 예비 실행이 다시 돌 때 두 번 안 가게. 다만 month 칸으로 월말 보고서를 다시 만들라고 했으면 그것만 함
+            line = f"{n}번째: 오늘 이미 보냄 — 건너뜀"
+            if month and os.environ.get("MONTH", "").strip():
+                try:
+                    mnote = send_monthly(dash, mailer, accounts.api_for(client["id"]), {**client, "name": conf.get("name") or client["name"]},
+                                         conf, Settings.from_dict(conf), month,
+                                         [e.strip() for e in str(conf.get("email", "")).replace(";", ",").split(",") if e.strip()])
+                except Exception as e:  # noqa: BLE001
+                    mnote = f" · 월간 보고서 실패({type(e).__name__})"
+                line += " (일일 메일)" + mnote
+                if "실패" in mnote:
+                    failed_partial += 1
+            results.append(line)
             continue
         s = Settings.from_dict(conf)
         client = {**client, "name": conf.get("name") or client["name"]}
@@ -240,7 +253,8 @@ def main() -> None:
 
             dash.put_report(client["id"], report)
             auto_line = ""
-            if mode == "send" and conf.get("autopilot"):          # 자동 운영(마케터 모드) — 실제 발송 때만, test 는 계정을 안 바꿈
+            # 자동 운영(마케터 모드) — 실제 발송 때만(test 는 계정을 안 바꿈). '다시 보내기'(resend)는 메일만 다시 — 계정은 또 바꾸지 않음
+            if mode == "send" and conf.get("autopilot") and not force:
                 auto_line = run_autopilot(dash, client["id"])
                 if auto_line:
                     lines = [auto_line] + list(lines)
@@ -280,22 +294,9 @@ def main() -> None:
                     log(f"{n}번째: 보냄 기록 실패 {type(e).__name__}")
 
             if month:   # 월말 보고서 — 실패해도 이 고객의 일일 처리는 성공으로 둠 (실패는 따로 세어 알림)
-                try:
-                    mrep = build_monthly(api, client, s, *month)
-                    if not mrep.get("summary"):
-                        mrep["summary"] = rule_summary({**mrep, "items": _items(mrep)}, s, "키워드")
-                    dash.put_monthly(client["id"], mrep["month"], mrep)
-                    mlink = f"{dash.url}/ads/r/{conf.get('token', '')}/m/{mrep['month']}"
-                    if emails and mrep["totals"]["cost"] > 0:
-                        mailer.send(message(", ".join(emails),
-                                            f"[월간 광고 보고서] {client['name']} 님 · {month[0]}년 {month[1]}월",
-                                            build_monthly_html(mrep, mlink), build_monthly_text(mrep, mlink)), emails)
-                        note += " · 월간 보고서 메일"
-                        time.sleep(3)
-                    else:
-                        note += " · 월간 보고서 저장"
-                except Exception as e:  # noqa: BLE001
-                    note += f" · 월간 보고서 실패({type(e).__name__}) — Actions 의 month 칸으로 다시 만들 수 있음"
+                mnote = send_monthly(dash, mailer, api, client, conf, s, month, emails)
+                note += mnote
+                if "실패" in mnote:
                     failed_partial += 1
             results.append(f"{n}번째: 대시보드 갱신 · {note}" + (" · 자동 운영" if auto_line else "")
                            + (f" · 이상 신호 {alert_n}건" if alert_n else "")
@@ -326,7 +327,28 @@ def main() -> None:
     # 한 곳이라도 실패하면 이 묶음을 '실패'로 끝냄 → 오늘 보냄 표시를 남기지 않아 08:20 예비 실행이 다시 돎.
     # 이미 보낸 고객은 고객별 기록(sentOn)으로 건너뛰므로 실패한 고객만 다시 처리됨. (글자 '실패'로 세지 않음)
     if targets and (failed or failed_partial):
-        sys.exit(1)
+        # 일부 고객 실패: 예비 실행이 그 고객만 다시 하도록 실패 코드로 끝내되, '실행이 멈췄다'는 비상 메일은 보내지 않음
+        # (실패한 고객은 결과 메일에 줄마다 나옴 — 한 곳이 매일 실패해도 비상 메일이 매일 두 번씩 쌓이지 않게)
+        sys.exit(PARTIAL_EXIT)
+
+
+def send_monthly(dash, mailer, api, client, conf, s, month, emails) -> str:
+    """월말 보고서를 만들어 올리고(메일 주소가 있으면 보냄) 결과 한 마디를 돌려줌. 실패해도 예외를 밖으로 내지 않음."""
+    try:
+        mrep = build_monthly(api, client, s, *month)
+        if not mrep.get("summary"):
+            mrep["summary"] = rule_summary({**mrep, "items": _items(mrep)}, s, "키워드")
+        dash.put_monthly(client["id"], mrep["month"], mrep)
+        mlink = f"{dash.url}/ads/r/{conf.get('token', '')}/m/{mrep['month']}"
+        if emails and mrep["totals"]["cost"] > 0:
+            mailer.send(message(", ".join(emails),
+                                f"[월간 광고 보고서] {client['name']} 님 · {month[0]}년 {month[1]}월",
+                                build_monthly_html(mrep, mlink), build_monthly_text(mrep, mlink)), emails)
+            time.sleep(3)
+            return " · 월간 보고서 메일"
+        return " · 월간 보고서 저장"
+    except Exception as e:  # noqa: BLE001
+        return f" · 월간 보고서 실패({type(e).__name__}) — Actions 의 month 칸으로 다시 만들 수 있음"
 
 
 def shard_of(environ) -> tuple[int, int]:
@@ -356,10 +378,22 @@ def shard_index(cid, shards: int) -> int:
 def summarize(folder: str) -> None:
     """여러 묶음의 결과를 모아 대표님께 결과 메일 한 통."""
     parts = sorted(Path(folder).glob("**/ads-summary-*.txt"))
-    if not parts:
+    # 결과가 없는 묶음 = 시작 전에 실패(설치 · 테스트)했거나 3시간을 넘겨 끊김 → 조용히 넘어가지 않고 메일에 적음
+    shards = max(1, int(os.environ.get("SHARDS", "1") or 1))
+    have = {p.stem.rsplit("-", 1)[-1] for p in parts}
+    missing = [str(i + 1) for i in range(shards) if str(i) not in have]
+    skipped_all = os.environ.get("REPORT_RESULT", "") == "success" and not parts
+    if not parts and (skipped_all or not missing or os.environ.get("REPORT_RESULT", "") in ("", "skipped")):
         log("모을 결과가 없습니다")
         return
-    body = "\n\n".join(p.read_text() for p in parts)
+    texts = [p.read_text() for p in parts]
+    if texts and not missing and all("오늘은 이미 보냄" in x for x in texts):
+        log("모든 묶음이 이미 보낸 날 — 결과 메일 생략 (예비 실행)")
+        return
+    body = "\n\n".join(texts)
+    if missing and os.environ.get("REPORT_RESULT", "") not in ("", "skipped", "success"):
+        body = (f"⚠️ 묶음 {', '.join(missing)} 의 결과가 없습니다 — 시작 전에 실패했거나 시간(3시간)을 넘겨 끊겼습니다. "
+                "GitHub Actions 화면에서 그 묶음을 확인해 주세요. 그 묶음 고객은 오늘 리포트를 못 받았을 수 있습니다.\n\n" + body)
     report_to = env("REPORT_TO", required=False)
     url = os.environ.get("DASHBOARD_URL", "").strip().rstrip("/")
     if url:
@@ -450,7 +484,7 @@ def run_autopilot(dash, cid: str) -> str:
     """홈페이지의 자동 운영을 일마다 한 번씩 부름 (네이버 호출 한도 때문에 나눔). 한 일을 한 줄로 돌려줌.
     무엇을 할지·안전장치(±30%·7일·대조군·이상 신호 날 쉼)는 홈페이지가 판단. 로그에는 개수만."""
     done, rest = [], []
-    held = 0          # 광고비 안전 한도에 걸려 멈춘 조치 (고객 확인 필요)
+    held_names: set[str] = set()      # 광고비 안전 한도에 걸려 멈춘 조치 (같은 항목을 여러 번 부를 때 한 번만 셈)
     for task, label in AUTOPILOT_TASKS:
         # 입찰가는 홈페이지가 한 번에 15개까지만 바꿈(네이버 호출 한도) — 남은 게 있고 진척이 있으면 몇 번 더 부름.
         # 키워드마다 7일 잠금이 있어 여러 번 불러도 한 키워드는 주 1회만 바뀜.
@@ -466,13 +500,14 @@ def run_autopilot(dash, cid: str) -> str:
             if r.get("skipped") and "이상 신호" in str(r["skipped"]):
                 return "자동 운영: 오늘은 이상 신호가 있어 아무것도 바꾸지 않았습니다."
             n += len(r.get("done") or [])
-            held += sum(1 for x in r.get("skipped") or [] if isinstance(x, dict) and x.get("guard"))
+            held_names |= {str(x.get("name")) for x in r.get("skipped") or [] if isinstance(x, dict) and x.get("guard")}
             if not (r.get("remaining") and r.get("done")):
                 break
         if n:
             done.append(f"{label} {n}개")
         if r.get("remaining"):
             rest.append(f"입찰가 {r['remaining']}개는 다음 실행 때")
+    held = len(held_names)
     log(f"  자동 운영: {', '.join(done) or '바꿀 것 없음'}" + (f" · 한도로 멈춤 {held}개" if held else ""))
     hold_line = (f" 광고비 안전 한도에 걸려 멈춘 조치 {held}개는 하지 않았습니다 — 늘리거나 줄이는 폭을 키우려면 "
                  "설정에서 한도를 바꾸거나 대시보드에서 직접 적용해 주세요.") if held else ""
@@ -546,7 +581,7 @@ if __name__ == "__main__":
     try:
         main()
     except SystemExit as e:
-        if e.code not in (0, None):
+        if e.code not in (0, None, PARTIAL_EXIT):
             notify_crash(RuntimeError(str(e.code)))
         raise
     except Exception as e:
