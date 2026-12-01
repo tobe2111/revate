@@ -3802,3 +3802,33 @@ class MoneySafetyEngineTest(unittest.TestCase):
                 return [{"bid": b, "clicks": b / 2, "cost": b * b / 20} for b in bids]
         optimize_bids(Api(), "1", [it], Settings(target_roas=500), [])
         self.assertNotEqual(it.verdict, "증액")
+
+
+class KeywordExpansionSafetyTest(unittest.TestCase):
+    def test_ai_keywords_skip_losing_groups_and_too_broad_terms(self):
+        import collect
+        from unittest import mock
+        items = [Item(id="a", name="꽃", level="keyword", adgroup="좋음", adgroup_id="grp-g", campaign="c", verdict="유지", clk=50, cost=1000),
+                 Item(id="b", name="꽃집", level="keyword", adgroup="나쁨", adgroup_id="grp-b", campaign="c", verdict="유지", clk=90, cost=1000),
+                 Item(id="c", name="꽃다발", level="keyword", adgroup="나쁨", adgroup_id="grp-b", campaign="c", verdict="감액", clk=10, cost=9000)]
+
+        class Api:
+            def related_keywords(self, cid, hints):
+                v = {"꽃배달": "900", "꽃": "990000", "꽃무료나눔": "5000"}
+                return [{"relKeyword": h, "monthlyPcQcCnt": v.get(h, "0"), "monthlyMobileQcCnt": "0"} for h in hints]
+        sent = {}
+
+        def fake(groups, existing, business=""):
+            sent["g"] = [g["adgroupId"] for g in groups]
+            return [{"adgroupId": "grp-g", "keyword": "꽃배달"}, {"adgroupId": "grp-g", "keyword": "꽃무료나눔"}]
+        with mock.patch.object(collect, "suggest_keywords", fake):
+            out = collect.ai_keywords(Api(), "1", items, [], "", {})
+        self.assertEqual(sent["g"], ["grp-g"])                               # 광고비 대부분이 감액인 그룹은 빼고
+        self.assertEqual([k["term"] for k in out], ["꽃배달"])                 # '나눔' 같은 말은 시험 등록 안 함
+
+    def test_positive_candidates_need_mostly_good_group(self):
+        from optimize import positive_candidates
+        terms = [{"adgroup": "grp-1", "term": "텀블러 각인", "imp": 100, "clk": 20, "cost": 5000}]
+        items = [{"name": "a", "level": "keyword", "adgroupId": "grp-1", "adgroup": "g", "verdict": "유지", "cost": 1000},
+                 {"name": "b", "level": "keyword", "adgroupId": "grp-1", "adgroup": "g", "verdict": "중단 검토", "cost": 9000}]
+        self.assertEqual(positive_candidates(terms, items, {"grp-1": ("c", "g")}), [])

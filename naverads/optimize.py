@@ -383,7 +383,17 @@ def positive_candidates(terms: list[dict], items: list[dict], group_names: dict[
     registered = {i["name"].replace(" ", "") for i in items if i["level"] == "keyword"}
     kw_text = " ".join(i["name"].lower() for i in items if i["level"] == "keyword")
     junk_words = [w for w in JUNK_WORDS if w.lower() not in kw_text]     # 업체가 일부러 사는 말은 빼지 않음
-    good_groups = {i.get("adgroupId") or i["adgroup"] for i in items if i["verdict"] in ("증액", "유지")}
+    # 잘 되는 그룹 = 그 그룹 광고비의 절반 넘게가 증액 · 유지 키워드 (키워드 하나만 유지여도 '잘 되는 그룹'으로 보던 것을 고침)
+    gc: dict[str, list[float]] = {}
+    for i in items:
+        if i["level"] == "keyword":
+            a = gc.setdefault(i.get("adgroupId") or i["adgroup"], [0.0, 0.0, 0.0, 0.0])   # 광고비 · 좋은 광고비 · 개수 · 좋은 개수
+            ok = i["verdict"] in ("증액", "유지")
+            a[0] += i.get("cost", 0) or 0
+            a[1] += (i.get("cost", 0) or 0) if ok else 0
+            a[2] += 1
+            a[3] += 1 if ok else 0
+    good_groups = {g for g, (t, okc, n, okn) in gc.items() if (okc / t > 0.5 if t > 0 else okn / n > 0.5)}
     acc: dict[tuple[str, str], list[float]] = {}
     grp: dict[str, list[float]] = {}
     for t in terms:
