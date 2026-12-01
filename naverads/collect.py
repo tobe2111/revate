@@ -202,7 +202,28 @@ def add_baseline(api: NaverAds, report: dict, started_at: str, s: Settings) -> N
     }
 
 
-def build_monthly(api: NaverAds, client: dict, s: Settings, year: int, month: int, leads=None) -> dict:
+def proof_lines(report: dict) -> list[str]:
+    """서비스 시작 전 30일 vs 최근(또는 그 달) 하루 평균 — 재계약 · 영업에 쓰는 한 줄 증명.
+    둘 다 '네이버 표시' 숫자(모든 전환, 지연 보정 없음)로 같은 기준. 계절 · 광고비 변화가 섞인 단순 비교임을 함께 적음."""
+    b, r = (report.get("baseline") or {}).get("perDay"), report.get("recentPerDay")
+    if not b or not r or not b.get("clk") or not r.get("clk"):
+        return []
+    cpc_b, cpc_r = b["cost"] / b["clk"], r["cost"] / r["clk"]
+    out = []
+    if cpc_b > 0:
+        ch = (cpc_r - cpc_b) / cpc_b
+        out.append(f"클릭 1번 비용 {won(cpc_b)} → {won(cpc_r)} ({abs(ch):.0%} {'낮아짐' if ch < 0 else '높아짐'})")
+        if ch < -0.03:
+            out.append(f"같은 광고비로 받는 클릭 약 {cpc_b / cpc_r - 1:.0%} 더")
+    ck = (r["clk"] - b["clk"]) / b["clk"]
+    out.append(f"하루 클릭 {b['clk']:,}번 → {r['clk']:,}번 ({abs(ck):.0%} {'늘어남' if ck >= 0 else '줄어듦'})")
+    if naver_profit(report) and b.get("sales") is not None and b["cost"] and r["cost"]:
+        rb, rr = b["sales"] / b["cost"], r["sales"] / r["cost"]
+        out.append(f"네이버 표시 ROAS {rb:.0%} → {rr:.0%}")
+    return out
+
+
+def build_monthly(api: NaverAds, client: dict, s: Settings, year: int, month: int, leads=None, started_at: str = "") -> dict:
     """지난달 한 달 보고서 (월말 보고서용). 전달과 비교 숫자도 담습니다."""
     since, until = month_range(year, month)
     rep = build_report(api, client, s, until + dt.timedelta(days=1), since=since, until=until, kind="monthly", leads=leads)
@@ -224,6 +245,15 @@ def build_monthly(api: NaverAds, client: dict, s: Settings, year: int, month: in
         # 이번 달 매출 · 이익은 문의 추적 기준인데 지난달은 네이버 기준(0) — 견주면 '0원 → X원'으로 오해. 그 두 줄은 비교하지 않음
         rep["prevMonth"]["sales"] = rep["prevMonth"]["profit"] = None
     rep["month"] = f"{year}-{month:02d}"
+    if started_at and ids:              # 서비스 전 30일 vs 그 달 — 월간 보고서 첫 줄의 증명
+        rep["_campaign_ids"] = ids
+        try:
+            add_baseline(api, rep, started_at, s)
+        except NaverAdsError:
+            pass
+        rep.pop("_campaign_ids", None)
+        if proof_lines(rep):
+            rep["proof"] = proof_lines(rep)
     return rep
 
 
