@@ -340,7 +340,11 @@ def main() -> None:
             log(f"{n}번째: 실패 {type(e).__name__}")
             # 공개 저장소 로그라 오류 내용(네이버 응답 본문에 계정·ID 가 들어 있을 수 있음)은 남기지 않음
             status = getattr(e, "status", "")
-            where = " · ".join(x for x in (getattr(e, "where", ""), f"네이버 코드 {e.code}" if getattr(e, "code", "") else "") if x)
+            import traceback
+            ours = [f for f in traceback.extract_tb(e.__traceback__) if "/naverads/" in f.filename.replace("\\", "/")
+                    and not f.filename.endswith("naver_api.py")]
+            at = f"{ours[-1].filename.rsplit('/', 1)[-1]}:{ours[-1].lineno}" if ours else ""   # 어느 단계에서 (코드 위치만)
+            where = " · ".join(x for x in (getattr(e, "where", ""), f"네이버 코드 {e.code}" if getattr(e, "code", "") else "", at) if x)
             if client["id"] in manual_ids and status in (401, 403):
                 # 직접 추가한 계정을 대행사 키로 열 수 없음 — 매일 실패로 세어 예비 실행을 반복시키지 않게 '건너뜀'으로
                 results.append(f"{n}번째: 건너뜀 — 대행사 키로 열 수 없는 계정 (그 계정 주인이 만든 키를 고객 설정에 넣어 주세요)")

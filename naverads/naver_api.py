@@ -58,6 +58,7 @@ class NaverAds:
         self._last = 0.0
         self._open = opener or urllib.request.urlopen
         self.calls = 0
+        self.bad_stat_ids: set[str] = set()     # 성과 조회를 지원하지 않는 대상 (이 계정 동안 다시 묻지 않음)
         # 고객 한 곳에 쓸 수 있는 시각(초 단위 time.time()). 넘으면 더 부르지 않고 바로 실패 —
         # 응답이 없는 계정 하나가 묶음의 3시간을 다 써서 뒤 고객들이 그날 리포트를 못 받는 일을 막음
         self.deadline: float | None = None
@@ -133,14 +134,51 @@ class NaverAds:
         """여러 대상(id)의 기간 성과. 날짜는 YYYY-MM-DD. {id: {impCnt:..}} 로 돌려줍니다."""
         out: dict[str, dict] = {}
         fields = self._fields(fields)
+        ids = [i for i in ids if i not in self.bad_stat_ids]
         for i in range(0, len(ids), chunk):
             part = ids[i:i + chunk]
-            res = self._stats_call(cid, ids=",".join(part), fields=fields,
-                                   timeRange={"since": since, "until": until}, timeIncrement="allDays") or {}
-            for row in res.get("data", []) if isinstance(res, dict) else res:
+            for row in self._stats_rows(cid, part, fields=fields, timeRange={"since": since, "until": until},
+                                        timeIncrement="allDays"):
                 if row.get("id"):
                     out[row["id"]] = row
         return out
+
+    # 성과 조회(/stats)를 지원하지 않는 대상(예: 일부 캠페인 유형)이 하나라도 섞이면 네이버가 요청 전체를 400 으로
+    # 거절한다(오류 11001). 그러면 반씩 나눠 다시 물어 그 대상만 빼고(이 계정 동안 기억) 나머지는 계속 조회.
+    # 하나씩 물어도 전부 거절되면 대상 문제가 아니라 요청 자체의 문제이므로 원래 오류를 그대로 낸다.
+    def _stats_rows(self, cid: str, part: list[str], **params) -> list[dict]:
+        def rows_of(res):
+            return list(res.get("data", []) if isinstance(res, dict) else (res or []))
+        try:
+            return rows_of(self._stats_call(cid, ids=",".join(part), **params) or {})
+        except NaverAdsError as e:
+            if e.status != 400:
+                raise
+            first = e
+        rows, bad = [], []
+
+        def split(xs):
+            if len(xs) == 1:
+                try:
+                    rows.extend(rows_of(self._stats_call(cid, ids=xs[0], **params) or {}))
+                except NaverAdsError as e:
+                    if e.status != 400:
+                        raise
+                    bad.append(xs[0])
+                return
+            mid = len(xs) // 2
+            for half in (xs[:mid], xs[mid:]):
+                try:
+                    rows.extend(rows_of(self._stats_call(cid, ids=",".join(half), **params) or {}))
+                except NaverAdsError as e:
+                    if e.status != 400:
+                        raise
+                    split(half)
+        split(part)
+        if len(bad) == len(part):
+            raise first
+        self.bad_stat_ids.update(bad)
+        return rows
 
     # 전환매출(convAmt)은 공식 예제(2019)의 필드 목록에 없어, 거절되면 빼고 다시 부릅니다.
     no_conv_amt = False
@@ -198,11 +236,10 @@ class NaverAds:
                 acc[f] += to_num(row.get(f))
 
         fields = self._fields(fields)
+        ids = [i for i in ids if i not in self.bad_stat_ids]
         for i in range(0, len(ids), chunk):
-            res = self._stats_call(cid, ids=",".join(ids[i:i + chunk]), fields=fields,
-                                   timeRange={"since": since, "until": until}, timeIncrement="allDays",
-                                   breakdown=breakdown) or {}
-            for row in res.get("data", []) if isinstance(res, dict) else res:
+            for row in self._stats_rows(cid, ids[i:i + chunk], fields=fields, timeRange={"since": since, "until": until},
+                                        timeIncrement="allDays", breakdown=breakdown):
                 subs = row.get("breakdowns") or row.get("breakdown")
                 if isinstance(subs, list):
                     for sub in subs:
@@ -288,11 +325,10 @@ class NaverAds:
         """id 마다 따로: {id: {구분값: {필드..}}} (예: 캠페인별 시간대 — 예산 소진 확인용)"""
         out: dict[str, dict[str, dict]] = {}
         fields = self._fields(fields)
+        ids = [i for i in ids if i not in self.bad_stat_ids]
         for i in range(0, len(ids), 100):
-            res = self._stats_call(cid, ids=",".join(ids[i:i + 100]), fields=fields,
-                                   timeRange={"since": since, "until": until}, timeIncrement="allDays",
-                                   breakdown=breakdown) or {}
-            for row in res.get("data", []) if isinstance(res, dict) else res:
+            for row in self._stats_rows(cid, ids[i:i + 100], fields=fields, timeRange={"since": since, "until": until},
+                                        timeIncrement="allDays", breakdown=breakdown):
                 rid = row.get("id")
                 if not rid:
                     continue
