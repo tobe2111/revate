@@ -10,7 +10,7 @@ from ai import (classify_search_terms, explain_alert, extension_ideas, suggest_a
                 suggest_keywords)
 from analyze import (TARGET_CPC_SHARE, Item, bid_in_range, Settings, analyze, evaluate, judge_efficiency, rule_summary, set_verdict, shrink_and_judge,
                      verdict_summary, won)
-from insights import (winning_ads, breakdown_rows, low_ctr_ads, negative_candidates, parse_search_terms,
+from insights import (JUNK_WORDS, junk_hit, winning_ads, breakdown_rows, low_ctr_ads, negative_candidates, parse_search_terms,
                       segment_insights, weekday_rows, hour_blocks)
 from conversions import BASIS_NAMES, aggregate, parse_rows as parse_conv, trustworthy
 from conversions import apply as apply_conv
@@ -32,6 +32,7 @@ LAG_MODE = "correct"
 EXT_IDEA_GROUPS = 3       # AI 확장소재 문구를 쓸 광고그룹 수
 AI_KW_GROUPS = 8          # AI 키워드 발굴에 보낼 광고그룹 수
 AI_KW_REL_PER_GROUP = 25  # 그룹마다 AI 에 보여 줄 네이버 연관 검색어 수 (검색수 많은 순)
+AI_KW_MAX_MONTHLY = 50000 # 이보다 많이 검색되는 넓은 말은 시험 등록하지 않음 (돈이 크게 샘)
 AI_KW_MAX = 20            # 리포트에 올릴 새 키워드 후보 최대 수
 AI_KW_MIN_MONTHLY = 50    # 네이버 키워드 도구 월간 검색수(PC+모바일)가 이 이상인 제안만
 AI_KW_EST_CTR = 0.02      # 새 키워드 하루 광고비 어림에 쓰는 클릭률 (보수적으로 높게)
@@ -470,7 +471,8 @@ def _extras(api, cid, s, result, daily, camp_name, group_names, product_items, t
                                       f" ({f['why']}) — 사람이 확인"})
     if terms:
         pos = positive_candidates(terms, [it.to_dict() for it in result["items"]], group_names)
-        pos = [{**p, "costDays": SEARCH_TERM_DAYS} for p in pos if p["term"] not in ai_flag]   # cost 는 최근 며칠치 — 하루 광고비 어림에 씀
+        blocked_terms = {n["term"] for n in neg}
+        pos = [{**p, "costDays": SEARCH_TERM_DAYS} for p in pos if p["term"] not in ai_flag and p["term"] not in blocked_terms]   # 제외 후보와 겹치지 않게   # cost 는 최근 며칠치 — 하루 광고비 어림에 씀
         if pos:
             out["positiveKeywords"] = pos
             insights.append({"type": "expand", "title": f"새 키워드로 등록해볼 검색어 {len(pos)}개",
@@ -783,7 +785,16 @@ def ai_keywords(api, cid, items, text_ads, brand, ai_flag) -> list[dict]:
         score[it.adgroup_id] = score.get(it.adgroup_id, 0) + (it.profit if profit_mode else it.clk)
         if it.verdict in ("증액", "유지"):
             good.add(it.adgroup_id)
-    gids = sorted(score, key=lambda g: (g not in good, -score[g]))[:AI_KW_GROUPS]   # 잘 되는 그룹 먼저, 그 안에서 이익(없으면 클릭) 큰 순
+    # 잘 되는 그룹(유지 · 증액 키워드가 광고비의 절반 넘게)에만 — 손해 쪽 그룹에 새 키워드를 더하면 손해만 넓어짐
+    gcost: dict[str, list[float]] = {}
+    for it in items:
+        if it.level == "keyword" and it.adgroup_id:
+            a = gcost.setdefault(it.adgroup_id, [0.0, 0.0])
+            a[0] += it.cost
+            if it.verdict in ("증액", "유지"):
+                a[1] += it.cost
+    healthy = {g for g, (t, ok) in gcost.items() if t <= 0 or ok / t > 0.5}
+    gids = sorted((g for g in score if g in good and g in healthy), key=lambda g: -score[g])[:AI_KW_GROUPS]
     groups: dict[str, dict] = {}
     for gid in gids:
         mine = sorted((i for i in items if i.level == "keyword" and i.adgroup_id == gid), key=lambda i: -i.clk)
@@ -834,7 +845,8 @@ def ai_keywords(api, cid, items, text_ads, brand, ai_flag) -> list[dict]:
             "adgroup": meta[c["adgroupId"]]["adgroup"], "clk": 0, "cost": 0, "source": "ai", "monthly": round(vol[c["keyword"]]),
             **({"comp": comp[c["keyword"]]} if comp.get(c["keyword"]) else {}),
             "estDaily": round(vol[c["keyword"]] / 30 * AI_KW_EST_CTR * cpc[c["adgroupId"]])}
-           for c in cands if vol.get(c["keyword"], 0) >= AI_KW_MIN_MONTHLY]
+           for c in cands if AI_KW_MIN_MONTHLY <= vol.get(c["keyword"], 0) <= AI_KW_MAX_MONTHLY
+           and not any(junk_hit(w, c["keyword"].lower()) for w in JUNK_WORDS)]
     return sorted(out, key=lambda x: -x["monthly"])[:AI_KW_MAX]
 
 
