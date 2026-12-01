@@ -1,0 +1,119 @@
+"""세팅 점검표 — 키워드(파워링크) 광고를 '어떻게 세팅해야 성과가 나는지' 계정마다 영역별로 점검하고 할 일을 순서대로.
+
+매일 리포트에서 이미 계산한 것(판정 · 기기 · 시간대 · 구조 · 확장소재 · 품질지수 · 예산 · 브랜드)을 한 장으로 모으고,
+지역 매장(○○점 · 법무법인 등)이면 지역 · 전화 · 영업시간 같은 매장형 항목을 더한다.
+status: ok(잘 됨) / todo(고칠 것) / info(참고). auto: 운영사가 '적용'으로 바꿔 줄 수 있는 항목인지.
+"""
+
+from __future__ import annotations
+
+import re
+
+LOCAL_END = re.compile(r"(점|지점|본점|직영점|매장|카페|식당)$")          # '○○ 이대점' 처럼 끝에 붙는 것
+LOCAL_ANY = re.compile(r"(병원|의원|치과|한의원|법무법인|법률사무소|세무사|변호사|학원|센터|헬스|필라테스|미용실|피부과)")
+NIGHT_HOURS = {"00", "01", "02", "03", "04", "05"}
+NIGHT_SHARE = 0.08          # 새벽 광고비가 이보다 크면 매장형은 일정 조정 권함
+DEVICE_CPC_GAP = 1.5        # 한 기기의 클릭 단가가 다른 기기의 이 배수 이상
+DEVICE_MIN_SHARE = 0.15     # … 그리고 그 기기 광고비 비중이 이 이상일 때만
+
+
+def is_local(name: str) -> bool:
+    n = re.sub(r"[\s()（）]+$", "", str(name or ""))
+    return bool(LOCAL_END.search(n) or LOCAL_ANY.search(n))
+
+
+def _has(insights: list[dict], *words: str) -> list[dict]:
+    return [i for i in insights or [] if any(w in str(i.get("title", "")) for w in words)]
+
+
+def setup_plan(report: dict) -> dict:
+    ins = report.get("insights") or []
+    name = (report.get("client") or {}).get("name", "")
+    local = is_local(name)
+    profit_mode = report.get("mode") == "profit"
+    bd = report.get("breakdown") or {}
+    rows: list[dict] = []
+
+    def add(area, status, title, action="", auto=False, impact=2):
+        rows.append({"area": area, "status": status, "title": title, "action": action, "auto": auto, "impact": impact})
+
+    # 1) 전환 추적 — 이게 없으면 '돈 버는 키워드 키우기 · 손해 키워드 줄이기'를 못 함
+    if profit_mode:
+        add("전환 추적", "ok", "구매 · 예약이 잡히고 있어 이익 기준으로 판단합니다")
+    else:
+        add("전환 추적", "todo", "전환 추적이 없어 이익을 못 잽니다 (클릭 효율로만 판단)",
+            ("매장형: 전화번호 확장소재 + 네이버 예약 · 플레이스 연결로 전화 · 예약을 전환으로 잡으세요. "
+             if local else "")
+            + "홈페이지 · 자사몰은 네이버 프리미엄 로그분석 전환 스크립트, 스마트스토어는 광고 계정과 스토어 연결.", impact=5)
+
+    # 2) 하루 예산
+    b = _has(ins, "하루 예산이 없는", "예산이 일찍", "예산 소진")
+    add("예산", "todo" if b else "ok", b[0]["title"] if b else "하루 예산이 잡혀 있습니다",
+        b[0].get("detail", "") if b else "", auto=bool(b), impact=3)
+
+    # 3) 확장소재 — 노출 면적 · 클릭률 · 품질지수
+    e = _has(ins, "확장소재")
+    if local:
+        need = "매장형은 전화번호 · 위치(플레이스) · 홍보문구 · 서브링크를 기본으로 붙이세요."
+    else:
+        need = "파워링크 이미지 · 서브링크 · 가격링크 · 홍보문구를 2~3종 함께 쓰세요."
+    add("확장소재", "todo" if e else "ok", e[0]["title"] if e else "큰 광고그룹에 확장소재가 붙어 있습니다",
+        (e[0].get("detail", "") + " " + need).strip() if e else "", auto=bool(e), impact=4)
+
+    # 4) 광고 문구
+    a = _has(ins, "문구가 하나뿐", "덜 눌리는 문구")
+    add("광고 문구", "todo" if a else "ok", a[0]["title"] if a else "광고그룹마다 비교할 문구가 있습니다",
+        a[0].get("detail", "") if a else "", auto=bool(a), impact=3)
+
+    # 5) 키워드 구조 — 중복 · 너무 큰 그룹 · 품질지수
+    st = _has(ins, "같은 키워드가 여러", "키워드가 너무 많은", "품질지수")
+    add("키워드 구조", "todo" if st else "ok", " · ".join(i["title"] for i in st[:2]) if st else "키워드 배치가 깔끔합니다",
+        st[0].get("detail", "") if st else "", impact=3)
+
+    # 6) 제외 키워드 — 엉뚱한 검색어로 새는 돈
+    n = _has(ins, "제외 키워드", "엉뚱한 검색어", "검색어")
+    add("제외 키워드", "todo" if n else "ok", n[0]["title"] if n else "새는 검색어가 크지 않습니다",
+        n[0].get("detail", "") if n else "", auto=bool(n), impact=3)
+
+    # 7) 기기별 입찰 (PC / 모바일)
+    dev = {r["key"]: r for r in bd.get("device") or [] if r.get("clk")}
+    if len(dev) >= 2:
+        tot = sum(r["cost"] for r in dev.values()) or 1
+        cpc = {k: r["cost"] / r["clk"] for k, r in dev.items() if r["clk"]}
+        hi = max(cpc, key=cpc.get)
+        lo = min(cpc, key=cpc.get)
+        roas_gap = profit_mode and dev[hi].get("roas", 0) < dev[lo].get("roas", 0) * 0.7
+        if cpc[hi] >= cpc[lo] * DEVICE_CPC_GAP and dev[hi]["cost"] / tot >= DEVICE_MIN_SHARE and (roas_gap or not profit_mode):
+            add("기기별 입찰", "todo", f"{hi} 클릭이 {lo}보다 {cpc[hi] / cpc[lo]:.1f}배 비쌉니다",
+                f"{hi} 입찰 가중치를 80~90%로 낮추고 2주 뒤 다시 보세요 (클릭당 {round(cpc[hi]):,}원 vs {round(cpc[lo]):,}원).",
+                auto=True, impact=2)
+        else:
+            add("기기별 입찰", "ok", "PC · 모바일 효율 차이가 크지 않습니다")
+
+    # 8) 시간대 (매장형은 영업시간 밖 광고비)
+    hours = bd.get("hour") or []
+    tot_h = sum(r["cost"] for r in hours) or 0
+    night = sum(r["cost"] for r in hours if r["key"] in NIGHT_HOURS)
+    if tot_h and local and night / tot_h >= NIGHT_SHARE:
+        add("시간대", "todo", f"새벽(0~5시) 광고비가 {night / tot_h:.0%}입니다",
+            "매장형은 영업시간 밖 클릭이 전화 · 방문으로 이어지기 어렵습니다. 그 시간 입찰을 낮추거나 끄는 노출 시간 설정을 권합니다.",
+            auto=True, impact=2)
+    elif tot_h:
+        add("시간대", "ok", "시간대별 광고비가 고르게 쓰입니다")
+
+    # 9) 지역 (매장형)
+    if local:
+        add("지역", "info", "매장형 계정입니다 — 노출 지역을 매장 반경(구 · 시 단위)으로 묶었는지 확인하세요",
+            "전국 노출이면 방문할 수 없는 지역의 클릭에도 돈이 나갑니다. 네이버 광고 → 광고그룹 → 노출 지역에서 매장 주변 시 · 구만 고르세요.",
+            impact=3)
+
+    # 10) 브랜드 키워드
+    br = _has(ins, "브랜드")
+    add("브랜드 키워드", "todo" if br else "ok", br[0]["title"] if br else "브랜드 검색이 지켜지고 있습니다",
+        br[0].get("detail", "") if br else "", impact=2)
+
+    order = {"todo": 0, "info": 1, "ok": 2}
+    rows.sort(key=lambda r: (order[r["status"]], -r["impact"]))
+    done = sum(1 for r in rows if r["status"] == "ok")
+    graded = sum(1 for r in rows if r["status"] != "info")
+    return {"local": local, "score": done, "total": graded, "items": rows}

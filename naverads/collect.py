@@ -17,6 +17,7 @@ from naver_api import NaverAds, NaverAdsError, to_num
 from optimize import (competition_alert, silent_audit, review_audit, review_block, extension_audit, brand_audit, structure_audit, ab_tests, assign_experiment, backtest, budget_exhaustion, fetch_periods, sim_tune, low_quality, optimize_bids,
                       positive_candidates)
 from tracking import assess
+from setup_plan import setup_plan
 
 KEYWORD_CAMPAIGN_TYPES = {"WEB_SITE", "POWER_CONTENTS", "BRAND_SEARCH", "PLACE"}
 HISTORY_DAYS = 28         # 판정 기간 바로 앞 기간 — '클릭 1번이 버는 돈'만 반쯤 믿고 보탬 (입찰가와 무관한 값이라)
@@ -832,7 +833,7 @@ def build_report(api: NaverAds, client: dict, s: Settings, today: dt.date, *,
                    "roas": round(raw_sales / raw_cost, 3) if raw_cost else 0}
     summary = rule_summary({**result, "naverShown": naver_shown}, s, "키워드")   # 잘리기 전 전체 키워드로
     all_items: list[Item] = result.pop("items")
-    return {
+    rep = {
         **extra,
         "diagnostics": diagnostics,
         "naverShown": naver_shown,
@@ -857,3 +858,9 @@ def build_report(api: NaverAds, client: dict, s: Settings, today: dt.date, *,
         "weekly": weekly,
         "_campaign_ids": list(camp_name),      # 내부용 (업로드 전에 뺌)
     }
+    if kind == "daily":
+        try:
+            rep["setupPlan"] = setup_plan(rep)
+        except Exception as e:  # noqa: BLE001 — 점검표가 리포트를 막지 않게
+            diagnostics.append(f"세팅 점검표 실패: {type(e).__name__}")
+    return rep
