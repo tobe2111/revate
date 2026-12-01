@@ -1,0 +1,80 @@
+"""연습용 가상 메타 광고 성과.
+
+메타 샌드박스(연습용) 광고 계정은 광고가 실제로 나가지 않아 성과 숫자가 없습니다.
+그래서 리포트 전체를 미리 돌려볼 수 있게, 실제 쇼핑몰에서 흔히 보이는 상황을 담은 가상 데이터를 만듭니다.
+  - 잘 되는 영상 소재 (증액 후보)
+  - 처음엔 좋았지만 같은 사람에게 너무 자주 보여 지친 이미지 소재 (소재 교체)
+  - 클릭은 많은데 안 팔리는 카드뉴스 (중단 검토)
+  - '보기만 하고 산' 구매가 많은 리타겟팅 (메타 숫자가 부풀려진 예)
+  - 막 시작해 데이터가 적은 소재 (판단 보류)
+숫자는 매번 똑같이 나오도록 고정된 씨앗(seed)으로 만듭니다.
+"""
+
+from __future__ import annotations
+
+import datetime as dt
+import random
+
+AOV = 55_000   # 평균 주문 금액 (원)
+
+# (캠페인, 광고세트, 광고, 하루 광고비, 노출당 비용(CPM), 처음 클릭률, 클릭→구매율, 보기만 하고 산 구매(클릭 구매 대비), 피로 여부, 시작일(28일 중))
+PROFILES = [
+    ("봄 신상 판매", "관심사_2030여성", "영상_착용샷_15초", 60_000, 9_000, 0.018, 0.060, 0.25, False, 0),
+    ("봄 신상 판매", "관심사_2030여성", "이미지_20%할인", 50_000, 8_000, 0.022, 0.050, 0.30, True, 0),
+    ("봄 신상 판매", "관심사_4050여성", "카드뉴스_사이즈팁", 35_000, 7_500, 0.016, 0.006, 0.20, False, 0),
+    ("봄 신상 판매", "리타겟팅_장바구니", "장바구니_리마인드", 25_000, 14_000, 0.020, 0.065, 1.40, False, 0),
+    ("어드밴티지+ 쇼핑", "어드밴티지+_전체", "카탈로그_자동", 70_000, 8_500, 0.012, 0.035, 0.45, False, 0),
+    ("어드밴티지+ 쇼핑", "어드밴티지+_전체", "UGC_고객후기", 6_000, 8_500, 0.017, 0.020, 0.30, False, 26),
+    ("브랜드 알리기", "넓은타겟_전국", "브랜드영상_30초", 40_000, 4_000, 0.010, 0.000, 0.00, False, 0),
+]
+
+
+def _id(prefix: str, name: str) -> str:
+    return prefix + str(sum(map(ord, name)) * 7919)     # 이름으로 정해지는 가짜 번호 (매번 같음)
+
+
+def generate(until: dt.date | None = None, days: int = 28, seed: int = 7) -> tuple[list[dict], list[dict], list[dict], dict]:
+    """(하루별 행, 최근 7일 합계 행, 그 전 7일 합계 행, 계정 정보) — meta_api.normalize 와 같은 형식."""
+    rnd = random.Random(seed)
+    until = until or (dt.date.today() - dt.timedelta(days=1))
+    start = until - dt.timedelta(days=days - 1)
+    daily: list[dict] = []
+    for camp, adset, ad, budget, cpm, ctr0, cvr, view_ratio, tired, first in PROFILES:
+        for n in range(first, days):
+            day = start + dt.timedelta(days=n)
+            spend = budget * rnd.uniform(0.85, 1.1)
+            imp = spend / cpm * 1000
+            age = n - first
+            ctr = ctr0 * (max(0.45, 1 - 0.035 * max(0, age - 8)) if tired else rnd.uniform(0.9, 1.1))
+            clicks = imp * ctr
+            buys = clicks * cvr * rnd.uniform(0.7, 1.3)
+            view_buys = buys * view_ratio * rnd.uniform(0.8, 1.2)
+            freq = (1.2 + 0.11 * age) if tired else (1.3 + 0.015 * age)
+            daily.append({
+                "date": day.isoformat(), "campaign_id": _id("c", camp), "campaign": camp,
+                "objective": "OUTCOME_AWARENESS" if camp.startswith("브랜드") else "OUTCOME_SALES",
+                "adset_id": _id("s", adset), "adset": adset, "ad_id": _id("a", ad), "ad": ad,
+                "spend": round(spend), "imp": round(imp), "reach": round(imp / freq), "freq": round(freq, 2),
+                "link_clk": round(clicks), "conv_click": round(buys, 1), "conv_view": round(view_buys, 1),
+                "value_click": round(buys * AOV * rnd.uniform(0.9, 1.1)),
+                "value_view": round(view_buys * AOV * rnd.uniform(0.9, 1.1)),
+            })
+
+    def window(lo: int, hi: int) -> list[dict]:
+        first_day = (start + dt.timedelta(days=lo)).isoformat()
+        last_day = (start + dt.timedelta(days=hi - 1)).isoformat()
+        agg: dict[str, dict] = {}
+        for r in daily:
+            if first_day <= r["date"] <= last_day:
+                a = agg.setdefault(r["ad_id"], {**r, "spend": 0, "imp": 0, "link_clk": 0, "conv_click": 0,
+                                               "conv_view": 0, "value_click": 0, "value_view": 0, "freq": 0})
+                for k in ("spend", "imp", "link_clk", "conv_click", "conv_view", "value_click", "value_view"):
+                    a[k] += r[k]
+                a["freq"] = max(a["freq"], r["freq"])      # 7일 빈도 ≈ 그 주 가장 높은 날 수준
+        for a in agg.values():
+            a["reach"] = round(a["imp"] / a["freq"]) if a["freq"] else 0
+            a["date"] = first_day
+        return list(agg.values())
+
+    account = {"id": "act_demo", "name": "연습용 가상 쇼핑몰", "currency": "KRW", "demo": True}
+    return daily, window(days - 7, days), window(days - 14, days - 7), account

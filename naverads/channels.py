@@ -23,7 +23,7 @@ import urllib.request
 
 from analyze import Item, Settings, evaluate, judge_efficiency, pct, won
 
-META_VERSION = os.environ.get("META_API_VERSION", "").strip() or "v21.0"
+META_VERSION = os.environ.get("META_API_VERSION", "").strip() or "v26.0"   # v21.0 은 2027-01-21 에 메타가 없앰
 GOOGLE_VERSION = os.environ.get("GOOGLE_ADS_API_VERSION", "").strip() or "v21"
 PURCHASE_TYPES = ("omni_purchase", "purchase", "offsite_conversion.fb_pixel_purchase")
 KST = dt.timezone(dt.timedelta(hours=9))

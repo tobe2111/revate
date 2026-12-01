@@ -1,0 +1,220 @@
+"""메타 광고 성과 → 실제 이익 · 판정 · 소재 피로도 · 예산 옮기기 제안.
+
+판정 기준은 네이버 리포트(naverads/analyze.py)와 같습니다.
+  실제 이익     = 인정 매출 × (1 − 자연구매%) × 마진율 − 광고비(부가세 포함)
+  손익분기 ROAS = 1 ÷ 마진율
+메타에서 다른 점
+  - 인정 매출: 기본은 '광고를 누르고 7일 안에 산 것'만. 메타 화면 매출에는 '보기만 하고 산 것'이 섞여 있음.
+  - 판단 단위: 광고(소재) · 광고세트. 예산은 광고세트(또는 캠페인)에 걸려 있어 예산 제안은 광고세트 기준.
+  - 소재 피로도: 같은 사람에게 너무 자주 보여서 클릭률이 떨어지는 소재를 찾아 교체를 권함.
+"""
+
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "naverads"))
+
+from analyze import Item, Settings, evaluate, judge_efficiency, set_verdict, VERDICT_ORDER  # noqa: E402
+
+FATIGUE_FREQ = 2.5        # 최근 7일에 한 사람이 평균 2.5번 넘게 봤고
+FATIGUE_CTR_DROP = 0.25   # 클릭률이 그 전 7일보다 25% 넘게 떨어졌으면 → 소재 피로
+HIGH_FREQ = 4.0           # 클릭률은 버텨도 7일 빈도가 이만큼이면 주의
+MIN_WINDOW_IMP = 2000     # 노출이 이보다 적으면 피로도 판단 안 함
+BUDGET_STEP_MAX = 0.2     # 메타는 예산을 한 번에 20% 넘게 바꾸면 학습이 다시 시작될 수 있음
+VIEW_SHARE_WARN = 0.3     # 구매 중 '보기만 하고 산 것' 비율이 이 이상이면 알림
+# 구매가 목적이 아닌 캠페인 (인지도 · 도달 · 동영상 조회 · 참여) — 구매로 이익을 따지면 늘 '중단'이 나와 판단하지 않음
+NON_SALES = {"OUTCOME_AWARENESS", "BRAND_AWARENESS", "REACH", "VIDEO_VIEWS", "OUTCOME_ENGAGEMENT",
+             "POST_ENGAGEMENT", "PAGE_LIKES", "EVENT_RESPONSES"}
+# 메타는 입찰가보다 예산으로 조절 — 할 일 문구를 메타에 맞게. 예산은 광고세트에, 소재는 비중으로.
+ACTION = {
+    "adset": {"증액": "하루 예산 +{p}% (한 번에 20% 이내)", "유지": "지금처럼 유지", "감액": "하루 예산 −{p}%",
+              "중단 검토": "광고세트 끄기 검토", "판단 보류": "데이터가 더 쌓이면 판단"},
+    "ad": {"증액": "잘 되는 소재 — 비슷한 소재를 더 만들기", "유지": "지금처럼 유지", "감액": "같은 세트의 더 나은 소재에 밀리는지 확인",
+           "중단 검토": "이 소재 끄기 검토", "판단 보류": "데이터가 더 쌓이면 판단"},
+}
+
+
+def _ctr(x: dict) -> float:
+    return x["link_clk"] / x["imp"] if x.get("imp") else 0.0
+
+
+def _item(key: str, name: str, level: str, rows: list[dict], basis: str) -> Item:
+    it = Item(id=key, name=name, level=level, campaign=rows[0]["campaign"], adgroup=rows[0]["adset"],
+              campaign_id=rows[0]["campaign_id"], adgroup_id=rows[0]["adset_id"])
+    it.extra["objective"] = rows[0].get("objective", "")
+    view_conv = view_val = 0.0
+    for r in rows:
+        it.cost += r["spend"]; it.imp += r["imp"]; it.clk += r["link_clk"]
+        it.conv += r["conv_click"]; it.sales += r["value_click"]
+        view_conv += r["conv_view"]; view_val += r["value_view"]
+    if basis == "all":
+        it.conv += view_conv; it.sales += view_val
+    it.extra.update(metaSales=it.sales + (0 if basis == "all" else view_val),
+                    viewSales=view_val, viewConv=view_conv,
+                    ctr=round(it.clk / it.imp, 4) if it.imp else 0)
+    return it
+
+
+def fatigue(recent: dict | None, prior: dict | None) -> dict | None:
+    """최근 7일 vs 그 전 7일. 피로면 {freq, ctrBefore, ctrNow, level} 반환."""
+    if not recent or recent["imp"] < MIN_WINDOW_IMP:
+        return None
+    freq = recent.get("freq") or (recent["imp"] / recent["reach"] if recent.get("reach") else 0)
+    now = _ctr(recent)
+    if prior and prior["imp"] >= MIN_WINDOW_IMP:
+        before = _ctr(prior)
+        if freq >= FATIGUE_FREQ and before > 0 and now <= before * (1 - FATIGUE_CTR_DROP):
+            return {"level": "교체", "freq": round(freq, 1), "ctrBefore": round(before, 4), "ctrNow": round(now, 4)}
+    if freq >= HIGH_FREQ:
+        return {"level": "주의", "freq": round(freq, 1), "ctrBefore": None, "ctrNow": round(now, 4)}
+    return None
+
+
+def budget_moves(adsets: list[Item], days: int, step: float) -> tuple[list[dict], float]:
+    """손해 광고세트에서 뺀 하루 예산을 잘 되는 세트로 (한 세트에 +20% 까지). 남는 돈은 '아끼기'."""
+    step = min(step, BUDGET_STEP_MAX)
+    days = max(days, 1)
+    give = []
+    for a in adsets:
+        per_day = a.cost / days
+        if a.verdict == "중단 검토":
+            give.append([a, per_day])
+        elif a.verdict == "감액":
+            give.append([a, per_day * step])
+    take = [[a, a.cost / days * step] for a in sorted(
+        (x for x in adsets if x.verdict == "증액"), key=lambda x: x.real_roas, reverse=True)]
+    moves = []
+    for g in give:
+        for t in take:
+            amt = min(g[1], t[1])
+            if amt < 1000:      # 하루 천 원 미만은 제안하지 않음
+                continue
+            moves.append({"from": g[0].name, "to": t[0].name, "perDay": round(amt, -2)})
+            g[1] -= amt; t[1] -= amt
+    saved = sum(g[1] for g in give)
+    return moves, round(saved, -2)
+
+
+def analyze(daily: list[dict], recent: list[dict], prior: list[dict], s: Settings, *,
+            basis: str = "click", since: str = "", until: str = "", account: dict | None = None) -> dict:
+    """daily: 광고별·하루별 행, recent/prior: 광고별 최근 7일 / 그 전 7일 합계 행 (meta_api.normalize 형식)."""
+    by_ad: dict[str, list[dict]] = {}
+    by_set: dict[str, list[dict]] = {}
+    days_seen = set()
+    for r in daily:
+        by_ad.setdefault(r["ad_id"], []).append(r)
+        by_set.setdefault(r["adset_id"], []).append(r)
+        days_seen.add(r["date"])
+    ads = [_item(k, v[0]["ad"], "ad", v, basis) for k, v in by_ad.items()]
+    sets = [_item(k, v[0]["adset"], "adset", v, basis) for k, v in by_set.items()]
+    has_conv = any(i.conv > 0 or i.sales > 0 for i in ads)
+    for it in ads + sets:
+        evaluate(it, s)
+    if not has_conv:
+        judge_efficiency(ads, s)
+        judge_efficiency(sets, s)
+    for it in ads + sets:
+        if it.extra.get("objective") in NON_SALES:
+            set_verdict(it, "판단 보류", s, "구매가 목적이 아닌 캠페인(인지도·도달 등)이라 구매 이익으로 판단하지 않음")
+
+    rmap = {r["ad_id"]: r for r in recent}
+    pmap = {r["ad_id"]: r for r in prior}
+    tired = []
+    for it in ads:
+        f = fatigue(rmap.get(it.id), pmap.get(it.id))
+        if not f:
+            continue
+        it.extra["fatigue"] = f
+        if f["level"] == "교체":
+            tired.append(it)
+            note = (f"소재 피로: 7일 동안 1명이 평균 {f['freq']}번 봄, 클릭률 "
+                    f"{f['ctrBefore'] * 100:.2f}% → {f['ctrNow'] * 100:.2f}% · 새 소재로 교체 권장")
+            # 지친 소재에 돈을 더 넣으면 같은 사람에게 더 자주 보일 뿐 — 증액 대신 유지 + 교체
+            set_verdict(it, "유지" if it.verdict == "증액" else it.verdict, s, note)
+        else:
+            it.note = " · ".join(x for x in (it.note, f"7일 빈도 {f['freq']}회 — 피로 조짐 지켜보기") if x)
+
+    pstep = round(min(s.step, BUDGET_STEP_MAX) * 100)
+    for it in ads + sets:
+        it.action = ACTION[it.level][it.verdict].format(p=pstep)
+    for it in tired:
+        it.action = "같은 메시지, 새 이미지·영상으로 교체"
+
+    days = len(days_seen) or 1
+    moves, saved = budget_moves(sets, days, s.step)
+
+    cost = sum(i.cost for i in ads)
+    meta_sales = sum(i.extra["metaSales"] for i in ads)
+    view_sales = sum(i.extra["viewSales"] for i in ads)
+    click_sales = meta_sales - view_sales
+    real = sum(i.real for i in ads)
+    profit = sum(i.profit for i in ads) if has_conv else 0
+    loss_cost = sum(i.cost for i in ads if i.verdict in ("중단 검토", "감액"))
+    view_share = view_sales / meta_sales if meta_sales else 0
+
+    insights = []
+    if has_conv and view_share >= VIEW_SHARE_WARN:
+        insights.append({"type": "view", "title": f"메타 매출의 {round(view_share * 100)}%는 '보기만 하고 산' 구매",
+                         "detail": "광고를 누르지 않고 보기만 한 뒤 하루 안에 산 구매도 메타는 광고 덕으로 셉니다. "
+                                   "광고가 없어도 샀을 사람이 많이 섞여 있을 수 있어, 이 리포트는 '누르고 산' 구매만 인정했습니다."})
+    if tired:
+        insights.append({"type": "fatigue", "title": f"지친 소재 {len(tired)}개",
+                         "detail": "같은 사람에게 너무 자주 보여 클릭률이 떨어졌습니다. 같은 메시지를 새 이미지·영상으로 바꿔 보세요: "
+                                   + ", ".join(t.name for t in tired[:5])})
+    if moves:
+        insights.append({"type": "budget", "title": "예산 옮기기 제안",
+                         "detail": " / ".join(f"{m['from']} → {m['to']} 하루 {round(m['perDay']):,}원" for m in moves[:5])})
+    if saved >= 1000:
+        insights.append({"type": "saving", "title": f"하루 {round(saved):,}원 아끼기 가능",
+                         "detail": "손해 나는 광고세트의 예산을 줄이고, 옮길 곳이 없는 만큼은 그냥 아끼는 것을 권합니다."})
+
+    def rows(items):
+        out = []
+        for i in sorted(items, key=lambda x: (VERDICT_ORDER.index(x.verdict), -x.cost)):
+            d = i.to_dict()
+            d.update({k: i.extra[k] for k in ("metaSales", "viewSales", "ctr", "fatigue") if k in i.extra})
+            d["metaSales"] = round(d.get("metaSales", 0))
+            d["viewSales"] = round(d.get("viewSales", 0))
+            out.append(d)
+        return out
+
+    by_day: dict[str, dict] = {}
+    for r in daily:
+        d = by_day.setdefault(r["date"], {"date": r["date"], "cost": 0.0, "sales": 0.0, "metaSales": 0.0})
+        d["cost"] += r["spend"]
+        d["sales"] += r["value_click"] + (r["value_view"] if basis == "all" else 0)
+        d["metaSales"] += r["value_click"] + r["value_view"]
+    m = s.margin / 100
+    daily_out = [{"date": k, "cost": round(v["cost"] * (1.1 if s.vat else 1)), "sales": round(v["sales"]),
+                  "metaSales": round(v["metaSales"]),
+                  "profit": round(v["sales"] * (1 - s.organic / 100) * (1 - s.refund / 100) * m
+                                  - v["cost"] * (1.1 if s.vat else 1)) if has_conv else 0}
+                 for k, v in sorted(by_day.items())]
+
+    return {
+        "channel": "meta",
+        "account": account or {},
+        "period": {"since": since or min(days_seen, default=""), "until": until or max(days_seen, default=""),
+                   "days": days},
+        "mode": "profit" if has_conv else "efficiency",
+        "settings": {"margin": s.margin, "organic": s.organic, "vat": s.vat, "minClicks": s.min_clicks,
+                     "basis": basis},
+        "breakEvenRoas": round(1 / m, 3),
+        "totals": {"cost": round(cost), "imp": round(sum(i.imp for i in ads)), "clk": round(sum(i.clk for i in ads)),
+                   "metaSales": round(meta_sales), "clickSales": round(click_sales), "viewSales": round(view_sales),
+                   "sales": round(real), "profit": round(profit),
+                   "metaRoas": round(meta_sales / cost, 3) if cost else 0,
+                   "realRoas": round(real / cost, 3) if cost else 0,
+                   "viewShare": round(view_share, 3)},
+        "byVerdict": {v: sum(1 for i in ads if i.verdict == v) for v in VERDICT_ORDER},
+        "lossCost": round(loss_cost),
+        "saving": round(saved),
+        "ads": rows(ads),
+        "adsets": rows(sets),
+        "budgetMoves": moves,
+        "fatigue": [{"name": t.name, "adset": t.adgroup, **t.extra["fatigue"]} for t in tired],
+        "insights": insights,
+        "daily": daily_out,
+    }
