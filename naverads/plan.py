@@ -140,6 +140,12 @@ def build_plan(report: dict) -> list[dict]:
         add("exp", "neg", ex["title"], ex["detail"],
             NAVER + "광고그룹 → 기본 설정 → '확장 검색' · 'AI 확장' — 먼저 제외 키워드로 막아 보고, 그래도 새면 끕니다",
             "보통", save=(ex.get("cost") or 0) / SEARCH_TERM_DAYS * 0.5)   # 넓힌 말의 절반쯤이 헛돈이라고 보수적으로 어림
+    for r in (report.get("reach") or [])[:5]:
+        if any(o["id"] == f"up:{r['id']}" for o in out):
+            continue                       # 이미 '올리기'로 나온 키워드는 겹치지 않게
+        add(f"reach:{r['id']}", "up", f"'{r['name']}' ({r['adgroup']}) 노출 늘리기 — 순위 올리기 · 예산 확인",
+            f"월 검색 {r['monthly']:,}회 중 약 {round(r['share'] * 100)}%에만 보임 (평균 {r['rank']}위, 클릭률 {round(r['ctr'] * 100, 1)}% — 그룹 평균 이상)",
+            "auto", "보통", clicks=r.get("clicksDay") or 0)
     # 4) 예산
     for b in report.get("budgetShift") or []:
         add(f"shift:{b.get('fromId')}:{b.get('toId')}", "budget", b["title"], b.get("detail", "") + " (총 광고비는 그대로)",
