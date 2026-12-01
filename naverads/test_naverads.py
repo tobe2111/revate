@@ -3476,3 +3476,40 @@ class ActionPlanTest(unittest.TestCase):
         self.assertIn("이번에 할 일 (효과 큰 순)", html)
         self.assertIn("5일째 대기", html)
         self.assertIn("한 달 약 36,000원 절약 (어림)", html)
+
+
+class EfficiencyBidTest(unittest.TestCase):
+    """전환 추적 없는 계정의 가성비 입찰가 — 한계 클릭 단가가 평균의 1.5배를 넘기 직전."""
+
+    def _run(self, est, bid=1000, clk=100, cost=50000):
+        from optimize import efficiency_bids
+        it = Item(id="k", name="꽃배달", level="keyword", adgroup="g", adgroup_id="g1", campaign="c",
+                  bid=bid, clk=clk, cost=cost, verdict="유지")
+
+        class Api:
+            def performance(self, cid, kid, bids):
+                return [{"bid": b, **est[b]} for b in bids if b in est]
+        diag = []
+        n = efficiency_bids(Api(), "1", [it], Settings(vat=False, min_clicks=30), diag)
+        return n, it
+
+    def test_lowers_bid_past_the_knee(self):
+        # 평균 클릭 단가 500원. 850→1000원 구간에서 클릭 1번 더 받는 데 1,500원(>750원) → 850원이 가성비 지점
+        est = {700: {"clicks": 80, "cost": 32000}, 850: {"clicks": 95, "cost": 40000}, 1000: {"clicks": 100, "cost": 47500},
+               1150: {"clicks": 103, "cost": 55000}, 1300: {"clicks": 104, "cost": 60000}}
+        n, it = self._run(est)
+        self.assertEqual((n, it.verdict, it.suggested_bid), (1, "감액", 850))
+        self.assertIn("가성비 지점", it.note)
+        self.assertIn("광고비 약 16% 줄고", it.note)
+
+    def test_raises_when_extra_clicks_are_cheap(self):
+        est = {700: {"clicks": 60, "cost": 25000}, 850: {"clicks": 80, "cost": 33000}, 1000: {"clicks": 100, "cost": 42000},
+               1150: {"clicks": 130, "cost": 54000}, 1300: {"clicks": 135, "cost": 62000}}
+        n, it = self._run(est, cost=42000)
+        self.assertEqual((n, it.verdict, it.suggested_bid), (1, "증액", 1150))   # 1000→1150: 클릭 1번 400원 < 평균 420원
+
+    def test_keeps_bid_when_already_at_knee(self):
+        est = {700: {"clicks": 80, "cost": 32000}, 850: {"clicks": 95, "cost": 40000}, 1000: {"clicks": 100, "cost": 47000},
+               1150: {"clicks": 101, "cost": 52000}, 1300: {"clicks": 102, "cost": 57000}}
+        n, it = self._run(est, bid=850, cost=40000, clk=95)
+        self.assertEqual((n, it.verdict), (0, "유지"))
