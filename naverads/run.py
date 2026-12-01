@@ -112,6 +112,10 @@ class Dashboard:
     def mark_sent(self, cid: str, day: str) -> None:
         self.call("PUT", f"/ads/api/clients/{cid}/sent", {"date": day})
 
+    def leads(self, cid: str, since: str, until: str) -> dict:
+        """우리 문의 추적(홈페이지 코드)의 키워드별 문의 요약."""
+        return self.call("GET", f"/ads/api/leads/{cid}?since={since}&until={until}") or {}
+
     def put_monthly(self, cid: str, month: str, report: dict) -> None:
         self.call("PUT", f"/ads/api/reports/{cid}/monthly/{month}", report)
 
@@ -258,8 +262,10 @@ def main() -> None:
                                 pre_diags)
             if store and store.get("cancelRate") and conf.get("refundRate") in (None, ""):
                 s.refund = round(store["cancelRate"] * 100, 1)   # 스마트스토어 실제 취소·반품률 자동 반영
+            lead_fetch = ((lambda a, b, _c=client["id"]: dash.leads(_c, a, b)) if dash and conf.get("track") else None)
             report = build_report(api, client, s, today, use_ai=mode != "dry-run",
-                                  backtest_today=today.weekday() == 0 or os.environ.get("BACKTEST") in ("1", "true"))
+                                  backtest_today=today.weekday() == 0 or os.environ.get("BACKTEST") in ("1", "true"),
+                                  leads=lead_fetch)
             report.setdefault("diagnostics", []).extend(pre_diags)
             report["settings"]["refund"] = s.refund
             attach_channels(report, conf, s, store=store, store_fetched=True)   # 메타·구글·스마트스토어
@@ -370,7 +376,7 @@ def main() -> None:
                     failed_partial += 1
             results.append(f"{n}번째: 대시보드 갱신 · {note}" + (" · 자동 운영" if auto_line else "")
                            + (f" · 이상 신호 {alert_n}건" if alert_n else "")
-                           + (" · 전환 추적 없음" if report.get("mode") == "efficiency" else ""))
+                           + (" · 전환 추적 없음" if report.get("mode") == "efficiency" else " · 문의 기준" if report.get("mode") == "leads" else ""))
         except Exception as e:  # 한 고객 실패가 전체를 멈추지 않게
             log(f"{n}번째: 실패 {type(e).__name__}")
             # 공개 저장소 로그라 오류 내용(네이버 응답 본문에 계정·ID 가 들어 있을 수 있음)은 남기지 않음

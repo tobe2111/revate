@@ -96,18 +96,22 @@ SYSTEM = """당신은 한국 온라인 광고 대행사의 시니어 퍼포먼�
 - 형식: 인사 없이 바로 본문. 4~6개의 짧은 문단 또는 글머리표. 마지막 줄은 이번 주 가장 중요한 할 일 1가지.
 - 데이터가 적어 판단이 어려우면 솔직하게 그렇게 말합니다.
 - '이상신호'가 있으면 맨 먼저, 무엇을 확인해야 하는지와 함께 말합니다.
-- '판단방식'이 전환 추적 없음이면 이익·손해를 말하지 말고, 전환 추적 설정을 권한 뒤 클릭 효율 관점으로만 씁니다."""
+- '판단방식'이 전환 추적 없음이면 이익·손해를 말하지 말고, 전환 추적 설정을 권한 뒤 클릭 효율 관점으로만 씁니다.
+- '판단방식'이 홈페이지 문의 추적 기준이면 매출 · 이익 · ROAS 를 말하지 말고, 키워드별 문의 수와 문의당 비용으로 씁니다. 문의 1건 가치를 알려 주면 이익까지 계산할 수 있다고 한 번만 권합니다."""
 
 
 def _payload(report: dict) -> dict:
     """AI 에 보낼 핵심만 추립니다 (토큰 절약)."""
-    pick = lambda it: {k: it[k] for k in ("name", "level", "campaign", "cost", "clk", "sales", "profit",
-                                         "realRoas", "verdict", "note", "rank") if k in it}
+    keys = (("name", "level", "campaign", "cost", "clk", "leads", "cpl", "verdict", "note", "rank") if report.get("mode") == "leads"
+            else ("name", "level", "campaign", "cost", "clk", "sales", "profit", "realRoas", "leads", "cpl", "verdict", "note", "rank"))
+    pick = lambda it: {k: it[k] for k in keys if k in it}
     items = report.get("items", [])
     by = lambda v, n: [pick(it) for it in items if it["verdict"] == v][:n]
     return {
         "판단방식": ("전환 추적 없음 — 이익 계산 불가, 클릭 효율로만 판단" if report.get("mode") == "efficiency"
-                    else "실제 이익 기준"),
+                    else "홈페이지 문의 추적 기준 — 키워드별 문의 수 · 문의당 비용으로 판단 (문의 1건 가치를 몰라 이익 금액은 계산하지 않음)"
+                    if report.get("mode") == "leads" else "실제 이익 기준"),
+        **({"문의추적": {k: report["leads"][k] for k in ("matched", "cpl", "byType", "total") if k in report["leads"]}} if report.get("leads") else {}),
         "이상신호": report.get("alerts", []),
         "기간": report["period"],
         "설정": report["settings"],

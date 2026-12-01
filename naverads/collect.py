@@ -175,7 +175,7 @@ def add_baseline(api: NaverAds, report: dict, started_at: str, s: Settings) -> N
     ns = report.get("naverShown") or {"cost": t["cost"], "sales": t["sales"], "clk": t["clk"]}
     report["recentPerDay"] = {k: round(ns[k] / days) for k in ("cost", "sales", "clk")}
     raw_cost = ns["cost"] / (1.1 if s.vat else 1)
-    report["recentPerDay"]["profit"] = (0 if report.get("mode") == "efficiency"
+    report["recentPerDay"]["profit"] = (0 if report.get("mode") in ("efficiency", "leads")
                                         else round(daily_profit(raw_cost, ns["sales"], s) / days))
     if not ids or start > dt.date.fromisoformat(p["since"]):
         # 시작한 지 아직 14일이 안 됐으면 비교하지 않음 (같은 기간이 섞임)
@@ -189,7 +189,7 @@ def add_baseline(api: NaverAds, report: dict, started_at: str, s: Settings) -> N
     report["baseline"] = {
         "since": since.isoformat(), "until": until.isoformat(), "days": 30,
         "perDay": {"cost": round(cost * (1.1 if s.vat else 1) / 30), "sales": round(sales / 30), "clk": round(clk / 30),
-                   "profit": 0 if report.get("mode") == "efficiency" else round(daily_profit(cost, sales, s) / 30)},
+                   "profit": 0 if report.get("mode") in ("efficiency", "leads") else round(daily_profit(cost, sales, s) / 30)},
     }
 
 
@@ -618,7 +618,7 @@ def soft_history(api, cid, items, since: dt.date, conv, diagnostics: list[str]) 
 
 def build_report(api: NaverAds, client: dict, s: Settings, today: dt.date, *,
                  since: dt.date | None = None, until: dt.date | None = None, kind: str = "daily",
-                 use_ai: bool = True, backtest_today: bool = False) -> dict:
+                 use_ai: bool = True, backtest_today: bool = False, leads=None) -> dict:
     """kind=daily: 어제까지 14일 (매일 리포트) / kind=monthly: since~until 기간 (월말 보고서)."""
     cid = client["id"]
     # 전환은 클릭 뒤 며칠 늦게 잡히므로, 매일 리포트의 '판정'은 최근 LAG_DAYS 일을 빼고 봅니다.
@@ -730,7 +730,25 @@ def build_report(api: NaverAds, client: dict, s: Settings, today: dt.date, *,
                 it.conv *= lag_info["factor"]
     if kind == "daily" and HISTORY_DAYS and items:
         soft_history(api, cid, items, since, conv, diagnostics)
+    # 우리 문의 추적 (홈페이지 코드) — 네이버 전환 추적이 없으면 문의를 전환으로 씀 (leads.py)
+    lead_info = None
+    if leads and kind == "daily":
+        try:
+            from leads import apply_leads
+            lead_info = apply_leads(items, leads(d(since), d(until)), s.lead_value, s.margin)
+        except Exception as e:  # noqa: BLE001 — 문의 추적이 리포트를 막지 않게
+            diagnostics.append(f"문의 추적 읽기 실패: {type(e).__name__}")
     result = analyze(items, s)
+    lead_mode = bool(lead_info and lead_info["used"] and lead_info["implied"] and result["mode"] == "profit")
+    if lead_mode:
+        result["mode"] = "leads"
+    if lead_info and lead_info["used"]:
+        # 문의 추적은 키워드 광고로 들어온 손님만 셈 — 쇼핑검색 등 키워드 없는 광고는 문의 0 이 '안 팔림'이 아니라 '못 셈'
+        from analyze import set_verdict
+        for it in result["items"]:
+            if it.level != "keyword" and it.cost > 0:
+                set_verdict(it, "판단 보류", s, "문의 추적은 키워드 광고만 셉니다")
+        result.update(verdict_summary(result["items"], s, result["mode"]))
     if kind == "daily" and use_ai and result.get("mode") == "efficiency":
         # 전환 추적이 없으면 AI 가 검색 의도로 '손님이 될 클릭'을 가늠해 판단을 다듬음 (광고비 큰 키워드부터)
         try:
@@ -747,11 +765,20 @@ def build_report(api: NaverAds, client: dict, s: Settings, today: dt.date, *,
     cst = api.stats(cid, list(camp_name), d(since), d(until)) if camp_name else {}
     camp_items = [_fill(Item(id=k, name=v, level="campaign", campaign=v), cst.get(k)) for k, v in camp_name.items()]
     conv.apply_items(camp_items)
+    if lead_info and lead_info["used"]:
+        from leads import leads_campaigns
+        leads_campaigns(camp_items, result["items"])
     if lag_info and lag_info["factor"] > 1:
         for c in camp_items:
             c.sales *= lag_info["factor"]
             c.conv *= lag_info["factor"]
     camp_items = [evaluate(c, s) for c in camp_items]
+    if lead_info and lead_info["used"]:
+        from analyze import set_verdict
+        kw_camps = {it.campaign_id for it in result["items"] if it.level == "keyword"}
+        for c in camp_items:
+            if c.id not in kw_camps and c.cost > 0:
+                set_verdict(c, "판단 보류", s, "문의 추적은 키워드 광고만 셉니다")
     camp_items = sorted([c for c in camp_items if _has_activity(c)], key=lambda c: c.cost, reverse=True)
 
     # 일별 추이 (캠페인 합계)
@@ -793,9 +820,13 @@ def build_report(api: NaverAds, client: dict, s: Settings, today: dt.date, *,
             alert_causes(api, cid, alerts, camp_name, dt.date.fromisoformat(daily[-1]["date"]), s, use_ai)
         except Exception as e:  # noqa: BLE001 — 원인 추리가 실패해도 경고는 그대로 나감
             diagnostics.append(f"경고 원인 분석 실패: {type(e).__name__}")
-    if result["mode"] == "efficiency":   # 이익을 모르는 계정은 일별 이익도 표시하지 않음
+    if result["mode"] in ("efficiency", "leads"):   # 이익을 모르는 계정은 일별 이익도 표시하지 않음
         for row in daily:
             row["profit"] = 0
+    if lead_info:
+        by_day = {r.get("date"): r for r in lead_info.get("daily") or []}
+        for row in daily:
+            row["leads"] = int((by_day.get(row["date"]) or {}).get("adLeads") or 0)
     # 주간 비교: 최근 7일 vs 그 전 7일
     # 최근 이틀은 전환이 덜 잡혀 있으므로 계정 완성도만큼 보정해서 비교 (안 하면 '이번 주'가 늘 매출 감소로 보임)
     comp = (lag_info or {}).get("completeness") or 1.0
@@ -806,7 +837,7 @@ def build_report(api: NaverAds, client: dict, s: Settings, today: dt.date, *,
             if r.get("partial") and comp < 1:
                 sales = r["sales"] / comp
                 out.append({**r, "sales": sales, "conv": r.get("conv", 0) / comp,
-                            "profit": 0 if result["mode"] == "efficiency"
+                            "profit": 0 if result["mode"] in ("efficiency", "leads")
                             else daily_profit(r["cost"] / (1.1 if s.vat else 1), sales, s)})
             else:
                 out.append(r)
@@ -827,7 +858,7 @@ def build_report(api: NaverAds, client: dict, s: Settings, today: dt.date, *,
         except Exception as e:  # noqa: BLE001
             diagnostics.append(f"전환 추적 점검 실패: {type(e).__name__}")
         tr = extra.get("tracking") or {}
-        if tr.get("status") in ("missing", "broken"):
+        if tr.get("status") in ("missing", "broken") and not lead_info:   # 우리 문의 추적이 돌고 있으면 '미설치' 경고는 뺌
             extra.setdefault("insights", []).insert(0, {
                 "type": "tracking", "title": "전환 추적 " + ("미설치" if tr["status"] == "missing" else "점검 필요"),
                 "detail": tr["summary"]})
@@ -843,6 +874,12 @@ def build_report(api: NaverAds, client: dict, s: Settings, today: dt.date, *,
                    "clk": round(sum(to_num(v.get("clkCnt")) for v in cst.values())),
                    "roas": round(raw_sales / raw_cost, 3) if raw_cost else 0}
     summary = rule_summary({**result, "naverShown": naver_shown}, s, "키워드")   # 잘리기 전 전체 키워드로
+    if lead_mode:
+        from leads import summary_lines
+        from analyze import won
+        summary = summary_lines(result, lead_info, won)
+        # 문의 1건 가치를 모를 때의 '이익'은 비교용 가상 숫자라 바깥에 내보내지 않음 (판정에만 씀)
+        result["totals"].update({"profit": 0, "real": 0, "sales": 0, "realRoas": 0, "roas": 0})
     all_items: list[Item] = result.pop("items")
     rep = {
         **extra,
@@ -855,6 +892,7 @@ def build_report(api: NaverAds, client: dict, s: Settings, today: dt.date, *,
         "period": {"since": d(since), "until": d(until), "days": days, "lagDays": lag},
         "convBasis": {"basis": conv.basis, "name": BASIS_NAMES[conv.basis], **({"fallback": conv.fallback} if conv.fallback else {})},
         **({"lagCorrection": lag_info} if lag_info else {}),
+        **({"leads": lead_info} if lead_info else {}),
         "settings": {"margin": s.margin, "organic": s.organic, "minClicks": s.min_clicks, "vat": s.vat,
                      "upRatio": s.up_ratio, "downRatio": s.down_ratio, "step": s.step, "goal": s.goal, "targetRoas": s.target_roas},
         **result,
