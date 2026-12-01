@@ -180,6 +180,11 @@ def build_plan(report: dict) -> list[dict]:
         add(f"qi:{q.get('id')}", "quality", f"'{q.get('name')}' 품질지수 올리기 ({q.get('qi')}단계)",
             f"{q.get('fix', '')} — 품질지수가 오르면 같은 순위를 더 싸게 삽니다 ({days}일 광고비 {_won(q.get('cost') or 0)})",
             "quality", "보통", save=(q.get("cost") or 0) / days * 0.1)
+    for x in report.get("structure") or report.get("insights") or []:
+        if str(x.get("title", "")).startswith("뜻이 다른 키워드가 섞인"):
+            add("split", "quality", "광고그룹 나누기: " + x["title"], x.get("detail", ""),
+                NAVER + "캠페인 → 새 광고그룹 만들기 → 묶음의 키워드를 옮기고, 제목에 그 묶음의 핵심어를 넣은 문구를 새로 씁니다", "보통")
+            break
     ext = report.get("extensionIdeas") or []
     if ext:
         add("ext", "ext", f"확장소재 붙이기: " + ", ".join(e["adgroup"] for e in ext[:3]) + (" 등" if len(ext) > 3 else ""),

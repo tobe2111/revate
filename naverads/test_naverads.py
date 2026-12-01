@@ -3623,3 +3623,20 @@ class PacingTest(unittest.TestCase):
         p = pacing_plan(hours, 16)
         self.assertEqual(p["from"], 0)
         self.assertIn("새벽", p["text"])
+
+
+class SplitPlanTest(unittest.TestCase):
+    def test_mixed_group_gets_concrete_split(self):
+        from optimize import split_plan
+        names = [("강남피부과", 9000), ("강남피부과추천", 5000), ("강남피부과잘하는곳", 4000),
+                 ("여드름치료", 8000), ("여드름치료비용", 6000), ("여드름흉터치료", 3000), ("기타", 100)]
+        kws = [Item(id=str(i), name=n, level="keyword", adgroup="피부", adgroup_id="grp-1", cost=c) for i, (n, c) in enumerate(names)]
+        sp = split_plan(kws)
+        self.assertEqual([p["keywords"][0] for p in sp["parts"]], ["강남피부과", "여드름치료"])
+        self.assertIn("'피부' →", sp["text"])
+
+    def test_coherent_group_not_split(self):
+        from optimize import split_plan
+        kws = [Item(id=str(i), name=n, level="keyword", adgroup="g", adgroup_id="grp-2", cost=1000)
+               for i, n in enumerate(["원목침대", "원목침대퀸", "원목침대추천", "원목침대가격", "원목침대싱글", "원목침대프레임"])]
+        self.assertIsNone(split_plan(kws))

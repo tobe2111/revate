@@ -95,7 +95,7 @@ def setup_plan(report: dict) -> dict:
         a[0].get("detail", "") if a else "", auto=bool(a), impact=3)
 
     # 5) 키워드 구조 — 중복 · 너무 큰 그룹 · 품질지수
-    st = _has(ins, "같은 키워드가 여러", "키워드가 너무 많은", "품질지수")
+    st = _has(ins, "뜻이 다른 키워드가 섞인", "같은 키워드가 여러", "키워드가 너무 많은", "품질지수")
     add("키워드 구조", "todo" if st else "ok", " · ".join(i["title"] for i in st[:2]) if st else "키워드 배치가 깔끔합니다",
         st[0].get("detail", "") if st else "", impact=3)
 

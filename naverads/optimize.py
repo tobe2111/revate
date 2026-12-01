@@ -804,5 +804,51 @@ def structure_audit(items: list[Item], text_ads: list[dict], campaigns: list[dic
         out.append({"type": "structure", "title": f"키워드가 {BIG_GROUP}개 넘는 광고그룹 {len(big)}개",
                     "detail": "한 그룹에 키워드가 많으면 광고 문구가 검색어와 덜 맞아 품질지수가 떨어지기 쉽습니다. 뜻이 비슷한 "
                               "키워드끼리 20~50개 정도로 나누는 것을 추천합니다. 예) " + ", ".join(v[0].adgroup for v in big[:5])})
+    # 5) 뜻이 다른 키워드가 섞인 광고그룹 — 구체적인 쪼개기 안 (묶음 · 키워드 · 광고비)
+    splits = []
+    for v in per_group.values():
+        sp = split_plan(v)
+        if sp:
+            splits.append(sp)
+    splits.sort(key=lambda x: -x["cost"])
+    if splits:
+        out.append({"type": "structure", "title": f"뜻이 다른 키워드가 섞인 광고그룹 {len(splits)}개",
+                    "detail": " / ".join(x["text"] for x in splits[:3])
+                              + " — 묶음마다 광고그룹을 따로 만들고, 제목에 그 묶음의 핵심어를 넣으세요. "
+                                "검색어와 문구가 맞으면 품질지수가 올라 같은 순위를 더 싸게 삽니다.",
+                    "splits": splits[:5]})
     return out
+
+
+SPLIT_MIN_KW = 6           # 이보다 키워드가 적은 그룹은 나누지 않음
+SPLIT_SIM = 0.25           # 글자쌍이 이만큼 겹치면 같은 뜻 묶음
+SPLIT_SHARE = 0.2          # 묶음마다 그룹 광고비의 이 비율 이상일 때만 (작은 곁가지로 쪼개지 않게)
+
+
+def _bg(t: str) -> set[str]:
+    t = t.replace(" ", "").lower()
+    return {t[i:i + 2] for i in range(len(t) - 1)} or {t}
+
+
+def split_plan(kws: list[Item]) -> dict | None:
+    """광고비 큰 키워드부터 글자쌍(바이그램) 겹침으로 뜻 묶음을 만듦. 묶음이 둘 이상이고 저마다 광고비 20% 이상이면 나누기 안."""
+    xs = [k for k in sorted(kws, key=lambda i: -i.cost) if k.cost > 0]
+    if len(xs) < SPLIT_MIN_KW:
+        return None
+    total = sum(k.cost for k in xs)
+    clusters: list[dict] = []
+    for k in xs:
+        b = _bg(k.name)
+        best = max(clusters, key=lambda c: len(b & c["bg"]) / len(b | c["bg"]), default=None)
+        if best and len(b & best["bg"]) / len(b | best["bg"]) >= SPLIT_SIM:
+            best["kws"].append(k)
+            best["bg"] |= b
+        else:
+            clusters.append({"kws": [k], "bg": set(b)})
+    big = [c for c in clusters if len(c["kws"]) >= 2 and sum(k.cost for k in c["kws"]) / total >= SPLIT_SHARE]
+    if len(big) < 2:
+        return None
+    parts = [{"keywords": [k.name for k in c["kws"][:6]], "cost": round(sum(k.cost for k in c["kws"]))} for c in big[:4]]
+    text = f"'{xs[0].adgroup}' → " + " ".join(f"{'①②③④'[i]} {'·'.join(p['keywords'][:4])} (광고비 {won(p['cost'])})" for i, p in enumerate(parts))
+    return {"adgroup": xs[0].adgroup, "adgroupId": xs[0].adgroup_id, "cost": round(total), "parts": parts, "text": text}
 
