@@ -2383,19 +2383,19 @@ class IndependentReviewFixesTest(unittest.TestCase):
 
     def test_failure_counted_not_by_text(self):
         src = Path(__file__).with_name("run.py").read_text()
-        self.assertIn("failed == len(targets)", src)
+        self.assertIn("if targets and (failed or failed_partial):", src)   # 한 곳이라도 실패하면 예비 실행이 그 고객만 다시
         self.assertNotIn('all("실패" in r for r in results)', src)
 
 
 class StickyControlAndSentTest(unittest.TestCase):
-    def test_control_tag_kept_whatever_the_verdict(self):
+    def test_control_tag_only_on_recommended_and_stable(self):
         from optimize import assign_experiment
-        items = [Item(id=f"nkw-{i}", name=str(i), level="keyword", verdict="감액" if i < 12 else "중단 검토") for i in range(20)]
+        items = [Item(id=f"nkw-{i}", name=str(i), level="keyword", verdict="감액" if i < 12 else "유지") for i in range(20)]
         assign_experiment(items, "c1")
-        self.assertTrue(all(it.extra.get("experiment") in ("test", "control") for it in items))   # 중단 검토도 표시
-        again = [Item(id=f"nkw-{i}", name=str(i), level="keyword", verdict="중단 검토" if i < 8 else "감액") for i in range(20)]
+        self.assertTrue(all("experiment" not in it.extra for it in items[12:]))       # 추천 대상이 아닌 키워드엔 표시 안 함
+        again = [Item(id=f"nkw-{i}", name=str(i), level="keyword", verdict="증액") for i in range(12)]
         assign_experiment(again, "c1")
-        self.assertEqual([i.extra["experiment"] for i in items], [i.extra["experiment"] for i in again])   # 판정이 바뀌어도 같은 쪽
+        self.assertEqual([i.extra["experiment"] for i in items[:12]], [i.extra["experiment"] for i in again])   # 같은 키워드는 같은 쪽
 
     def test_run_skips_clients_already_sent_today(self):
         src = Path(__file__).with_name("run.py").read_text()

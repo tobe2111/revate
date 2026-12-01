@@ -191,6 +191,7 @@ def main() -> None:
         log(f"월말 보고서도 만듭니다: {month[0]}-{month[1]:02d}")
     results = []
     failed = 0
+    failed_partial = 0      # 일일 처리는 됐지만 일부(월간 보고서)가 실패
     force = os.environ.get("FORCE_RESEND", "").strip() in ("1", "true")    # 사람이 손으로 돌린 send — 다시 보내려는 것
     for n, client in enumerate(targets, 1):
         conf = configs.get(client["id"], {})
@@ -271,25 +272,31 @@ def main() -> None:
                 note = ("메일 생략: " + ("주소 없음" if not emails else "광고비 0" if report["totals"]["cost"] <= 0
                                        else f"발송 주기({freq})가 아님"))
 
-            if month:   # 월말 보고서
-                mrep = build_monthly(api, client, s, *month)
-                if not mrep.get("summary"):
-                    mrep["summary"] = rule_summary({**mrep, "items": _items(mrep)}, s, "키워드")
-                dash.put_monthly(client["id"], mrep["month"], mrep)
-                mlink = f"{dash.url}/ads/r/{conf.get('token', '')}/m/{mrep['month']}"
-                if emails and mrep["totals"]["cost"] > 0:
-                    mailer.send(message(", ".join(emails),
-                                        f"[월간 광고 보고서] {client['name']} 님 · {month[0]}년 {month[1]}월",
-                                        build_monthly_html(mrep, mlink), build_monthly_text(mrep, mlink)), emails)
-                    note += " · 월간 보고서 메일"
-                    time.sleep(3)
-                else:
-                    note += " · 월간 보고서 저장"
+            # 일일 메일 · 알림톡까지 나갔으면 바로 '오늘 보냄' — 뒤의 월간 보고서가 실패해도 예비 실행이 메일을 다시 보내지 않게
             if mode == "send" and dash:
                 try:
                     dash.mark_sent(client["id"], today.isoformat())
                 except Exception as e:  # noqa: BLE001 — 기록 실패가 다른 고객을 막지 않게
                     log(f"{n}번째: 보냄 기록 실패 {type(e).__name__}")
+
+            if month:   # 월말 보고서 — 실패해도 이 고객의 일일 처리는 성공으로 둠 (실패는 따로 세어 알림)
+                try:
+                    mrep = build_monthly(api, client, s, *month)
+                    if not mrep.get("summary"):
+                        mrep["summary"] = rule_summary({**mrep, "items": _items(mrep)}, s, "키워드")
+                    dash.put_monthly(client["id"], mrep["month"], mrep)
+                    mlink = f"{dash.url}/ads/r/{conf.get('token', '')}/m/{mrep['month']}"
+                    if emails and mrep["totals"]["cost"] > 0:
+                        mailer.send(message(", ".join(emails),
+                                            f"[월간 광고 보고서] {client['name']} 님 · {month[0]}년 {month[1]}월",
+                                            build_monthly_html(mrep, mlink), build_monthly_text(mrep, mlink)), emails)
+                        note += " · 월간 보고서 메일"
+                        time.sleep(3)
+                    else:
+                        note += " · 월간 보고서 저장"
+                except Exception as e:  # noqa: BLE001
+                    note += f" · 월간 보고서 실패({type(e).__name__}) — Actions 의 month 칸으로 다시 만들 수 있음"
+                    failed_partial += 1
             results.append(f"{n}번째: 대시보드 갱신 · {note}" + (" · 자동 운영" if auto_line else "")
                            + (f" · 이상 신호 {alert_n}건" if alert_n else "")
                            + (" · 전환 추적 없음" if report.get("mode") == "efficiency" else ""))
@@ -316,7 +323,9 @@ def main() -> None:
             log(f"보고 메일 실패 {type(e).__name__}")
     if mailer:
         mailer.close()
-    if targets and failed == len(targets):      # 글자('실패')로 세지 않음 — 메일은 갔는데 알림톡만 실패한 줄도 있음
+    # 한 곳이라도 실패하면 이 묶음을 '실패'로 끝냄 → 오늘 보냄 표시를 남기지 않아 08:20 예비 실행이 다시 돎.
+    # 이미 보낸 고객은 고객별 기록(sentOn)으로 건너뛰므로 실패한 고객만 다시 처리됨. (글자 '실패'로 세지 않음)
+    if targets and (failed or failed_partial):
         sys.exit(1)
 
 
@@ -519,7 +528,8 @@ def notify_crash(err: BaseException) -> None:
     body = (f"오늘 아침 네이버 광고 리포트가 중간에 멈췄습니다.\n\n오류: {type(err).__name__}: {str(err)[:300]}\n"
             + (f"\n실행 기록: {run_url}\n" if run_url else "")
             + "\n고객사에 메일이 일부만 나갔거나 하나도 안 나갔을 수 있습니다. "
-              "원인을 고친 뒤 Actions 에서 send 로 다시 실행하면 아직 안 보낸 날만 보냅니다.")
+              "원인을 고친 뒤 Actions 에서 send 로 다시 실행하면 오늘 아직 못 받은 고객에게만 보냅니다 "
+              "(이미 받은 고객까지 다시 보내려면 resend 칸을 켜세요).")
     try:
         m = Mailer(user, pw)
         m.send(message(to, f"[광고 리포트 실패] {dt.datetime.now(KST):%m월 %d일} 자동 실행이 멈췄습니다",
