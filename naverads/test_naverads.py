@@ -3292,3 +3292,16 @@ class BudgetShiftTest(unittest.TestCase):
         self.assertIn("120%", out[0]["detail"])
         self.assertEqual(budget_shift(limited, [lose, win], camps, 28, "efficiency"), [])      # 이익 · 문의를 모르면 안 함
         self.assertEqual(budget_shift([{**limited[0], "steady": False}], [lose, win], camps, 28, "profit"), [])   # 하루 반짝 소진이면 안 함
+
+
+class LeadPositiveQueryTest(unittest.TestCase):
+    def test_queries_that_brought_leads_become_keyword_candidates(self):
+        from leads import lead_positive_queries
+        items = [LeadTrackingTest.kw("nkw-a", "만화카페", 100, 50000, "grp-1")]
+        info = {"_queries": [{"q": "신촌 만화카페 추천", "adgroupId": "grp-1", "visits": 12, "leads": 3},
+                             {"q": "만화카페", "adgroupId": "grp-1", "visits": 50, "leads": 5},          # 이미 키워드
+                             {"q": "만화카페 가격", "adgroupId": "grp-1", "visits": 9, "leads": 1},       # 문의 1건은 우연일 수 있음
+                             {"q": "다른 그룹", "adgroupId": "grp-x", "visits": 9, "leads": 4}]}          # 모르는 광고그룹
+        out = lead_positive_queries(info, items, {"grp-1": ("캠", "그룹")}, set())
+        self.assertEqual([o["term"] for o in out], ["신촌 만화카페 추천"])
+        self.assertEqual((out[0]["leads"], out[0]["adgroupId"]), (3, "grp-1"))

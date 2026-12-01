@@ -292,3 +292,19 @@ def segment_leads(info: dict, breakdown: dict) -> list[dict]:
                                           f"{label[k]} 입찰 가중치를 {w}% 정도로 낮추면 같은 광고비로 문의를 더 받을 수 있습니다."})
                     break
     return out
+
+
+def lead_positive_queries(info: dict, items: list[Item], group_names: dict, existing: set[str]) -> list[dict]:
+    """문의로 이어진 검색어 중 아직 키워드로 등록하지 않은 것 → 새 키워드 후보 (그 광고그룹에, 사람이 확인 후 등록).
+    등록하면 그 말에 입찰가를 따로 걸 수 있어 문의를 더 받을 수 있음."""
+    registered = {it.name.replace(" ", "") for it in items if it.level == "keyword"} | existing
+    out = []
+    for q in info.get("_queries") or []:
+        term, gid = str(q.get("q") or "").strip(), q.get("adgroupId") or ""
+        if not term or len(term) > 40 or int(q.get("leads") or 0) < 2 or gid not in group_names or term.replace(" ", "") in registered:
+            continue
+        camp, gname = group_names[gid]
+        out.append({"term": term, "campaign": camp, "adgroup": gname, "adgroupId": gid, "clk": int(q.get("visits") or 0),
+                    "cost": 0, "ctr": 0, "leads": int(q["leads"]),
+                    "reason": f"광고로 {int(q.get('visits') or 0)}번 들어와 문의 {int(q['leads'])}건 — 키워드로 등록하면 입찰가를 따로 걸 수 있음"})
+    return sorted(out, key=lambda x: (-x["leads"], -x["clk"]))[:10]
