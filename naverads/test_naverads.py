@@ -3305,3 +3305,18 @@ class LeadPositiveQueryTest(unittest.TestCase):
         out = lead_positive_queries(info, items, {"grp-1": ("캠", "그룹")}, set())
         self.assertEqual([o["term"] for o in out], ["신촌 만화카페 추천"])
         self.assertEqual((out[0]["leads"], out[0]["adgroupId"]), (3, "grp-1"))
+
+
+class RepeatClickTest(unittest.TestCase):
+    def test_repeat_clicks_raise_alert_with_cost_estimate(self):
+        from leads import health
+        now = dt.datetime(2026, 12, 1, tzinfo=dt.timezone.utc)
+        info = {"lastSeen": "2026-11-30T23:00:00Z", "total": {"adVisits": 200, "naverVisits": 0},
+                "repeat": {"visits": 24, "sources": 3, "days": ["2026-11-28", "2026-11-29"]}}
+        a = health(info, 500, now, kw_cost=250000)
+        r = [x for x in a if "반복" in x["title"]][0]
+        self.assertIn("24회", r["title"])
+        self.assertIn("12,000원", r["detail"])          # 24회 × 클릭당 500원
+        self.assertIn("2026-11-28", r["detail"])
+        few = {**info, "repeat": {"visits": 6, "sources": 1, "days": []}}
+        self.assertFalse([x for x in health(few, 500, now, kw_cost=250000) if "반복" in x["title"]])

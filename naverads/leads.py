@@ -128,7 +128,7 @@ def apply_leads(items: list[Item], data: dict | None, lead_value: float = 0, mar
         "untrackedGroups": len(blind),
         "_queries": [q for q in (data.get("queries") or []) if q.get("q")],
         "byHour": list(data.get("byHour") or []), "byDevice": data.get("byDevice") or {},
-        "unmarked": int(data.get("unmarked") or 0),
+        "unmarked": int(data.get("unmarked") or 0), "repeat": data.get("repeat") or {},
         "leadValue": round(lead_value or 0), "naverConv": naver_conv,
         "total": clean_total, "matched": ad_leads, "unmatched": unmatched,
         "cpl": round(cost / ad_leads) if ad_leads else 0,
@@ -168,7 +168,11 @@ def summary_lines(result: dict, info: dict, won, label: str = "키워드") -> li
     return lines
 
 
-def health(info: dict, kw_clicks: float, now=None) -> list[dict]:
+REPEAT_ALERT_VISITS = 10   # 반복 클릭 의심 방문이 이만큼 넘고
+REPEAT_ALERT_SHARE = 0.05  # 광고 방문의 5% 를 넘으면 경고
+
+
+def health(info: dict, kw_clicks: float, now=None, kw_cost: float = 0) -> list[dict]:
     """문의 추적이 제대로 도는지 — 코드가 빠졌거나, 네이버 '자동 추적 URL 파라미터'가 꺼졌거나, 광고 도착 페이지에 코드가 없는 것."""
     import datetime as dt
     out: list[dict] = []
@@ -185,6 +189,15 @@ def health(info: dict, kw_clicks: float, now=None) -> list[dict]:
                     "detail": "홈페이지에서 유어팀 추적 코드가 빠졌을 수 있습니다 (홈페이지 수정 · 테마 변경 때 자주 생김). "
                               "그동안의 문의는 세지 못했습니다. 운영 콘솔의 '문의 추적'에서 코드를 다시 붙여 주세요."})
         return out
+    rep = info.get("repeat") or {}
+    rv, ad_v = int(rep.get("visits") or 0), (info.get("total") or {}).get("adVisits", 0)
+    if rv >= REPEAT_ALERT_VISITS and ad_v and rv >= ad_v * REPEAT_ALERT_SHARE:
+        cpc = kw_cost / kw_clicks if kw_clicks else 0
+        out.append({"level": "주의", "title": f"같은 곳에서 반복된 광고 클릭 의심 {rv:,}회",
+                    "detail": f"같은 인터넷 주소에서 하루에 광고를 3번 넘게 누르고 문의는 한 번도 하지 않은 경우가 {int(rep.get('sources') or 0)}곳 · {rv:,}회 있었습니다"
+                              + (f" (광고비 약 {round(rv * cpc):,}원 어림)" if cpc else "")
+                              + f". 경쟁 업체나 자동 프로그램일 수 있습니다. 날짜: {', '.join(rep.get('days') or [])}. "
+                              "네이버 광고 고객센터에 해당 날짜의 부정클릭 조사를 요청하고, 계속되면 노출 지역 · 시간을 좁혀 보세요."})
     if kw_clicks < CLICKS_FOR_CHECK:
         return out
     ad, naver = t.get("adVisits", 0), t.get("naverVisits", 0)

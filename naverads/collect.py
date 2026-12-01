@@ -833,7 +833,8 @@ def build_report(api: NaverAds, client: dict, s: Settings, today: dt.date, *,
               if kind == "daily" else [])
     if lead_info:
         from leads import health
-        alerts.extend(health(lead_info, sum(it.clk for it in result["items"] if it.level == "keyword")))
+        kws = [it for it in result["items"] if it.level == "keyword"]
+        alerts.extend(health(lead_info, sum(it.clk for it in kws), kw_cost=sum(it.cost for it in kws)))
     if any(a.get("level") == "높음" for a in alerts) and camp_name and daily:
         try:
             alert_causes(api, cid, alerts, camp_name, dt.date.fromisoformat(daily[-1]["date"]), s, use_ai)
