@@ -236,7 +236,7 @@ def main() -> None:
             if store and store.get("cancelRate") and conf.get("refundRate") in (None, ""):
                 s.refund = round(store["cancelRate"] * 100, 1)   # 스마트스토어 실제 취소·반품률 자동 반영
             report = build_report(api, client, s, today, use_ai=mode != "dry-run",
-                                  backtest_today=today.weekday() == 0 or os.environ.get("BACKTEST") == "1")
+                                  backtest_today=today.weekday() == 0 or os.environ.get("BACKTEST") in ("1", "true"))
             report.setdefault("diagnostics", []).extend(pre_diags)
             report["settings"]["refund"] = s.refund
             attach_channels(report, conf, s, store=store, store_fetched=True)   # 메타·구글·스마트스토어
@@ -246,6 +246,7 @@ def main() -> None:
                 except NaverAdsError:
                     report.setdefault("diagnostics", []).append("서비스 전 기준값 조회 실패")
             report.pop("_campaign_ids", None)
+            apply_sim_tune(dash, client["id"], conf, report.get("simTune"))
             if not report.get("summary"):
                 report["summary"] = rule_summary({**report, "items": _items(report)}, s, "키워드")
             comment = write_comment(report) if mode != "dry-run" else None
@@ -419,6 +420,26 @@ def summarize(folder: str) -> None:
             m.send(message(report_to, f"[광고 리포트 결과] {today}", f"<pre>{html.escape(body)}</pre>", body), [report_to])
         finally:
             m.close()
+
+
+def apply_sim_tune(dash, cid: str, conf: dict, sim: dict | None) -> bool:
+    """과거 데이터 시뮬레이션이 고른 기준을 저장. 실제 조치 결과로 다듬은 기준(더 강한 근거)이 있으면 건드리지 않음."""
+    if not dash or not sim or not sim.get("suggest"):
+        return False
+    cur = conf.get("tuning") if isinstance(conf.get("tuning"), dict) else {}
+    basis = cur.get("basis") or {}
+    if basis and basis.get("source") != "sim":
+        return False
+    from calibrate import DEFAULT as TUNE_DEFAULT       # 홈페이지는 upRatio · downRatio · step 셋 다 있어야 받음
+    new = {**TUNE_DEFAULT, **{k: v for k, v in cur.items() if k != "basis"}, **sim["suggest"],
+           "basis": {"source": "sim", "judged": sim.get("judged"), "gain": (sim.get("best") or {}).get("gain")}}
+    try:
+        dash.put_tuning(cid, new)
+        conf["tuning"] = new
+        return True
+    except Exception as e:  # noqa: BLE001
+        log(f"시뮬레이션 기준 저장 실패 ({type(e).__name__})")
+        return False
 
 
 def auto_tune(dash, configs: dict, today: dt.date, acts: list[dict] | None = None) -> list[dict]:

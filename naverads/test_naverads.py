@@ -2562,3 +2562,49 @@ class ManualClientTest(unittest.TestCase):
                 pass
         self.assertIn("1248759", puts)
         self.assertNotIn("555", puts)
+
+
+class SimTuneTest(unittest.TestCase):
+    """과거 데이터 시뮬레이션 학습: 지난 10주 실제 숫자로 기준을 시험해 고름 (보지 않은 최근 2주에서도 나아야)."""
+
+    def _api(self, n=30, roas=3.2):
+        class Api:
+            calls = 0
+            def stats(self, cid, ids, since, until, **k):
+                Api.calls += 1
+                return {i: {"impCnt": 1000, "clkCnt": 50, "salesAmt": 10000, "ccnt": 3, "convAmt": 10000 * roas} for i in ids}
+        return Api()
+
+    def _items(self, n=30):
+        from analyze import Item
+        return [Item(id=f"k{i}", name=f"키워드{i}", level="keyword", campaign="c", adgroup="g") for i in range(n)]
+
+    def test_learns_stricter_stop_line_when_weak_keywords_keep_losing(self):
+        from optimize import sim_tune
+        api = self._api()
+        out = sim_tune(api, "1", self._items(), Settings(margin=25), dt.date(2026, 12, 7))
+        self.assertEqual(api.calls, 5)                               # 14일 × 5 기간
+        self.assertGreaterEqual(out["judged"], 20)
+        self.assertGreater(out["best"]["downRatio"], 0.7)           # 손익분기 80% 키워드가 계속 손해 → 중단선을 올림
+        self.assertEqual(out["suggest"], {"upRatio": 1.3, "downRatio": 0.75})   # 한 칸만
+        self.assertIn("시뮬레이션", out["summary"])
+
+    def test_keeps_settings_when_too_little_data(self):
+        from optimize import sim_tune
+        out = sim_tune(self._api(), "1", self._items(5), Settings(margin=25), dt.date(2026, 12, 7))
+        self.assertIsNone(out["suggest"])
+
+    def test_apply_respects_action_based_tuning(self):
+        import run
+        saved = []
+        dash = types.SimpleNamespace(put_tuning=lambda cid, t: saved.append(t))
+        sim = {"suggest": {"upRatio": 1.3, "downRatio": 0.75}, "judged": 90, "best": {"gain": 1}}
+        conf = {"tuning": {}}
+        self.assertTrue(run.apply_sim_tune(dash, "1", conf, sim))
+        self.assertEqual(saved[-1]["downRatio"], 0.75)
+        self.assertEqual(saved[-1]["basis"]["source"], "sim")
+        self.assertEqual(saved[-1]["step"], 0.2)                    # 홈페이지가 요구하는 세 값이 다 있음
+        # 실제 조치 결과로 다듬은 기준이 있으면 시뮬레이션이 덮어쓰지 않음
+        conf2 = {"tuning": {"downRatio": 0.6, "basis": {"scope": "이 고객사", "n": 9}}}
+        self.assertFalse(run.apply_sim_tune(dash, "1", conf2, sim))
+        self.assertEqual(len(saved), 1)
