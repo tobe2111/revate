@@ -421,7 +421,8 @@ def main() -> None:
 def send_monthly(dash, mailer, api, client, conf, s, month, emails) -> str:
     """월말 보고서를 만들어 올리고(메일 주소가 있으면 보냄) 결과 한 마디를 돌려줌. 실패해도 예외를 밖으로 내지 않음."""
     try:
-        mrep = build_monthly(api, client, s, *month)
+        mrep = build_monthly(api, client, s, *month,
+                             leads=(lambda a, b, _c=client["id"]: dash.leads(_c, a, b)) if conf.get("track") else None)
         if not mrep.get("summary"):
             mrep["summary"] = rule_summary({**mrep, "items": _items(mrep)}, s, "키워드")
         dash.put_monthly(client["id"], mrep["month"], mrep)

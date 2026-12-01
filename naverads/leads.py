@@ -106,6 +106,8 @@ def apply_leads(items: list[Item], data: dict | None, lead_value: float = 0, mar
         **({"wins": {"won": int(wins.get("won") or 0), "leads": int(wins.get("leads") or 0), "value": round(wins.get("value") or 0),
                      "rate": round(wins["won"] / wins["leads"], 3) if wins.get("leads") else 0}} if wins.get("leads") else {}),
         "_queries": [q for q in (data.get("queries") or []) if q.get("q")],
+        "byHour": list(data.get("byHour") or []), "byDevice": data.get("byDevice") or {},
+        "unmarked": int(data.get("unmarked") or 0),
         "leadValue": round(lead_value or 0), "naverConv": naver_conv,
         "total": clean_total, "matched": ad_leads, "unmatched": unmatched,
         "cpl": round(cost / ad_leads) if ad_leads else 0,
@@ -203,3 +205,69 @@ def negative_queries(info: dict, items: list[Item], group_names: dict, existing:
                     "cost": round(q["visits"] * (c / k if k else 0)), "clk": int(q["visits"]), "kind": "lead",
                     "reason": f"광고로 {int(q['visits'])}번 들어왔는데 문의 0건 (평소라면 {q['visits'] * rate:.1f}건) — 문의 추적 기준 · 사람이 확인"})
     return sorted(out, key=lambda x: -x["cost"])[:15]
+
+
+SEG_MIN_LEADS = 10     # 시간대 · 기기를 나눠 말하려면 광고 문의가 이 정도는 있어야 (나누면 칸마다 몇 건 안 됨)
+SEG_MIN_SHARE = 0.1    # 광고비의 10% 넘게 쓰는 구간만 말함
+DEVICE_KEY = {"PC": "p", "모바일": "m", "P": "p", "M": "m"}
+
+
+def segment_leads(info: dict, breakdown: dict) -> list[dict]:
+    """시간대 · 기기별 광고비(네이버)와 문의 수(우리 추적)를 맞대 '돈만 쓰는 구간'을 찾음. breakdown 줄에 leads 도 붙임."""
+    out: list[dict] = []
+    if not info or not breakdown:
+        return out
+    hours = info.get("byHour") or []
+    rows = breakdown.get("hour") or []
+    if len(hours) == 24 and rows:
+        for r in rows:
+            try:
+                r["leads"] = int(hours[int(r["key"]) % 24])
+            except (ValueError, TypeError):
+                pass
+        total_leads, total_cost = sum(hours), sum(r["cost"] for r in rows)
+        if total_leads >= SEG_MIN_LEADS and total_cost > 0:
+            blocks: dict[int, list[float]] = {}
+            for r in rows:
+                b = blocks.setdefault(int(r["key"]) // 4, [0.0, 0.0])
+                b[0] += r["cost"]
+                b[1] += r.get("leads", 0)
+            name = lambda b: f"{b * 4}~{b * 4 + 3}시"
+            bad = [(b, c, n) for b, (c, n) in sorted(blocks.items())
+                   if c / total_cost >= SEG_MIN_SHARE and n == 0 and c / total_cost * total_leads >= 2]
+            good = [(b, c, n) for b, (c, n) in sorted(blocks.items())
+                    if c / total_cost >= SEG_MIN_SHARE and n >= 3 and (n / total_leads) >= (c / total_cost) * 1.5]
+            if bad:
+                out.append({"type": "hour", "title": f"시간대: {', '.join(name(b) for b, _, _ in bad)} 은 광고비만 쓰고 문의 0건",
+                            "detail": f"이 시간대 광고비 {sum(c for _, c, _ in bad):,.0f}원 (전체의 {round(sum(c for _, c, _ in bad) / total_cost * 100)}%)인데 "
+                                      f"광고로 온 문의는 한 건도 없었습니다 (전체 문의 {total_leads}건). 광고 노출 시간에서 빼거나 시간대 입찰 가중치를 50% 정도로 낮추는 것을 추천합니다."})
+            if good:
+                out.append({"type": "hour", "title": f"시간대: {', '.join(name(b) for b, _, _ in good)} 에 문의가 몰림",
+                            "detail": "광고비 비중보다 문의 비중이 1.5배 넘게 큰 시간대입니다. 이 시간대 입찰 가중치를 120% 정도로 올리거나 예산이 이때 떨어지지 않게 하세요. "
+                                      + ", ".join(f"{name(b)} 광고비 {round(c / total_cost * 100)}% · 문의 {round(n / total_leads * 100)}%" for b, c, n in good)})
+    dev = info.get("byDevice") or {}
+    drows = breakdown.get("device") or []
+    if dev and drows:
+        cost = {}
+        for r in drows:
+            k = DEVICE_KEY.get(str(r["key"]))
+            if k:
+                cost[k] = cost.get(k, 0) + r["cost"]
+                r["leads"] = int((dev.get(k) or {}).get("leads") or 0)
+        leads = {k: int((dev.get(k) or {}).get("leads") or 0) for k in ("m", "p")}
+        tc, tl = sum(cost.values()), sum(leads.values())
+        label = {"m": "모바일", "p": "PC"}
+        if tc > 0 and tl >= SEG_MIN_LEADS and all(cost.get(k, 0) / tc >= SEG_MIN_SHARE for k in ("m", "p")):
+            cpl = {k: cost[k] / leads[k] if leads[k] else None for k in ("m", "p")}
+            for k, o in (("m", "p"), ("p", "m")):
+                if leads[k] == 0 and cost[k] / tc * tl >= 2:
+                    out.append({"type": "device", "title": f"기기: {label[k]} 광고비 {cost[k]:,.0f}원인데 문의 0건",
+                                "detail": f"{label[o]}에서는 문의 {leads[o]}건이 났습니다. 네이버 광고그룹의 {label[k]} 입찰 가중치를 50% 정도로 낮추는 것을 추천합니다."})
+                    break
+                if cpl[k] and cpl[o] and cpl[k] >= cpl[o] * 1.5:
+                    w = round(max(50, min(100, cpl[o] / cpl[k] * 100)) / 10) * 10
+                    out.append({"type": "device", "title": f"기기: {label[k]} 문의가 {round(cpl[k] / cpl[o], 1)}배 비쌈",
+                                "detail": f"문의 1건에 {label[k]} {cpl[k]:,.0f}원 · {label[o]} {cpl[o]:,.0f}원. "
+                                          f"{label[k]} 입찰 가중치를 {w}% 정도로 낮추면 같은 광고비로 문의를 더 받을 수 있습니다."})
+                    break
+    return out

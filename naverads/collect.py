@@ -193,10 +193,10 @@ def add_baseline(api: NaverAds, report: dict, started_at: str, s: Settings) -> N
     }
 
 
-def build_monthly(api: NaverAds, client: dict, s: Settings, year: int, month: int) -> dict:
+def build_monthly(api: NaverAds, client: dict, s: Settings, year: int, month: int, leads=None) -> dict:
     """지난달 한 달 보고서 (월말 보고서용). 전달과 비교 숫자도 담습니다."""
     since, until = month_range(year, month)
-    rep = build_report(api, client, s, until + dt.timedelta(days=1), since=since, until=until, kind="monthly")
+    rep = build_report(api, client, s, until + dt.timedelta(days=1), since=since, until=until, kind="monthly", leads=leads)
     py, pm = (year - 1, 12) if month == 1 else (year, month - 1)
     ps, pu = month_range(py, pm)
     ids = rep.pop("_campaign_ids")
@@ -208,7 +208,7 @@ def build_monthly(api: NaverAds, client: dict, s: Settings, year: int, month: in
         "cost": round(cost * (1.1 if s.vat else 1)), "sales": round(sales),
         "clk": round(sum(to_num(v.get("clkCnt")) for v in pst.values())),
         "conv": round(sum(to_num(v.get("ccnt")) for v in pst.values()), 1),
-        "profit": 0 if rep["mode"] == "efficiency" else round(daily_profit(cost, sales, s)),
+        "profit": 0 if rep["mode"] in ("efficiency", "leads") else round(daily_profit(cost, sales, s)),
     }
     rep["month"] = f"{year}-{month:02d}"
     return rep
@@ -732,7 +732,7 @@ def build_report(api: NaverAds, client: dict, s: Settings, today: dt.date, *,
         soft_history(api, cid, items, since, conv, diagnostics)
     # 우리 문의 추적 (홈페이지 코드) — 네이버 전환 추적이 없으면 문의를 전환으로 씀 (leads.py)
     lead_info = None
-    if leads and kind == "daily":
+    if leads:
         try:
             from leads import apply_leads
             lead_info = apply_leads(items, leads(d(since), d(until)), s.lead_value, s.margin)
@@ -861,6 +861,13 @@ def build_report(api: NaverAds, client: dict, s: Settings, today: dt.date, *,
         except Exception as e:  # noqa: BLE001
             diagnostics.append(f"전환 추적 점검 실패: {type(e).__name__}")
         if lead_info:
+            from leads import segment_leads
+            seg = segment_leads(lead_info, extra.get("breakdown") or {})
+            if seg:
+                extra.setdefault("insights", []).extend(seg)
+            # 월요일 리포트에 '계약 표시 안 한 문의' — 표시가 쌓여야 문의 가치를 실제 기록으로 계산할 수 있음
+            if today.weekday() == 0 and lead_info.get("unmarked"):
+                lead_info["askMark"] = True
             from leads import negative_queries
             have = {n["term"].replace(" ", "") for n in extra.get("negativeKeywords") or []}
             nq = negative_queries(lead_info, result["items"], group_names, have)

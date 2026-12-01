@@ -3133,3 +3133,39 @@ class LeadWinsHealthTest(unittest.TestCase):
         self.assertEqual(out[0]["kind"], "lead")
         self.assertEqual(out[0]["cost"], 15000)     # 방문 30 × 그룹 클릭당 500원
         self.assertEqual(negative_queries({**info, "used": False}, items, {"grp-1": ("캠", "그룹")}, set()), [])
+
+
+class LeadSegmentsTest(unittest.TestCase):
+    def test_hour_blocks_with_cost_but_no_leads(self):
+        from leads import segment_leads
+        hours = [0] * 24
+        for h in (10, 11, 14, 15, 19, 20):
+            hours[h] = 3
+        rows = [{"key": f"{h:02d}", "cost": 10000} for h in range(24)]
+        out = segment_leads({"byHour": hours}, {"hour": rows})
+        titles = " ".join(o["title"] for o in out)
+        self.assertIn("0~3시", titles)
+        self.assertIn("광고비만 쓰고 문의 0건", titles)
+        self.assertEqual(rows[10]["leads"], 3)
+        self.assertEqual(segment_leads({"byHour": [0] * 23 + [5]}, {"hour": rows}), [])   # 문의가 적으면 말하지 않음
+
+    def test_device_cost_per_lead(self):
+        from leads import segment_leads
+        rows = [{"key": "PC", "cost": 200000}, {"key": "모바일", "cost": 200000}]
+        out = segment_leads({"byDevice": {"m": {"leads": 20}, "p": {"leads": 5}}}, {"device": rows})
+        self.assertEqual(out[0]["type"], "device")
+        self.assertIn("PC 문의가 4.0배 비쌈", out[0]["title"])
+        self.assertIn("50%", out[0]["detail"])
+        self.assertEqual(rows[0]["leads"], 5)
+        zero = segment_leads({"byDevice": {"m": {"leads": 12}, "p": {"leads": 0}}}, {"device": rows})
+        self.assertIn("문의 0건", zero[0]["title"])
+
+    def test_monday_mail_asks_to_mark_contracts_and_monthly_shows_leads(self):
+        from mailer import build_monthly_html
+        rep = build_report(FakeAPI(), {"id": "1", "name": "샵"}, Settings(), dt.date(2026, 11, 30))
+        rep["leads"] = {"askMark": True, "unmarked": 4, "matched": 9, "cpl": 12000}
+        self.assertIn("4건</b>이 아직 계약 여부", build_html(rep, "https://x", ["a"]))
+        mrep = {**rep, "month": "2026-11", "prevMonth": {}, "mode": "leads"}
+        html = build_monthly_html(mrep, "https://x")
+        self.assertIn("광고로 온 문의 <b>9건</b>", html)
+        self.assertNotIn("전환 추적이 설정되지 않아", html)
