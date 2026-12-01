@@ -53,6 +53,17 @@ KST = dt.timezone(dt.timedelta(hours=9))
 FROM_ADDR = "jiwon@ur-team.com"
 FROM_NAME = "정지원(유어팀)"
 SUBJECT = "[제휴 제안] 네이버 광고 예산 페이백 제휴 제안의 건"
+# 같은 메일이 대량으로 반복되지 않게 제목·첫 문단을 번갈아 씀 ({{NAME}} = 업체명, 없으면 1번 제목)
+SUBJECTS = [
+    SUBJECT,
+    "{{NAME}} 담당자님께, 네이버 광고비 절감 제안드립니다",
+]
+OPENINGS = [
+    "불경기에 광고비 부담이 크신 요즘, 광고비 절감에 도움 드릴 수 있는 제안이 있어 메일 드립니다.",
+    "네이버 광고를 운영 중이신 것 같아, 광고비를 조금이라도 아끼실 수 있는 방법을 안내드리고자 메일 드립니다.",
+    "광고비는 그대로 쓰시면서 매달 일부를 돌려받으실 수 있는 방법이 있어 연락드렸습니다.",
+    "네이버 광고 대행사 이관을 고민해 보신 적이 있으시다면 한번 봐주셨으면 해서 메일 드립니다.",
+]
 SMTP_HOST, SMTP_PORT = "smtp.gmail.com", 465
 IMAP_HOST, IMAP_PORT = "imap.gmail.com", 993
 
@@ -169,7 +180,7 @@ class Sheet:
 # ───────── 메일 만들기 ─────────
 def html_to_text(html: str) -> str:
     t = re.sub(r"\s*\n\s*", "", html)
-    t = re.sub(r"(?i)<br\s*/?>|</p>|</li>|</tr>|</ol>", "\n", t)
+    t = re.sub(r"(?i)<br\s*/?>|</p>|</li>|</tr>|</ol>|</div>|<div[^>]*>", "\n", t)
     t = re.sub(r"(?i)<li[^>]*>", "· ", t)
     t = re.sub(r"<[^>]+>", "", t)
     t = t.replace("&amp;", "&").replace("&nbsp;", " ")
@@ -186,11 +197,24 @@ def personalize(template: str, name: str, is_html: bool) -> str:
     return template.replace("{{NAME}}", html_escape(name) if is_html else name)
 
 
-def build_message(to_addr: str, html: str, text: str, name: str = "", subject: str = SUBJECT) -> EmailMessage:
+def pick_variant(to_addr: str, name: str) -> tuple[str, str]:
+    """받는 주소로 정해지는 제목·첫 문단 (같은 곳은 늘 같은 조합, 전체로는 고르게 섞임)."""
+    h = sum(ord(c) for c in to_addr.lower())
+    clean = re.sub(r"\s+", " ", (name or "")).strip()
+    subj = SUBJECTS[h % len(SUBJECTS)]
+    if "{{NAME}}" in subj:
+        subj = subj.replace("{{NAME}}", clean) if clean and len(clean) <= 30 else SUBJECTS[0]
+    return subj, OPENINGS[(h // len(SUBJECTS)) % len(OPENINGS)]
+
+
+def build_message(to_addr: str, html: str, text: str, name: str = "", subject: str | None = None) -> EmailMessage:
     msg = EmailMessage(policy=email.policy.SMTP)
     msg["From"] = Address(FROM_NAME, addr_spec=FROM_ADDR)
     msg["To"] = to_addr                      # 받는 사람은 항상 1명
-    msg["Subject"] = subject
+    auto_subject, opening = pick_variant(to_addr, name)
+    html = html.replace("{{OPENING}}", opening)
+    text = text.replace("{{OPENING}}", opening)
+    msg["Subject"] = subject or auto_subject
     msg["Date"] = format_datetime(dt.datetime.now(KST))
     msg["Message-ID"] = make_msgid(domain=FROM_ADDR.split("@")[1])
     msg["Reply-To"] = FROM_ADDR
