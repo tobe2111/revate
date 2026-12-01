@@ -264,6 +264,7 @@ def main() -> None:
     failed_partial = 0      # 일일 처리는 됐지만 일부(월간 보고서)가 실패
     force = os.environ.get("FORCE_RESEND", "").strip() in ("1", "true")    # 사람이 손으로 돌린 send — 다시 보내려는 것
     probed = False
+    shapes_logged: set[str] = set()
     for n, client in enumerate(targets, 1):
         conf = configs.get(client["id"], {})
         if mode == "send" and not force and conf.get("sentOn") == today.isoformat():
@@ -313,6 +314,12 @@ def main() -> None:
                                   backtest_today=today.weekday() == 0 or os.environ.get("BACKTEST") in ("1", "true"),
                                   leads=lead_fetch)
             report.setdefault("diagnostics", []).extend(pre_diags)
+            # 네이버 설정 '모양'(키 이름만, 값 없음)은 한 번만 실행 기록에 — 시간대 가중치 · 확장소재 자동 적용을 만들 때 필요.
+            # 고객 이름 · 번호 · 금액은 들어가지 않음 (collect.shape_probe 가 키 이름과 형식만 남김)
+            for d in report.get("diagnostics") or []:
+                if isinstance(d, str) and d.startswith("모양 ") and d not in shapes_logged:
+                    shapes_logged.add(d)
+                    log(d[:300])
             report["settings"]["refund"] = s.refund
             attach_channels(report, conf, s, store=store, store_fetched=True)   # 메타·구글·스마트스토어
             if conf.get("startedAt"):
