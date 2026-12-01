@@ -3077,3 +3077,59 @@ class LeadSetupPlanTest(unittest.TestCase):
         r = row({**base, "mode": "efficiency", "leads": {"used": False, "installed": True, "note": "자동 추적 URL 파라미터"}})
         self.assertEqual(r["status"], "todo")
         self.assertIn("문의 추적 코드는 붙었지만", r["title"])
+
+
+class LeadWinsHealthTest(unittest.TestCase):
+    kw = staticmethod(LeadTrackingTest.kw)
+
+    def data(self, rows, **extra):
+        return {**LeadTrackingTest().data(rows), **extra}
+
+    def test_contract_records_set_lead_value_and_per_keyword_quality(self):
+        from leads import apply_leads
+        items = [self.kw("nkw-a", "a", 200, 100000), self.kw("nkw-b", "b", 200, 100000)]
+        wins = {"leads": 40, "won": 8, "value": 4000000,
+                "keywords": {"nkw-a": {"leads": 20, "won": 8, "value": 4000000}, "nkw-b": {"leads": 20, "won": 0, "value": 0}}}
+        info = apply_leads(items, self.data([{"id": "nkw-a", "name": "a", "visits": 30, "leads": 5, "value": 0},
+                                             {"id": "nkw-b", "name": "b", "visits": 30, "leads": 5, "value": 0}], wins=wins), 0, 25)
+        self.assertEqual(info["valueSource"], "wins")
+        self.assertFalse(info["implied"])
+        self.assertEqual(info["perLead"], 100000)
+        self.assertEqual(info["wins"]["rate"], 0.2)
+        self.assertGreater(items[0].sales, items[1].sales)     # 계약이 나는 키워드가 더 값짐
+        self.assertEqual(items[0].extra["won"], 8)
+        r = analyze(items, Settings(margin=25))
+        self.assertEqual(r["mode"], "profit")
+
+    def test_few_wins_keep_manual_or_implied(self):
+        from leads import apply_leads
+        items = [self.kw("nkw-a", "a", 200, 100000)]
+        info = apply_leads(items, self.data([{"id": "nkw-a", "name": "a", "visits": 30, "leads": 5, "value": 0}],
+                                            wins={"leads": 5, "won": 1, "value": 100000}), 0, 25)
+        self.assertEqual(info["valueSource"], "implied")
+
+    def test_health_alerts(self):
+        from leads import health
+        now = dt.datetime(2026, 12, 1, tzinfo=dt.timezone.utc)
+        stale = health({"lastSeen": "2026-11-26T00:00:00Z", "total": {}}, 500, now)
+        self.assertEqual(stale[0]["level"], "높음")
+        self.assertIn("5일째", stale[0]["title"])
+        fresh = "2026-11-30T23:00:00Z"
+        self.assertIn("자동 추적", health({"lastSeen": fresh, "total": {"adVisits": 0, "naverVisits": 40}}, 500, now)[0]["detail"])
+        self.assertIn("적게", health({"lastSeen": fresh, "total": {"adVisits": 20, "naverVisits": 5}}, 500, now)[0]["title"])
+        self.assertEqual(health({"lastSeen": fresh, "total": {"adVisits": 200, "naverVisits": 5}}, 500, now), [])
+        self.assertEqual(health({"lastSeen": fresh, "total": {"adVisits": 0}}, 50, now), [])   # 클릭이 적으면 판단 안 함
+
+    def test_negative_queries_from_lead_tracking(self):
+        from leads import negative_queries
+        items = [self.kw("nkw-a", "a", 100, 50000, "grp-1")]
+        info = {"used": True, "total": {"adVisits": 100, "adLeads": 10},
+                "_queries": [{"q": "무료 만화", "adgroupId": "grp-1", "visits": 30, "leads": 0},
+                             {"q": "만화카페 가격", "adgroupId": "grp-1", "visits": 30, "leads": 4},
+                             {"q": "드문 검색어", "adgroupId": "grp-1", "visits": 5, "leads": 0},
+                             {"q": "이미 후보", "adgroupId": "grp-1", "visits": 40, "leads": 0}]}
+        out = negative_queries(info, items, {"grp-1": ("캠", "그룹")}, {"이미후보"})
+        self.assertEqual([o["term"] for o in out], ["무료 만화"])
+        self.assertEqual(out[0]["kind"], "lead")
+        self.assertEqual(out[0]["cost"], 15000)     # 방문 30 × 그룹 클릭당 500원
+        self.assertEqual(negative_queries({**info, "used": False}, items, {"grp-1": ("캠", "그룹")}, set()), [])

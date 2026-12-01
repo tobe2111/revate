@@ -14,6 +14,11 @@ from __future__ import annotations
 
 from analyze import Item, has_conversion_data
 
+MIN_WINS = 3          # '계약됨' 표시가 이만큼 쌓이면 문의 1건 가치를 그 기록으로 계산
+MIN_WIN_LEADS = 10    # … 그리고 그 기간 문의가 이만큼은 있어야 (계약률이 우연이 아니게)
+WIN_PRIOR = 10        # 키워드별 계약 기록을 평균 쪽으로 당기는 세기 (문의 10건이면 반반)
+STALE_HOURS = 72      # 코드 신호가 이만큼 끊기면 경보
+CLICKS_FOR_CHECK = 100
 MIN_LEADS = 3        # 계정 전체 광고 문의가 이보다 적으면 판단에 쓰지 않음 (우연에 휘둘림) — 참고로만 붙임
 TYPE_NAMES = {"call": "전화", "kakao": "카카오톡", "talk": "톡톡", "book": "네이버 예약", "form": "상담 신청", "done": "완료 페이지", "buy": "결제"}
 
@@ -67,20 +72,40 @@ def apply_leads(items: list[Item], data: dict | None, lead_value: float = 0, mar
     use = not naver_conv and ad_leads >= MIN_LEADS
     implied = False
     per_lead = float(lead_value or 0)
+    source = "manual" if per_lead > 0 else ""
+    wins = data.get("wins") or {}
+    # 사장님이 '계약됨'으로 표시한 기록이 쌓이면 문의 1건 가치를 그 기록으로 계산 (넣어 둔 값보다 실제 기록을 믿음)
+    if wins.get("won", 0) >= MIN_WINS and wins.get("leads", 0) >= MIN_WIN_LEADS and wins.get("value", 0) > 0:
+        per_lead = wins["value"] / wins["leads"]
+        source = "wins"
+    kw_wins = wins.get("keywords") or {}
     if use:
         if per_lead <= 0:
             # 손익분기 = 계정 평균 문의당 비용 → 평균보다 싸게 받는 키워드가 '이익', 비싸게 받는 키워드가 '손해'
             per_lead = (cost / ad_leads) / (margin / 100) if ad_leads else 0
             implied = True
+            source = "implied"
         for it in items:
             m = matched.get(it.id)
             n = m["leads"] if m else 0
             it.conv = n
+            if implied:
+                it.sales = n * per_lead
+                continue
+            # 키워드마다 계약 기록이 있으면 그 키워드의 문의 가치를 평균 쪽으로 당겨 씀 (기록이 적으면 거의 평균)
+            w = kw_wins.get(it.id) or kw_wins.get("name:" + it.name) or {}
+            v = (float(w.get("value") or 0) + WIN_PRIOR * per_lead) / (float(w.get("leads") or 0) + WIN_PRIOR) if w else per_lead
+            if w:
+                it.extra["won"] = int(w.get("won") or 0)
             # 결제 금액이 잡힌 문의는 그 금액, 나머지는 문의 1건 가치로
-            it.sales = n * per_lead if implied else max(m["value"] if m else 0, n * per_lead)
+            it.sales = max(m["value"] if m else 0, n * v)
     clean_total = {k: total.get(k, 0) for k in ("visits", "adVisits", "naverVisits", "leads", "adLeads", "naverLeads", "otherLeads", "value")}
     return {
         "installed": True, "lastSeen": data.get("lastSeen", ""), "used": use, "implied": implied,
+        "valueSource": source, "perLead": round(per_lead) if source in ("manual", "wins") else 0,
+        **({"wins": {"won": int(wins.get("won") or 0), "leads": int(wins.get("leads") or 0), "value": round(wins.get("value") or 0),
+                     "rate": round(wins["won"] / wins["leads"], 3) if wins.get("leads") else 0}} if wins.get("leads") else {}),
+        "_queries": [q for q in (data.get("queries") or []) if q.get("q")],
         "leadValue": round(lead_value or 0), "naverConv": naver_conv,
         "total": clean_total, "matched": ad_leads, "unmatched": unmatched,
         "cpl": round(cost / ad_leads) if ad_leads else 0,
@@ -118,3 +143,63 @@ def summary_lines(result: dict, info: dict, won, label: str = "키워드") -> li
         if group:
             lines.append(f"{msg} {label} {len(group)}개 (광고비 {won(sum(i.cost for i in group))}) 예) {', '.join(it.name for it in group[:3])}")
     return lines
+
+
+def health(info: dict, kw_clicks: float, now=None) -> list[dict]:
+    """문의 추적이 제대로 도는지 — 코드가 빠졌거나, 네이버 '자동 추적 URL 파라미터'가 꺼졌거나, 광고 도착 페이지에 코드가 없는 것."""
+    import datetime as dt
+    out: list[dict] = []
+    if not info:
+        return out
+    now = now or dt.datetime.now(dt.timezone.utc)
+    t = info.get("total") or {}
+    try:
+        seen = dt.datetime.fromisoformat(str(info.get("lastSeen") or "").replace("Z", "+00:00"))
+    except ValueError:
+        seen = None
+    if seen and (now - seen).total_seconds() > STALE_HOURS * 3600:
+        out.append({"level": "높음", "title": f"문의 추적 신호가 {int((now - seen).total_seconds() // 86400)}일째 없음",
+                    "detail": "홈페이지에서 유어팀 추적 코드가 빠졌을 수 있습니다 (홈페이지 수정 · 테마 변경 때 자주 생김). "
+                              "그동안의 문의는 세지 못했습니다. 운영 콘솔의 '문의 추적'에서 코드를 다시 붙여 주세요."})
+        return out
+    if kw_clicks < CLICKS_FOR_CHECK:
+        return out
+    ad, naver = t.get("adVisits", 0), t.get("naverVisits", 0)
+    if ad == 0 and naver > 0:
+        out.append({"level": "주의", "title": "어느 키워드로 왔는지 모르는 방문만 들어옴",
+                    "detail": f"광고 클릭은 {round(kw_clicks):,}번인데 키워드 정보가 붙은 방문이 없습니다. "
+                              "네이버 광고시스템에서 '자동 추적 URL 파라미터'가 꺼져 있을 가능성이 큽니다. 켜야 키워드별 문의를 셀 수 있습니다."})
+    elif ad + naver < kw_clicks * 0.2:
+        out.append({"level": "주의", "title": "광고로 온 방문이 너무 적게 잡힘",
+                    "detail": f"광고 클릭 {round(kw_clicks):,}번 중 잡힌 방문은 {ad + naver:,}번뿐입니다. "
+                              "광고가 도착하는 페이지(스마트스토어 · 다른 홈페이지 등)에 추적 코드가 없을 수 있습니다. 광고 연결 주소를 확인해 주세요."})
+    return out
+
+
+def negative_queries(info: dict, items: list[Item], group_names: dict, existing: set[str]) -> list[dict]:
+    """광고로 여러 번 들어왔는데 문의가 한 번도 없는 검색어 → 제외 키워드 후보 (사람이 확인).
+    평소 '방문당 문의율'로 보면 문의가 2건은 났어야 하는 검색어만."""
+    t = info.get("total") or {}
+    visits, leads = t.get("adVisits", 0), t.get("adLeads", 0)
+    if not info.get("used") or not visits or not leads:
+        return []
+    rate = leads / visits
+    cpc: dict[str, list[float]] = {}
+    for it in items:
+        if it.level == "keyword" and it.adgroup_id:
+            a = cpc.setdefault(it.adgroup_id, [0.0, 0.0])
+            a[0] += it.cost
+            a[1] += it.clk
+    out = []
+    for q in info.get("_queries") or []:
+        term, gid = str(q.get("q") or "").strip(), q.get("adgroupId") or ""
+        if not term or q.get("leads") or term.replace(" ", "") in existing or gid not in group_names:
+            continue
+        if q.get("visits", 0) * rate < 2:
+            continue
+        c, k = cpc.get(gid, [0.0, 0.0])
+        camp, gname = group_names[gid]
+        out.append({"term": term, "campaign": camp, "adgroup": gname, "adgroupId": gid,
+                    "cost": round(q["visits"] * (c / k if k else 0)), "clk": int(q["visits"]), "kind": "lead",
+                    "reason": f"광고로 {int(q['visits'])}번 들어왔는데 문의 0건 (평소라면 {q['visits'] * rate:.1f}건) — 문의 추적 기준 · 사람이 확인"})
+    return sorted(out, key=lambda x: -x["cost"])[:15]
