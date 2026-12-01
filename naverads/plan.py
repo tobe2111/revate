@@ -14,6 +14,7 @@ DOWN_KEEP = 0.6           # 입찰가를 낮추면 광고비가 그 비율만큼
 SEG_SHARE = 0.08          # 광고비의 8% 이상 쓰는 구간만
 SEG_CPC = 1.3             # 평균보다 클릭당 비용이 30% 이상 비싼 구간
 PLAN_MAX = 15
+BRAND_TOP = 1.5           # optimize.BRAND_TOP 와 같게
 
 NAVER = "네이버 광고시스템 → "
 HOW = {
@@ -107,13 +108,25 @@ def build_plan(report: dict) -> list[dict]:
                 "auto", conf, clicks=clk / days * frac,
                 gain=(it.get("profit") or 0) / days * frac * 0.5 if profit_mode and (it.get("profit") or 0) > 0 else 0)
 
+    # 1-1) 업체명 키워드가 1~2위 밖 — 내 이름을 검색한 손님을 경쟁사에 뺏길 수 있음 (싸고 사려는 손님이라 위로)
+    for it in sorted((i for i in items if i.get("brand") and (i.get("rank") or 0) > BRAND_TOP
+                      and i.get("verdict") != "중단 검토"), key=lambda i: -(i.get("imp") or 0))[:2]:
+        same = next((o for o in out if o["id"] == f"up:{it.get('id')}"), None)
+        if same:                           # 이미 '올리기'로 나왔으면 그 줄에 이유만 더함
+            same["why"] += f" · 업체명 키워드인데 평균 {it.get('rank')}위 — 1위를 지키는 게 좋습니다"
+            continue
+        add(f"brand:{it.get('id')}", "up", f"업체명 키워드 '{it.get('name')}' 1위 지키기 (지금 평균 {it.get('rank')}위)",
+            "업체명을 검색한 손님은 이미 사려는 사람입니다. 1~2위 밖이면 경쟁사 광고가 위에 떠 손님을 가져갈 수 있습니다. "
+            "업체명 키워드는 경쟁이 적어 보통 싸게 1위를 지킵니다.",
+            NAVER + "키워드 → 입찰가를 '순위별 예상 입찰가'의 1위 값으로", "높음",
+            clicks=(it.get("clk") or 0) / days * 0.3)
     # 2) 제외 키워드 — 한 줄로 묶음
     neg = report.get("negativeKeywords") or []
     if neg:
         cost = sum(n.get("cost") or 0 for n in neg)
         sure = [n for n in neg if n.get("kind") != "ai"]
         add("neg", "neg", f"제외 키워드 {len(neg)}개 등록: " + ", ".join(n["term"] for n in neg[:5]) + (" 등" if len(neg) > 5 else ""),
-            f"최근 {SEARCH_TERM_DAYS}일 이 검색어들로 {_won(cost)}가 나갔고 살 사람이 아닐 가능성이 큽니다"
+            f"최근 {SEARCH_TERM_DAYS}일 이 검색어들로 {_won(cost)}이 나갔고 살 사람이 아닐 가능성이 큽니다"
             + (f" (AI 판단 {len(neg) - len(sure)}개는 사람이 확인)" if len(sure) < len(neg) else ""),
             "auto", "높음" if sure else "보통", save=cost / SEARCH_TERM_DAYS,
             extra={"terms": [n["term"] for n in neg[:20]]})

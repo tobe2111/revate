@@ -112,6 +112,8 @@ def optimize_bids(api, cid: str, items: list[Item], s: Settings, diagnostics: li
                 and best["bid"] != it.bid):
             # 판정 이름을 실제로 움직일 방향에 맞춤 (이익이 나도 낮추면 더 남으면 '감액')
             up = best["bid"] > it.bid
+            if not up and brand_guard(it):
+                continue
             notes = []
             if not up and it.verdict in ("증액", "유지") and it.profit >= 0 and not leads:
                 notes.append("이익은 나지만 입찰가를 낮추면 더 남음")
@@ -130,6 +132,18 @@ def optimize_bids(api, cid: str, items: list[Item], s: Settings, diagnostics: li
     if cands and not n:
         diagnostics.append("입찰가 최적화: 네이버 예상치로 바꿀 만한 키워드 없음")
     return n
+
+
+BRAND_TOP = 1.5            # 업체명 키워드는 평균 순위가 이보다 아래면 입찰가를 더 내리지 않음
+
+
+def brand_guard(it: Item) -> bool:
+    """업체명을 검색한 손님은 이미 사려는 사람 — 1~2위 밖으로 밀리면 경쟁사가 내 이름 검색에서 손님을 가져감.
+    그래서 이미 1.5위보다 아래인 업체명 키워드는 '내리면 더 남는다'는 예상이 나와도 내리지 않음."""
+    if it.extra.get("brand") and it.rank and it.rank > BRAND_TOP:
+        it.extra["brandHold"] = True
+        return True
+    return False
 
 
 KNEE = 1.5                 # 클릭 1번을 '더' 받는 데 드는 비용이 평균 클릭 단가의 이 배수를 넘으면 거기서 멈춤
@@ -181,6 +195,8 @@ def efficiency_bids(api, cid: str, items: list[Item], s: Settings, diagnostics: 
         if best["bid"] == it.bid or abs(best["bid"] - it.bid) / it.bid < 0.05:
             continue
         up = best["bid"] > it.bid
+        if not up and brand_guard(it):
+            continue
         if up and it.verdict != "유지":
             continue           # 앞선 판단(검색 의도 낮음 · 비싼 클릭)이 '감액'이면 예상치가 좋아도 올리지 않음
         dk, dc = best["clicks"] - cur["clicks"], (best["cost"] - cur["cost"]) * vat
