@@ -3661,3 +3661,25 @@ class SearchTermWindowTest(unittest.TestCase):
         import collect, plan
         self.assertEqual(collect.SEARCH_TERM_DAYS, plan.SEARCH_TERM_DAYS)
         self.assertGreaterEqual(collect.SEARCH_TERM_DAYS, 7)
+
+
+class ExpansionAuditTest(unittest.TestCase):
+    def test_flags_expanded_spend_that_performs_worse(self):
+        from collect import expansion_audit
+        items = [Item(id="k", name="강남피부과", level="keyword", adgroup="g", adgroup_id="grp-1")]
+        terms = [{"adgroup": "grp-1", "term": "강남피부과", "imp": 1000, "clk": 50, "cost": 25000},
+                 {"adgroup": "grp-1", "term": "피부과 알바", "imp": 2000, "clk": 20, "cost": 20000},
+                 {"adgroup": "grp-1", "term": "피부 좋아지는 법", "imp": 1500, "clk": 10, "cost": 9000},
+                 {"adgroup": "grp-2", "term": "엉뚱", "imp": 999, "clk": 9, "cost": 99999}]       # 확장 검색 꺼진 그룹은 안 셈
+        ex = expansion_audit(terms, items, {"grp-1"}, {"grp-1": ("c", "피부")}, Settings(vat=False))
+        self.assertEqual(ex["cost"], 29000)
+        self.assertIn("확장 검색으로 등록 안 한 검색어에 광고비 54%", ex["title"])
+        self.assertIn("클릭률", ex["detail"])
+        self.assertEqual(ex["terms"][0]["term"], "피부과 알바")
+
+    def test_quiet_when_expansion_does_as_well(self):
+        from collect import expansion_audit
+        items = [Item(id="k", name="꽃배달", level="keyword", adgroup="g", adgroup_id="grp-1")]
+        terms = [{"adgroup": "grp-1", "term": "꽃배달", "imp": 1000, "clk": 50, "cost": 25000},
+                 {"adgroup": "grp-1", "term": "꽃배달 당일", "imp": 1000, "clk": 50, "cost": 25000}]
+        self.assertIsNone(expansion_audit(terms, items, {"grp-1"}, {}, Settings(vat=False)))

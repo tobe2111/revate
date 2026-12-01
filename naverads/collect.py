@@ -312,7 +312,7 @@ def _extras(api, cid, s, result, daily, camp_name, group_names, product_items, t
             since: str, until: str, until_date: dt.date, use_ai: bool, diagnostics: list[str],
             campaigns: list[dict] | None = None, conv=None, camp_items=None, do_backtest: bool = False,
             today: dt.date | None = None, lag_info: dict | None = None, brand: str = "",
-            blocked: list[dict] | None = None, silent: list[Item] | None = None) -> dict:
+            blocked: list[dict] | None = None, silent: list[Item] | None = None, exp_groups: set[str] | None = None) -> dict:
     """요일·시간대·기기 / 쇼핑 상품 / 광고 문구 / 제외 키워드. 하나가 실패해도 나머지는 계속."""
     profit_mode = result["mode"] == "profit"
     insights: list[dict] = []
@@ -472,6 +472,12 @@ def _extras(api, cid, s, result, daily, camp_name, group_names, product_items, t
             insights.append({"type": "expand", "title": f"새 키워드로 등록해볼 검색어 {len(pos)}개",
                              "detail": "잘 되는 광고그룹에서 클릭이 잘 나는데 아직 키워드로 등록하지 않은 검색어입니다. "
                                        f"예) {', '.join(p['term'] for p in pos[:3])}"})
+    # 확장 검색 · AI 확장이 켜진 광고그룹이 등록 안 한 검색어에 쓰는 돈 — 사람 마케터가 꼭 보는 새는 곳
+    if terms and exp_groups:
+        ex = soft("확장 검색 점검", lambda: expansion_audit(terms, result["items"], exp_groups, group_names, s))
+        if ex:
+            out["expansion"] = ex
+            insights.append({"type": "structure", "title": ex["title"], "detail": ex["detail"]})
     # AI 새 키워드 발굴 — 잘 되는 광고그룹마다 AI 가 제안 → 네이버 키워드 도구로 월간 검색수 확인된 것만 → 새 키워드 후보 뒤에 붙임
     # (자동 운영은 기존 규칙대로 3주 시험 · 안 팔리면 끔 · 동시에 15개까지)
     if use_ai:
@@ -624,6 +630,57 @@ def shape_probe(api, cid, items) -> list[str]:
             seen.add(tp)
             out.append(f"모양 확장소재 {tp} adExtension={_keys(e.get('adExtension'))}")
     return out
+
+
+EXP_SHARE = 0.3            # 확장 검색 그룹 검색어 광고비 중 등록 안 한 말이 이만큼 넘으면
+EXP_MIN_COST = 5000        # 그리고 최근 며칠 그 돈이 이만큼 넘으면 말함
+
+
+def expansion_audit(terms: list[dict], items, exp_groups: set[str], group_names: dict, s) -> dict | None:
+    """확장 검색 · AI 확장이 켜진 광고그룹에서, 등록하지 않은 검색어로 나간 돈이 크고 등록 키워드보다 효율이 나쁘면 알림.
+    (등록 키워드와 같은 검색어 = 정확히 산 말, 나머지 = 네이버가 넓혀서 붙인 말)"""
+    reg: dict[str, set[str]] = {}
+    for it in items:
+        if it.level == "keyword" and it.adgroup_id:
+            reg.setdefault(it.adgroup_id, set()).add(it.name.replace(" ", "").lower())
+    vat = 1.1 if s.vat else 1
+    agg = {"in": [0.0, 0.0, 0.0], "out": [0.0, 0.0, 0.0]}      # 노출 · 클릭 · 비용
+    by_term: dict[str, list[float]] = {}
+    groups: set[str] = set()
+    for t in terms:
+        gid = t["adgroup"]
+        if gid not in exp_groups:
+            continue
+        k = "in" if t["term"].replace(" ", "").lower() in reg.get(gid, set()) else "out"
+        a = agg[k]
+        a[0] += t["imp"]; a[1] += t["clk"]; a[2] += t["cost"] * vat
+        if k == "out" and t["cost"] > 0:
+            b = by_term.setdefault(t["term"], [0.0, 0.0])
+            b[0] += t["cost"] * vat; b[1] += t["clk"]
+            groups.add(gid)
+    tot = agg["in"][2] + agg["out"][2]
+    if tot <= 0 or agg["out"][2] < EXP_MIN_COST or agg["out"][2] / tot < EXP_SHARE:
+        return None
+    ctr = lambda a: a[1] / a[0] if a[0] else 0
+    cpc = lambda a: a[2] / a[1] if a[1] else 0
+    worse = []
+    if agg["in"][1] > 0:
+        if ctr(agg["out"]) < ctr(agg["in"]) * 0.7:
+            worse.append(f"클릭률 {ctr(agg['out']):.1%} (등록 키워드 {ctr(agg['in']):.1%})")
+        if cpc(agg["out"]) > cpc(agg["in"]) * 1.3:
+            worse.append(f"클릭 1번 {won(cpc(agg['out']))} (등록 키워드 {won(cpc(agg['in']))})")
+    if agg["in"][1] > 0 and not worse:
+        return None                     # 넓힌 말도 등록 키워드만큼 잘 되면 그대로 둠
+    top = sorted(by_term.items(), key=lambda kv: -kv[1][0])[:5]
+    names = [group_names.get(g, ("", g))[1] for g in list(groups)[:3]]
+    share = agg["out"][2] / tot
+    return {"share": round(share, 3), "cost": round(agg["out"][2]), "groups": len(groups),
+            "terms": [{"term": k, "cost": round(v[0]), "clk": round(v[1])} for k, v in top],
+            "title": f"확장 검색으로 등록 안 한 검색어에 광고비 {share:.0%}",
+            "detail": f"확장 검색 · AI 확장이 켜진 광고그룹({', '.join(names)}{' 등' if len(groups) > 3 else ''})에서 등록하지 않은 검색어로 "
+                      f"{won(agg['out'][2])}가 나갔습니다" + (f" — {', '.join(worse)}" if worse else "") + ". "
+                      f"예) {', '.join(k for k, _ in top[:3])}. 잘 되는 검색어는 키워드로 등록하고, 엉뚱한 말은 제외 키워드로 막으세요. "
+                      "그래도 새면 광고그룹 설정에서 확장 검색을 끄는 것을 검토하세요."}
 
 
 def landing_order(urls: list[str], by_group: list[tuple[str, str]], items) -> tuple[list[str], dict[str, list[str]]]:
@@ -800,6 +857,7 @@ def build_report(api: NaverAds, client: dict, s: Settings, today: dt.date, *,
     product_items: list[Item] = []
     text_ads: list[dict] = []
     landing_urls: list[str] = []
+    exp_groups: set[str] = set()
     landing_group: list[tuple[str, str]] = []   # (페이지 주소, 광고그룹) — 광고비 큰 페이지부터 점검하고, 그 그룹 키워드가 페이지에 있는지 봄
     ads_failed = False
     diagnostics: list[str] = []
@@ -811,6 +869,8 @@ def build_report(api: NaverAds, client: dict, s: Settings, today: dt.date, *,
                 continue
             gname = g.get("name", "")
             group_names[g["nccAdgroupId"]] = (camp_name[c["nccCampaignId"]], gname)
+            if g.get("useExpSearch") in (True, 1, "1") or g.get("aiAdsOptIn") in (True, 1, "1"):
+                exp_groups.add(g["nccAdgroupId"])     # 확장 검색 · AI 확장(등록 안 한 검색어에도 광고가 뜸)
             if kind == "daily":
                 try:
                     for a in api.ads(cid, g["nccAdgroupId"]):
@@ -1027,7 +1087,7 @@ def build_report(api: NaverAds, client: dict, s: Settings, today: dt.date, *,
         extra = _extras(api, cid, s, result, daily, camp_name, group_names, product_items, text_ads,
                         d(since), d(until), last_day, use_ai, diagnostics, campaigns=campaigns, conv=conv,
                         camp_items=camp_items, do_backtest=backtest_today, today=today, lag_info=lag_info,
-                        brand=brand_name(client.get("name", "")), blocked=blocked, silent=silent)
+                        brand=brand_name(client.get("name", "")), blocked=blocked, silent=silent, exp_groups=exp_groups)
         try:
             extra["tracking"] = assess(*landing_order(landing_urls, landing_group, result["items"]), result["mode"] == "profit")
         except Exception as e:  # noqa: BLE001

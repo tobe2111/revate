@@ -135,6 +135,11 @@ def build_plan(report: dict) -> list[dict]:
             "auto", "보통" if real else "낮음", clicks=clicks,
             extra={"terms": [p["term"] for p in pos[:20]]})
 
+    ex = report.get("expansion")
+    if ex:
+        add("exp", "neg", ex["title"], ex["detail"],
+            NAVER + "광고그룹 → 기본 설정 → '확장 검색' · 'AI 확장' — 먼저 제외 키워드로 막아 보고, 그래도 새면 끕니다",
+            "보통", save=(ex.get("cost") or 0) / SEARCH_TERM_DAYS * 0.5)   # 넓힌 말의 절반쯤이 헛돈이라고 보수적으로 어림
     # 4) 예산
     for b in report.get("budgetShift") or []:
         add(f"shift:{b.get('fromId')}:{b.get('toId')}", "budget", b["title"], b.get("detail", "") + " (총 광고비는 그대로)",
