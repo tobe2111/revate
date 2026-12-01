@@ -66,6 +66,8 @@ jobs:
         env:
           TRIGGER: ${{ github.event_name }}
           DAILY_LIMIT: ${{ vars.DAILY_LIMIT }}
+          WARMUP_START: ${{ vars.WARMUP_START }}
+          SAFETY_OFF: ${{ vars.SAFETY_OFF }}
           SHEET_API_URL: ${{ secrets.SHEET_API_URL }}
           SHEET_API_TOKEN: ${{ secrets.SHEET_API_TOKEN }}
           SMTP_USER: ${{ secrets.SMTP_USER }}
