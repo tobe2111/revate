@@ -2,20 +2,22 @@
 """유어팀 제휴 제안 메일 — 매일 자동 발송 (토큰 없이 코드로만 동작).
 
 GitHub Actions 가 매일 아침 실행합니다.
-  1) 다음 메일함에서 '수신거부' 회신과 반송 메일을 찾아 시트의 "수신거부" 탭에 등록
+  1) jiwon@ur-team.com 메일함에서 '수신거부' 회신과 반송 메일을 찾아 시트의 "수신거부" 탭에 등록
   2) 시트(Apps Script)에서 오늘 보낼 대상 목록을 받아옴
-  3) 다음(Daum) 메일 서버로 1명에게 1통씩 발송 (받는 사람에게는 자기 주소만 보임)
+  3) 구글 워크스페이스(jiwon@ur-team.com) 메일 서버로 1명에게 1통씩 발송
+     (받는 사람에게는 자기 주소만 보임 · SPF/DKIM/DMARC 인증 통과 · 보낸편지함에 자동 저장)
   4) 10통마다 시트에 결과 기록, 끝나면 보고 메일 1통
 
 필요한 환경변수 (GitHub → Settings → Secrets and variables → Actions)
   SHEET_API_URL    Apps Script 웹 앱 주소
   SHEET_API_TOKEN  Apps Script setup() 이 만들어 준 토큰
-  SMTP_USER        다음 메일 접속 아이디 (예: jeongji1228)
-  SMTP_PASS        다음 메일 앱 비밀번호
+  SMTP_USER        jiwon@ur-team.com
+  SMTP_PASS        jiwon@ur-team.com 구글 계정의 앱 비밀번호(16자리)
   REPORT_TO        결과 보고를 받을 주소
 선택
   MODE             send(기본) | dry-run(대상만 확인) | test(REPORT_TO 로 3통, 서버 확인용)
-  DAILY_LIMIT      숫자를 넣으면 아래 일정 대신 이 값 사용
+  DAILY_LIMIT      숫자를 넣으면 아래 워밍업 일정 대신 이 값 사용
+  WARMUP_START     워밍업 시작일(YYYY-MM-DD). 비우면 코드의 WARMUP_START 사용
 
 공개 저장소이므로 로그에는 받는 사람 주소·업체명을 남기지 않습니다(개수만).
 """
@@ -40,6 +42,7 @@ import urllib.request
 from email.headerregistry import Address
 from email.message import EmailMessage
 from email.utils import format_datetime, make_msgid, parseaddr
+from html import escape as html_escape
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -49,14 +52,13 @@ KST = dt.timezone(dt.timedelta(hours=9))
 FROM_ADDR = "jiwon@ur-team.com"
 FROM_NAME = "정지원(유어팀)"
 SUBJECT = "[제휴 제안] 네이버 광고 예산 페이백 제휴 제안의 건"
-SMTP_HOST, SMTP_PORT = "smtp.daum.net", 465
-IMAP_HOST, IMAP_PORT = "imap.daum.net", 993
+SMTP_HOST, SMTP_PORT = "smtp.gmail.com", 465
+IMAP_HOST, IMAP_PORT = "imap.gmail.com", 993
 
-# 날짜별 하루 발송 수 (한국 날짜 기준, 위에서부터 처음 맞는 줄 사용)
-SCHEDULE = [
-    ("2026-12-04", 150),   # 첫 주(11/30 월 ~ 12/4 금)까지 150통
-    ("9999-12-31", 500),   # 12/7(월)부터 500통
-]
+# 워밍업: 새로 인증한 도메인의 평판을 쌓기 위해 조금씩 늘림 (메일함 1개당 하루 50통이 상한)
+# 시작일로부터 몇 주째인지에 따라 하루 발송 수가 정해짐
+WARMUP_START = "2026-12-07"
+WARMUP_STEPS = [20, 30, 40, 50]   # 1주차 20통 → 2주차 30통 → 3주차 40통 → 4주차부터 50통
 
 # 자동 예약 실행은 평일(월~금)에만. 아래 날짜도 쉼 (공휴일·쉬고 싶은 날을 "YYYY-MM-DD" 로 추가)
 OFF_DATES = {
@@ -66,7 +68,7 @@ OFF_DATES = {
     "2027-03-01",  # 삼일절
 }
 
-DELAY_RANGE = (4.0, 8.0)        # 메일 사이 쉬는 시간(초) — 한꺼번에 몰리지 않게
+DELAY_RANGE = (30.0, 90.0)      # 메일 사이 쉬는 시간(초) — 사람이 보내듯 띄엄띄엄
 RECORD_EVERY = 10               # 몇 통마다 시트에 기록할지
 RECONNECT_EVERY = 50            # 몇 통마다 메일 서버에 다시 접속할지
 MAX_CONSECUTIVE_ERRORS = 3      # 연속 오류가 이만큼 나면 그날은 중단
@@ -89,10 +91,9 @@ def today_limit(today: dt.date) -> int:
     override = os.environ.get("DAILY_LIMIT", "").strip()
     if override.isdigit():
         return int(override)
-    for until, n in SCHEDULE:
-        if today <= dt.date.fromisoformat(until):
-            return n
-    return SCHEDULE[-1][1]
+    start = dt.date.fromisoformat(os.environ.get("WARMUP_START", "").strip() or WARMUP_START)
+    week = max((today - start).days, 0) // 7
+    return WARMUP_STEPS[min(week, len(WARMUP_STEPS) - 1)]
 
 
 # ───────── 시트(Apps Script) 연결 ─────────
@@ -144,7 +145,15 @@ def html_to_text(html: str) -> str:
     return re.sub(r"\n{3,}", "\n\n", t).strip()
 
 
-def build_message(to_addr: str, html: str, text: str, banner: bytes, subject: str = SUBJECT) -> EmailMessage:
+def personalize(template: str, name: str, is_html: bool) -> str:
+    """첫 줄 '안녕하세요 {업체명} 담당자님' — 업체명이 없거나 이상하면 '안녕하세요 담당자님'."""
+    name = re.sub(r"\s+", " ", (name or "")).strip()
+    if not name or len(name) > 30:
+        return template.replace("{{NAME}} ", "").replace("{{NAME}}", "")
+    return template.replace("{{NAME}}", html_escape(name) if is_html else name)
+
+
+def build_message(to_addr: str, html: str, text: str, name: str = "", subject: str = SUBJECT) -> EmailMessage:
     msg = EmailMessage(policy=email.policy.SMTP)
     msg["From"] = Address(FROM_NAME, addr_spec=FROM_ADDR)
     msg["To"] = to_addr                      # 받는 사람은 항상 1명
@@ -154,13 +163,12 @@ def build_message(to_addr: str, html: str, text: str, banner: bytes, subject: st
     msg["Reply-To"] = FROM_ADDR
     unsub = urllib.parse.quote("수신거부")
     msg["List-Unsubscribe"] = f"<mailto:{FROM_ADDR}?subject={unsub}>"
-    msg.set_content(text)
-    msg.add_alternative(html, subtype="html")
-    msg.get_payload()[1].add_related(banner, "image", "png", cid="<banner>", filename="urteam.png")
+    msg.set_content(personalize(text, name, False))
+    msg.add_alternative(personalize(html, name, True), subtype="html")
     return msg
 
 
-# ───────── 다음 메일 서버 ─────────
+# ───────── 구글 메일 서버 ─────────
 class Mailer:
     def __init__(self, user: str, password: str):
         self.user, self.password = user, password
@@ -218,66 +226,7 @@ def is_sender_auth_error(err: Exception) -> bool:
     return any(k in s for k in ("5.7.26", "5.7.25", "5.7.27", "unauthenticated", "spf", "dkim", "dmarc"))
 
 
-# ───────── 보낸메일함에 사본 저장 (다음 메일함) ─────────
-class SentCopier:
-    """SMTP로 바로 보내면 다음 '보낸메일함'에 안 남으므로, 보낸 메일 사본을 IMAP으로 넣어 둠(실패해도 발송엔 영향 없음)."""
-
-    NAMES = ("Sent Messages", "보낸편지함", "보낸메일함", "Sent", "SENT")
-
-    def __init__(self, user: str, password: str):
-        self.user, self.password = user, password
-        self.imap: imaplib.IMAP4_SSL | None = None
-        self.folder: str | None = None
-        self.fails = 0
-        self.saved = 0
-
-    def _open(self) -> None:
-        self.imap = imaplib.IMAP4_SSL(IMAP_HOST, IMAP_PORT)
-        self.imap.login(self.user, self.password)
-        if self.folder:
-            return
-        typ, data = self.imap.list()
-        names = []
-        for raw in data or []:
-            line = raw.decode("utf-8", "replace") if isinstance(raw, bytes) else str(raw)
-            m = re.search(r'\(([^)]*)\) "[^"]*" (.+)$', line)
-            if not m:
-                continue
-            flags, name = m.group(1), m.group(2).strip().strip('"')
-            if "\\Sent" in flags:
-                self.folder = name
-                return
-            names.append(name)
-        for n in self.NAMES:
-            if n in names:
-                self.folder = n
-                return
-        raise RuntimeError("보낸메일함 폴더를 찾지 못함")
-
-    def save(self, msg: EmailMessage) -> None:
-        if self.fails >= 3:
-            return
-        try:
-            if self.imap is None:
-                self._open()
-            folder = self.folder if " " not in self.folder else f'"{self.folder}"'
-            self.imap.append(folder, "(\\Seen)", imaplib.Time2Internaldate(time.time()), msg.as_bytes())
-            self.saved += 1
-        except Exception as e:  # noqa: BLE001
-            self.fails += 1
-            log(f"보낸메일함 사본 저장 실패({self.fails}/3, 발송은 정상): {type(e).__name__}")
-            self.close()
-
-    def close(self) -> None:
-        if self.imap:
-            try:
-                self.imap.logout()
-            except Exception:  # noqa: BLE001
-                pass
-        self.imap = None
-
-
-# ───────── 수신거부·반송 찾기 (다음 메일함) ─────────
+# ───────── 수신거부·반송 찾기 (jiwon@ur-team.com 메일함) ─────────
 def decode_header(v: str | None) -> str:
     if not v:
         return ""
@@ -360,19 +309,16 @@ def main() -> None:
     report_to = env("REPORT_TO")
     html = (HERE / "template.html").read_text(encoding="utf-8")
     text = html_to_text(html)
-    banner = (HERE / "banner.png").read_bytes()
     today = dt.datetime.now(KST).date()
 
     if mode == "test":
-        # 다음 메일 서버는 여러 대라서, 매번 새로 접속해 3통을 보내 서버가 바뀌어도 통과하는지 확인
+        # 매번 새로 접속해 3통을 보내 접속·인증이 안정적인지 확인
         results = []
-        test_copier = SentCopier(smtp_user, smtp_pass)
         for n in range(1, 4):
             mailer = Mailer(smtp_user, smtp_pass)
             try:
-                tmsg = build_message(report_to, html, text, banner)
+                tmsg = build_message(report_to, html, text, "테스트업체")
                 mailer.send(tmsg, report_to)
-                test_copier.save(tmsg)
                 results.append(f"{n}번째: 성공")
             except Exception as e:  # noqa: BLE001
                 ip = re.search(r"ip: \[([0-9.]+)\]", str(e))
@@ -381,8 +327,6 @@ def main() -> None:
                 mailer.close()
             if n < 3:
                 time.sleep(15)
-        test_copier.close()
-        results.append(f"보낸메일함 사본 저장: {test_copier.saved}통 (폴더: {test_copier.folder or '못 찾음'})")
         for r in results:
             log(r)
         log("테스트 메일은 REPORT_TO 로만 보냈고, 시트에는 기록하지 않았습니다.")
@@ -416,7 +360,6 @@ def main() -> None:
 
     # 3) 1통씩 발송
     mailer = Mailer(smtp_user, smtp_pass)
-    copier = SentCopier(smtp_user, smtp_pass)
     started = time.time()
     pending: list[dict] = []
     ok = fail = 0
@@ -425,9 +368,8 @@ def main() -> None:
     for i, t in enumerate(targets, 1):
         ts = dt.datetime.now(KST).strftime("%Y-%m-%d %H:%M")
         try:
-            msg = build_message(t["email"], html, text, banner)
+            msg = build_message(t["email"], html, text, t.get("name", ""))
             mailer.send(msg, t["email"])
-            copier.save(msg)
             pending.append({**t, "ts": ts, "result": "보냄", "ok": True})
             ok += 1
             consecutive = 0
@@ -458,8 +400,6 @@ def main() -> None:
             time.sleep(random.uniform(*DELAY_RANGE))
     sheet.record(pending)
     mailer.close()
-    copier.close()
-    log(f"보낸메일함 사본 저장: {copier.saved}통 (폴더: {copier.folder or '못 찾음'})")
 
     minutes = (time.time() - started) / 60
     left = max(remaining - ok - fail, 0)
