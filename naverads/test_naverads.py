@@ -2943,3 +2943,16 @@ class DemandForecastTest(unittest.TestCase):
         from demand import fetch_weekly
         with mock.patch.dict(os.environ, {"NAVER_DATALAB_ID": "", "NAVER_DATALAB_SECRET": ""}):
             self.assertEqual(fetch_weekly(["a"], dt.date(2026, 12, 1), opener=lambda *a, **k: 1 / 0), [])
+
+
+class TargetRoasTest(unittest.TestCase):
+    def test_target_roas_tightens_but_never_stops_profitable(self):
+        s = Settings(margin=40, min_clicks=10, target_roas=500)        # 손익분기 250%, 목표 500%
+        def kw(roas):
+            return evaluate(Item(id="k", name="k", level="keyword", clk=50, cost=100000, sales=100000 * roas), s)
+        self.assertEqual(kw(3.0).verdict, "감액")      # 300%: 이익은 나지만 목표 미달 → 감액 (중단 아님)
+        self.assertEqual(kw(4.8).verdict, "유지")      # 목표의 90% 이상
+        self.assertEqual(kw(5.5).verdict, "증액")      # 손익분기 1.3배 이상 + 목표 이상
+        self.assertEqual(Settings.from_dict({"targetRoas": 500}).target_roas, 500)
+        none = Settings(margin=40, min_clicks=10)
+        self.assertEqual(evaluate(Item(id="k", name="k", level="keyword", clk=50, cost=100000, sales=300000), none).verdict, "유지")
