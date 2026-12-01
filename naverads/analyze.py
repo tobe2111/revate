@@ -247,9 +247,21 @@ def judge_efficiency(items: list[Item], s: Settings) -> None:
     clk = sum(it.clk for it in items)
     imp = sum(it.imp for it in items)
     cost = sum(it.cost for it in items)
-    avg_cpc = cost / clk if clk else 0
-    avg_ctr = clk / imp if imp else 0
+    acct_cpc = cost / clk if clk else 0
+    acct_ctr = clk / imp if imp else 0
+    # 비교 기준: 같은 광고그룹(같은 검색 의도)의 평균. 계정 평균은 싼 브랜드 · 지역 키워드에 끌려 내려가
+    # 일반 키워드가 모두 '비싸다'로 보이기 쉬움. 그룹에 판단할 만한 키워드가 3개 · 클릭이 충분히 있을 때만 그룹 기준.
+    grp: dict[str, list[Item]] = {}
     for it in items:
+        if it.level == "keyword" and it.adgroup_id and it.clk >= s.min_clicks:
+            grp.setdefault(it.adgroup_id, []).append(it)
+    base = {}
+    for gid, xs in grp.items():
+        gc, gi, gk = sum(x.clk for x in xs), sum(x.imp for x in xs), sum(x.cost for x in xs)
+        if len(xs) >= 3 and gc >= s.min_clicks * 3:
+            base[gid] = (gk / gc if gc else 0, gc / gi if gi else 0)
+    for it in items:
+        avg_cpc, avg_ctr = base.get(it.adgroup_id, (acct_cpc, acct_ctr))
         cpc = it.cost / it.clk if it.clk else 0
         ctr = it.clk / it.imp if it.imp else 0
         it.real = it.gross = it.profit = 0
@@ -260,7 +272,7 @@ def judge_efficiency(items: list[Item], s: Settings) -> None:
             it.verdict = "판단 보류"
         elif avg_cpc and cpc > avg_cpc * 1.5 and ctr < avg_ctr:
             it.verdict = "감액"
-            notes.append(f"클릭당 {round(cpc):,}원 (평균 {round(avg_cpc):,}원)인데 클릭률은 평균보다 낮음")
+            notes.append(f"클릭당 {round(cpc):,}원 ({'같은 그룹' if it.adgroup_id in base else '계정'} 평균 {round(avg_cpc):,}원)인데 클릭률은 평균보다 낮음")
         elif it.level == "keyword" and it.rank and it.rank <= 1.5 and avg_cpc and cpc > avg_cpc:
             it.verdict = "감액"
             notes.append(f"평균 {it.rank:.1f}위 유지 비용이 큼 → 2~3위로 낮춰도 됨")
