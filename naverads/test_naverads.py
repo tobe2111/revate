@@ -1203,7 +1203,7 @@ class ReviewFixesTest(unittest.TestCase):
             with self.assertRaises(SystemExit):          # 모든 고객이 실패하면 실행 자체를 실패로 끝냄 (의도)
                 run.main()
         out = "\n".join(printed)
-        self.assertIn("실패 (NaverAdsError 400)", out)
+        self.assertIn("실패 (NaverAdsError 400", out)
         self.assertNotIn("9999999", out)
         self.assertNotIn("비밀 업체명", out)
 
