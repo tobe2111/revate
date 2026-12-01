@@ -482,6 +482,12 @@ def _extras(api, cid, s, result, daily, camp_name, group_names, product_items, t
         if b:
             out["budgetLimited"] = b
             insights += [{"type": "budget", "title": x["title"], "detail": x["detail"]} for x in b]
+            from optimize import budget_shift
+            days_n = (dt.date.fromisoformat(until) - dt.date.fromisoformat(since)).days + 1
+            sh = budget_shift(b, camp_items or [], campaigns, days_n, result["mode"])
+            if sh:
+                out["budgetShift"] = sh
+                insights[:0] = [{"type": "budget", "title": x["title"], "detail": x["detail"]} for x in sh]
 
     # 계정 구조 (중복 키워드 · 문구 하나뿐 · 예산 없음 · 너무 큰 광고그룹)
     struct = soft("계정 구조 점검", lambda: structure_audit(result["items"], text_ads, campaigns or [])) or []

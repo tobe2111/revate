@@ -163,6 +163,39 @@ def budget_exhaustion(campaigns: list[dict], hourly: dict[str, dict[str, dict]],
     return out
 
 
+# ───────── 2-1. 예산 옮기기 ─────────
+SHIFT_CUT = 0.3            # 줄이는 캠페인 예산은 한 번에 이만큼까지만 (급격히 끊지 않게)
+SHIFT_MIN = 3000           # 하루 이만큼도 안 되는 이동은 말하지 않음
+
+
+def budget_shift(limited: list[dict], camp_items: list, campaigns: list[dict], days: int, mode: str) -> list[dict]:
+    """총 광고비는 그대로 두고 — 손해 나는(감액 · 중단 검토) 캠페인 하루 예산 일부를,
+    늘 예산이 모자라는 잘 되는(증액 · 유지) 캠페인으로 옮기는 추천. 이익 또는 문의를 아는 계정만."""
+    if mode not in ("profit", "leads") or not limited or not camp_items:
+        return []
+    budget = {c.get("nccCampaignId"): to_num(c.get("dailyBudget")) for c in campaigns if c.get("useDailyBudget")}
+    winners = [x for x in limited if x.get("steady") and x.get("verdict") in ("증액", "유지")]
+    donors = sorted([c for c in camp_items if c.verdict in ("중단 검토", "감액") and budget.get(c.id, 0) > 0 and c.cost > 0],
+                    key=lambda c: (c.verdict != "중단 검토", c.real_roas))
+    out = []
+    for w in winners:
+        if not donors:
+            break
+        d = donors.pop(0)
+        per_day = d.cost / max(1, days)
+        amount = int(min(budget[d.id] * SHIFT_CUT, per_day * SHIFT_CUT * 1.5, w["budget"] * SHIFT_CUT) // 1000 * 1000)
+        if amount < SHIFT_MIN:
+            continue
+        why_from = (f"광고비에 비해 문의가 적게 나는 캠페인" if mode == "leads"
+                    else f"실제 ROAS {round(d.real_roas * 100)}%로 손해 나는 캠페인")
+        out.append({"from": d.name, "fromId": d.id, "to": w["campaign"], "toId": w["campaignId"], "amount": amount,
+                    "title": f"예산 옮기기: '{d.name}' → '{w['campaign']}' 하루 {won(amount)}",
+                    "detail": f"'{w['campaign']}'는 잘 되는데 최근 7일 내내 예산이 모자라 {w['stopHour']}시쯤 광고가 꺼집니다. "
+                              f"'{d.name}'은 {why_from}입니다. 총 광고비는 그대로 두고 '{d.name}' 하루 예산을 {won(amount)} 줄여 "
+                              f"'{w['campaign']}'에 더하는 것을 추천합니다 (한 번에 30% 안에서만)."})
+    return out
+
+
 # ───────── 3. 품질지수 ─────────
 QI_LOW_CTR = 0.7          # 같은 광고그룹 키워드 평균 클릭률의 이 비율 미만이면 '덜 눌림'
 

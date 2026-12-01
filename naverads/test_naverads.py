@@ -3276,3 +3276,19 @@ class LeadBidOptimizerTest(unittest.TestCase):
             rep = build_report(NoConv(), {"id": "1", "name": "샵"}, Settings(), dt.date(2026, 11, 30), leads=lambda a, b: d)
         self.assertEqual(rep["mode"], "leads")
         self.assertEqual(calls, [True])
+
+
+class BudgetShiftTest(unittest.TestCase):
+    def test_moves_budget_from_losing_to_capped_winner(self):
+        from optimize import budget_shift
+        camps = [{"nccCampaignId": "cmp-w", "useDailyBudget": True, "dailyBudget": 30000},
+                 {"nccCampaignId": "cmp-l", "useDailyBudget": True, "dailyBudget": 50000}]
+        limited = [{"campaignId": "cmp-w", "campaign": "잘됨", "budget": 30000, "stopHour": 17, "verdict": "증액", "steady": True}]
+        lose = Item(id="cmp-l", name="안됨", level="campaign", cost=28 * 40000, verdict="중단 검토", real_roas=1.2)
+        win = Item(id="cmp-w", name="잘됨", level="campaign", cost=28 * 30000, verdict="증액", real_roas=9)
+        out = budget_shift(limited, [lose, win], camps, 28, "profit")
+        self.assertEqual(len(out), 1)
+        self.assertEqual((out[0]["from"], out[0]["to"], out[0]["amount"]), ("안됨", "잘됨", 9000))
+        self.assertIn("120%", out[0]["detail"])
+        self.assertEqual(budget_shift(limited, [lose, win], camps, 28, "efficiency"), [])      # 이익 · 문의를 모르면 안 함
+        self.assertEqual(budget_shift([{**limited[0], "steady": False}], [lose, win], camps, 28, "profit"), [])   # 하루 반짝 소진이면 안 함
