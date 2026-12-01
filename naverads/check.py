@@ -27,8 +27,8 @@ OK, WARN, FAIL = "✅", "⚠️", "❌"
 REQUIRED = {
     "DASHBOARD_URL": "https://website.tobe211167.workers.dev",
     "DASHBOARD_TOKEN": "홈페이지 /super/ads 에서 '연동 키 발급'",
-    "SMTP_USER": "보내는 Gmail 주소",
-    "SMTP_PASS": "Gmail 앱 비밀번호(16자리)",
+    "SMTP_USER": "보내는 메일 계정 (제휴 메일과 같은 다음/카카오 메일 계정)",
+    "SMTP_PASS": "그 메일 계정의 SMTP 비밀번호 (제휴 메일과 같은 값)",
     "REPORT_TO": "리포트를 받아볼 내 메일",
 }
 
@@ -141,11 +141,13 @@ def check_mail(env) -> list[tuple[str, str, str]]:
     if not (user and pw):
         return []
     try:
-        with smtplib.SMTP_SSL("smtp.gmail.com", 465, context=ssl.create_default_context(), timeout=30) as s:
+        from mailer import SMTP_HOST, SMTP_PORT                # 실제 발송과 같은 서버로 확인
+        with smtplib.SMTP_SSL(SMTP_HOST, SMTP_PORT, context=ssl.create_default_context(), timeout=30) as s:
             s.login(user, pw)                       # 로그인만, 보내지 않음
         return [(OK, "메일 로그인", "됩니다")]
     except smtplib.SMTPAuthenticationError:
-        return [(FAIL, "메일 로그인", "거절됨 — Gmail 의 '앱 비밀번호'(16자리)를 넣어야 합니다. 평소 로그인 비밀번호는 안 됩니다.")]
+        return [(FAIL, "메일 로그인", "거절됨 — 보내는 메일 계정(SMTP_USER)과 비밀번호(SMTP_PASS)를 확인해 주세요. "
+                                     "다음 메일은 설정 → IMAP/SMTP 사용이 켜져 있어야 합니다.")]
     except Exception as e:  # noqa: BLE001
         return [(FAIL, "메일 로그인", f"연결 실패({type(e).__name__})")]
 
@@ -167,8 +169,10 @@ def check_ai(env) -> list[tuple[str, str, str]]:
     except Exception as e:  # noqa: BLE001
         kind = type(e).__name__
         if fed and ("Authentication" in kind or "WorkloadIdentity" in kind or "IdentityToken" in kind):
-            return [(FAIL, name, "Anthropic 이 출입증을 거절했습니다 — 콘솔 Workload identity → 인증 기록(History)에서 이유를 보세요. "
-                                 "대개 규칙의 저장소 이름이 tobe2111/revate, 브랜치가 main 이 아니거나 조직 번호가 틀린 경우입니다")]
+            why = " ".join(str(e).split())[:160]
+            return [(FAIL, name, "Anthropic 이 출입증을 거절했습니다 — 콘솔 워크로드 ID → 인증 기록에서 이유를 보세요. "
+                                 "흔한 원인: 규칙의 '허용된 이벤트'가 '푸시만'(매일 실행은 예약·수동 실행), 저장소·브랜치 이름 불일치. "
+                                 f"(받은 답: {why})")]
         if "Authentication" in kind:
             return [(FAIL, name, "키가 틀렸습니다 — console.anthropic.com 에서 새로 만들어 넣어 주세요")]
         return [(FAIL, name, f"확인 실패({kind}) — 리포트는 AI 코멘트 없이도 나갑니다")]
