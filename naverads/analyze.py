@@ -151,7 +151,7 @@ class Item:
             "rank": round(self.rank, 1), "bid": round(self.bid),
             "campaignId": self.campaign_id, "adgroupId": self.adgroup_id, "useGroupBid": self.use_group_bid,
             "suggestedBid": round(self.suggested_bid),
-            **{k: self.extra[k] for k in ("rawRoas", "qi", "maxCpc", "experiment", "intent", "leads", "cpl") if self.extra.get(k) is not None},
+            **{k: self.extra[k] for k in ("rawRoas", "qi", "maxCpc", "experiment", "intent", "leads", "cpl", "untracked") if self.extra.get(k) is not None},
             "verdict": self.verdict, "action": self.action, "note": self.note,
         }
 
