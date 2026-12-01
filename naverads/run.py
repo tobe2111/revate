@@ -92,8 +92,9 @@ class Dashboard:
                     continue
                 raise
 
-    def sync_clients(self, clients: list[dict]) -> dict:
-        return self.call("POST", "/ads/api/clients/sync", {"clients": clients})
+    def sync_clients(self, clients: list[dict], mode: str = "") -> dict:
+        # 실제 발송(send) 실행이면 홈페이지에 그렇다고 알림 — 홈페이지가 '오늘 발송 실행이 다녀갔나'를 이것으로 판단
+        return self.call("POST", "/ads/api/clients/sync" + ("?mode=send" if mode == "send" else ""), {"clients": clients})
 
     def put_report(self, cid: str, report: dict) -> None:
         self.call("PUT", f"/ads/api/reports/{cid}", report)
@@ -172,7 +173,7 @@ def main() -> None:
     manual_ids: set[str] = set()     # 홈페이지에서 직접 추가한 계정 (대행사 키로 못 열 수도 있음)
     if mode != "dry-run":
         dash = Dashboard(env("DASHBOARD_URL"), env("DASHBOARD_TOKEN"))
-        res = dash.sync_clients(clients) or {}
+        res = dash.sync_clients(clients, mode) or {}
         configs = res.get("clients", {})
         log(f"대시보드 등록: 새 고객 {res.get('added', 0)}곳 · 발송 켜짐 {sum(1 for c in configs.values() if c.get('enabled'))}곳")
         # 홈페이지 '고객 추가'로 손으로 넣은 광고 계정 — 네이버 목록에 안 떠도, 발송을 켰고 대행사 키가 있으면 그 키로 봄
@@ -192,7 +193,7 @@ def main() -> None:
     acts: list[dict] = []
     if dash:
         mine = {c["id"] for c in pick_shard(clients, *shard_of(os.environ))}   # 기준값 조정도 내 묶음 고객만 (겹쳐 쓰지 않게)
-        acts = auto_tune(dash, {k: v for k, v in configs.items() if k in mine}, today)
+        acts = auto_tune(dash, {k: v for k, v in configs.items() if k in mine}, today, all_configs=configs)
 
     only = {x.strip() for x in os.environ.get("ONLY", "").split(",") if x.strip()}
     if only:
@@ -373,12 +374,13 @@ def main() -> None:
         except Exception as e:  # 한 고객 실패가 전체를 멈추지 않게
             log(f"{n}번째: 실패 {type(e).__name__}")
             # 공개 저장소 로그라 오류 내용(네이버 응답 본문에 계정·ID 가 들어 있을 수 있음)은 남기지 않음
-            status = getattr(e, "status", "")
+            naver = isinstance(e, NaverAdsError)             # 네이버 오류만 상태 · 코드를 붙임 (홈페이지 등 다른 오류와 헷갈리지 않게)
+            status = e.status if naver else ""
             import traceback
             ours = [f for f in traceback.extract_tb(e.__traceback__) if "/naverads/" in f.filename.replace("\\", "/")
                     and not f.filename.endswith("naver_api.py")]
             at = f"{ours[-1].filename.rsplit('/', 1)[-1]}:{ours[-1].lineno}" if ours else ""   # 어느 단계에서 (코드 위치만)
-            where = " · ".join(x for x in (getattr(e, "where", ""), f"네이버 코드 {e.code}" if getattr(e, "code", "") else "", at) if x)
+            where = " · ".join(x for x in (e.where if naver else "", f"네이버 코드 {e.code}" if naver and e.code else "", at) if x)
             if client["id"] in manual_ids and status in (401, 403):
                 # 직접 추가한 계정을 대행사 키로 열 수 없음 — 매일 실패로 세어 예비 실행을 반복시키지 않게 '건너뜀'으로
                 results.append(f"{n}번째: 건너뜀 — 대행사 키로 열 수 없는 계정 (그 계정 주인이 만든 키를 고객 설정에 넣어 주세요)")
@@ -506,7 +508,7 @@ def apply_sim_tune(dash, cid: str, conf: dict, sim: dict | None) -> bool:
         return False
 
 
-def auto_tune(dash, configs: dict, today: dt.date, acts: list[dict] | None = None) -> list[dict]:
+def auto_tune(dash, configs: dict, today: dt.date, acts: list[dict] | None = None, all_configs: dict | None = None) -> list[dict]:
     """실행한 조치의 결과로 고객사별 판정 기준을 다듬습니다. 실패해도 리포트는 계속. 읽은 조치 목록을 돌려줌."""
     if acts is None:
         try:
@@ -532,8 +534,8 @@ def auto_tune(dash, configs: dict, today: dt.date, acts: list[dict] | None = Non
     # 업종 출발점 — 기준이 아직 없는 업체는 같은 업종 업체들이 다듬은 기준의 가운데 값으로 시작
     try:
         from industry import industry_seeds
-        for cid, t in industry_seeds(configs).items():
-            if not configs[cid].get("enabled"):
+        for cid, t in industry_seeds(all_configs or configs).items():      # 같은 업종 찾기는 모든 묶음에서, 쓰기는 내 묶음만
+            if cid not in configs or not configs[cid].get("enabled"):
                 continue
             dash.put_tuning(cid, t)
             configs[cid]["tuning"] = t

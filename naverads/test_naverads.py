@@ -551,7 +551,7 @@ class FrequencyMonthlyTest(unittest.TestCase):
         class FakeDash:
             url = "https://site"
             def __init__(self, *a): pass
-            def sync_clients(self, clients):
+            def sync_clients(self, clients, *_a, **_k):
                 return {"added": 0, "clients": {"111": {"enabled": True, "email": "a@b.c", "token": "tok",
                                                          "frequency": "weekly", "margin": 25}}}
             def put_report(self, cid, rep): puts.append(("daily", cid))
@@ -1354,7 +1354,7 @@ class WatchTest(unittest.TestCase):
         class D:
             url = "https://site"
             def __init__(self, *a): pass
-            def sync_clients(self, c):
+            def sync_clients(self, c, *_a, **_k):
                 return {"clients": {"111": {"enabled": True, "email": "a@b.c", "token": "t", "name": "샵"}}}
 
         class M:
@@ -2169,7 +2169,8 @@ class DashboardKeysTest(unittest.TestCase):
             self.assertNotIn("tok", note)
         finally:
             A.urllib.request.urlopen = old
-        self.assertEqual(A.dashboard_accounts({}), ([], ""))
+        self.assertEqual(A.dashboard_accounts({})[0], [])
+        self.assertIn("DASHBOARD", A.dashboard_accounts({})[1])     # 연동 설정이 빠지면 문제로 남김 (조용한 '할 일 없음' 아님)
 
 
 class NaverAuditTest(unittest.TestCase):
@@ -2542,7 +2543,7 @@ class ManualClientTest(unittest.TestCase):
         class FakeDash:
             url = "https://site"
             def __init__(self, *a): pass
-            def sync_clients(self, clients):
+            def sync_clients(self, clients, *_a, **_k):
                 return {"added": 0, "clients": {"1248759": {"enabled": True, "email": "", "token": "tok", "name": "직접추가",
                                                              "frequency": "daily", "margin": 25},
                                                  "555": {"enabled": False, "token": "t2"}}}
@@ -2667,7 +2668,7 @@ class TestModeAllClientsTest(unittest.TestCase):
         class FakeDash:
             url = "https://site"
             def __init__(self, *a): pass
-            def sync_clients(self, clients):
+            def sync_clients(self, clients, *_a, **_k):
                 return {"added": 0, "clients": {"111": {"enabled": False, "email": "boss@x.kr", "token": "t", "margin": 25},
                                                  "222": {"enabled": False, "email": "", "token": "t2", "margin": 25, "name": "직접"}}}
             def put_report(self, cid, rep): puts.append(cid)
@@ -2725,11 +2726,33 @@ class StatsSkipUnsupportedTest(unittest.TestCase):
         ids = [f"cmp-{i}" for i in range(6)] + ["cmp-bad"]
         out = api.stats("1", ids, "2026-11-01", "2026-11-14")
         self.assertEqual(sorted(out), sorted(ids[:-1]))
-        self.assertEqual(api.bad_stat_ids, {"cmp-bad"})
+        self.assertEqual(api.bad_stat_ids, {("", "cmp-bad")})
         n = len(calls)
         api.stats("1", ids, "2026-11-15", "2026-11-28")            # 다음 조회는 빼고 한 번에
         self.assertEqual(len(calls), n + 1)
         self.assertNotIn("cmp-bad", calls[-1])
+
+    def test_bad_id_does_not_turn_off_conv_amt(self):
+        from naver_api import NaverAds, NaverAdsError
+        api = NaverAds("k", "s", "1")
+        def get(path, cid, **p):
+            if "cmp-bad" in p["ids"]:
+                raise NaverAdsError(400, '{"code":11001}', "GET /stats")
+            return {"data": [{"id": i} for i in p["ids"].split(",")]}
+        api.get = get
+        api.stats("1", ["cmp-1", "cmp-bad"], "2026-11-01", "2026-11-14")
+        self.assertFalse(api.no_conv_amt)                  # 대상 탓 400 으로 전환매출을 끄지 않음
+
+    def test_other_400_not_bisected(self):
+        from naver_api import NaverAdsError
+        api, calls = self._api(all_bad=True)
+        def fake(cid, **p):
+            calls.append(1)
+            raise NaverAdsError(400, '{"code":11002}', "GET /stats")
+        api._stats_call = fake
+        with self.assertRaises(NaverAdsError):
+            api.stats("1", [f"c{i}" for i in range(100)], "2026-11-01", "2026-11-14")
+        self.assertEqual(len(calls), 1)                      # 요청 자체 문제면 나눠 묻지 않음
 
     def test_request_problem_still_raises(self):
         from naver_api import NaverAdsError
@@ -2859,7 +2882,7 @@ class IntentScoreTest(unittest.TestCase):
     def test_low_intent_cut_high_intent_protected(self):
         from analyze import apply_intent, judge_efficiency
         s = Settings(min_clicks=10)
-        a = Item(id="a", name="만화카페뜻", level="keyword", adgroup_id="g", clk=50, imp=1000, cost=50 * 100)
+        a = Item(id="a", name="만화카페뜻", level="keyword", adgroup_id="g", clk=50, imp=1000, cost=50 * 250)
         b = Item(id="b", name="이대만화카페", level="keyword", adgroup_id="g", clk=50, imp=3000, cost=50 * 400)
         c = Item(id="c", name="만화카페", level="keyword", adgroup_id="g", clk=50, imp=1500, cost=50 * 120)
         judge_efficiency([a, b, c], s)

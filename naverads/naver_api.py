@@ -134,7 +134,7 @@ class NaverAds:
         """여러 대상(id)의 기간 성과. 날짜는 YYYY-MM-DD. {id: {impCnt:..}} 로 돌려줍니다."""
         out: dict[str, dict] = {}
         fields = self._fields(fields)
-        ids = [i for i in ids if i not in self.bad_stat_ids]
+        ids = self._skip(ids)
         for i in range(0, len(ids), chunk):
             part = ids[i:i + chunk]
             for row in self._stats_rows(cid, part, fields=fields, timeRange={"since": since, "until": until},
@@ -152,15 +152,24 @@ class NaverAds:
         try:
             return rows_of(self._stats_call(cid, ids=",".join(part), **params) or {})
         except NaverAdsError as e:
-            if e.status != 400:
+            # '지원 안 되는 대상' 오류(11001)일 때만 나눠 물음 — 요청 자체가 틀린 400 이면 수백 번 묻지 않고 바로 냄
+            if e.status != 400 or e.code not in self.BISECT_CODES:
                 raise
             first = e
         rows, bad = [], []
+        budget = [self.BISECT_MAX_CALLS]
+        bd = str(params.get("breakdown", ""))
+
+        def call(ids_csv):
+            if budget[0] <= 0:
+                raise first
+            budget[0] -= 1
+            return rows_of(self._stats_call(cid, ids=ids_csv, **params) or {})
 
         def split(xs):
             if len(xs) == 1:
                 try:
-                    rows.extend(rows_of(self._stats_call(cid, ids=xs[0], **params) or {}))
+                    rows.extend(call(xs[0]))
                 except NaverAdsError as e:
                     if e.status != 400:
                         raise
@@ -169,7 +178,7 @@ class NaverAds:
             mid = len(xs) // 2
             for half in (xs[:mid], xs[mid:]):
                 try:
-                    rows.extend(rows_of(self._stats_call(cid, ids=",".join(half), **params) or {}))
+                    rows.extend(call(",".join(half)))
                 except NaverAdsError as e:
                     if e.status != 400:
                         raise
@@ -177,8 +186,14 @@ class NaverAds:
         split(part)
         if len(bad) == len(part):
             raise first
-        self.bad_stat_ids.update(bad)
+        self.bad_stat_ids.update((bd, b) for b in bad)       # 같은 종류의 조회(구분 · 기간 성과)에서만 빼고 다시 묻지 않음
         return rows
+
+    BISECT_CODES = ("11001",)
+    BISECT_MAX_CALLS = 40
+
+    def _skip(self, ids: list[str], breakdown: str = "") -> list[str]:
+        return [i for i in ids if (breakdown, i) not in self.bad_stat_ids]
 
     # 전환매출(convAmt)은 공식 예제(2019)의 필드 목록에 없어, 거절되면 빼고 다시 부릅니다.
     no_conv_amt = False
@@ -192,8 +207,14 @@ class NaverAds:
         except NaverAdsError as e:
             if e.status == 400 and "convAmt" in params.get("fields", []) and not self.no_conv_amt:
                 self.no_conv_amt = True
-                params["fields"] = self._fields(params["fields"])
-                return self.get("/stats", cid, **params)
+                try:
+                    return self.get("/stats", cid, **{**params, "fields": self._fields(params["fields"])})
+                except NaverAdsError as e2:
+                    if e2.status == 400:
+                        # 빼고 물어도 거절 → convAmt 탓이 아님 (예: 지원 안 되는 대상). 표시를 되돌리고 원래 오류를 냄
+                        self.no_conv_amt = False
+                        raise e from None
+                    raise
             raise
 
     def position_bids(self, cid: str, targets: dict[str, int], device: str = "MOBILE",
@@ -250,7 +271,7 @@ class NaverAds:
                 acc[f] += to_num(row.get(f))
 
         fields = self._fields(fields)
-        ids = [i for i in ids if i not in self.bad_stat_ids]
+        ids = self._skip(ids, breakdown)
         for i in range(0, len(ids), chunk):
             for row in self._stats_rows(cid, ids[i:i + chunk], fields=fields, timeRange={"since": since, "until": until},
                                         timeIncrement="allDays", breakdown=breakdown):
@@ -339,7 +360,7 @@ class NaverAds:
         """id 마다 따로: {id: {구분값: {필드..}}} (예: 캠페인별 시간대 — 예산 소진 확인용)"""
         out: dict[str, dict[str, dict]] = {}
         fields = self._fields(fields)
-        ids = [i for i in ids if i not in self.bad_stat_ids]
+        ids = self._skip(ids, breakdown)
         for i in range(0, len(ids), 100):
             for row in self._stats_rows(cid, ids[i:i + 100], fields=fields, timeRange={"since": since, "until": until},
                                         timeIncrement="allDays", breakdown=breakdown):
