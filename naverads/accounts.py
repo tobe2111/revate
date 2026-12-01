@@ -30,6 +30,10 @@ class Accounts:
         self._default = default
         self.notes = notes
 
+    @property
+    def has_default(self) -> bool:
+        return self._default is not None
+
     def api_for(self, cid: str) -> NaverAds:
         api = self._apis.get(str(cid)) or self._default
         if api is None:
