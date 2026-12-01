@@ -36,6 +36,19 @@ def _why(e: Exception) -> str:
     return name
 
 
+def plain_text(text: str) -> str:
+    """AI 가 붙이는 마크다운 기호(**굵게**, __, `코드`, # 제목)를 지움 — 메일 · 알림톡 · 대시보드에 기호가 그대로 보이지 않게.
+    줄머리의 '- ' 목록 표시는 그대로 둠."""
+    import re
+    t = re.sub(r"\*\*(.+?)\*\*", r"\1", text, flags=re.S)
+    t = re.sub(r"__(.+?)__", r"\1", t, flags=re.S)
+    t = re.sub(r"(?<![\w*])\*(?!\s)([^*\n]+?)(?<!\s)\*(?![\w*])", r"\1", t)   # *기울임*
+    t = re.sub(r"`([^`\n]+)`", r"\1", t)
+    t = re.sub(r"(?m)^\s{0,3}#{1,6}\s+", "", t)                           # # 제목
+    t = re.sub(r"(?m)^(\s*)[*+•]\s+", r"\1- ", t)                           # * 목록 → - 목록
+    return t.replace("**", "").replace("__", "")
+
+
 def federation_ready() -> bool:
     """ID 페더레이션에 필요한 번호가 다 있고, 출입증을 받을 곳(GitHub Actions 또는 토큰 파일)이 있는지."""
     return all(_env(v) for v in FED_VARS) and bool(
@@ -77,6 +90,7 @@ SYSTEM = """당신은 한국 온라인 광고 대행사의 시니어 퍼포먼�
 원칙
 - 사장님이 바로 이해하도록 쉬운 한국어로. 전문용어(ROAS, CPC 등)는 쓰면 괄호로 한 번 풀어 씁니다.
 - 숫자는 주어진 데이터에 있는 것만 씁니다. 지어내지 않습니다.
+- 메일로 그대로 나갑니다. **굵게** 같은 마크다운 기호(**, #, `)를 쓰지 않습니다. 목록은 줄 앞에 '- '만 씁니다.
 - 매출이 아니라 '실제로 남은 돈(이익)' 기준으로 판단합니다. 네이버가 보여주는 전환매출에는 광고가 아니어도 생겼을 매출이 섞여 있을 수 있음을 염두에 둡니다.
 - 광고를 직접 바꾸지 않습니다. "~를 추천드립니다", "~를 검토해보세요" 처럼 제안만 합니다.
 - 형식: 인사 없이 바로 본문. 4~6개의 짧은 문단 또는 글머리표. 마지막 줄은 이번 주 가장 중요한 할 일 1가지.
@@ -158,7 +172,7 @@ def write_comment(report: dict) -> str | None:
                 return None
             bad = unknown_numbers(text, payload)
             if not bad:
-                return text
+                return plain_text(text)
             print(f"  AI 코멘트 숫자 확인 실패 {len(bad)}건 (시도 {attempt + 1})", flush=True)
             messages += [
                 {"role": "assistant", "content": resp.content},
@@ -328,7 +342,7 @@ def _ask_text(system: str, user: str, payload: dict) -> str | None:
                 return None
             bad = unknown_numbers(text, payload)
             if not bad:
-                return text
+                return plain_text(text)
             messages += [{"role": "assistant", "content": resp.content},
                          {"role": "user", "content": "다음 숫자는 데이터에 없습니다: " + ", ".join(bad[:10])
                           + ". 데이터에 있는 숫자만 써서 전체를 다시 써주세요."}]

@@ -2736,3 +2736,21 @@ class StatsSkipUnsupportedTest(unittest.TestCase):
         api, _ = self._api(all_bad=True)
         with self.assertRaises(NaverAdsError):
             api.stats("1", ["cmp-1", "cmp-2"], "2026-11-01", "2026-11-14")
+
+
+class PlainTextTest(unittest.TestCase):
+    def test_markdown_symbols_removed(self):
+        from ai import plain_text
+        src = "- **판단 한계:** 전환 추적이 없습니다.\n## 요약\n* __단체 예약__ 캠페인은 `136원`\n- 클릭 *많음*"
+        out = plain_text(src)
+        self.assertNotIn("*", out)
+        self.assertNotIn("#", out)
+        self.assertNotIn("`", out)
+        self.assertNotIn("__", out)
+        self.assertIn("- 판단 한계: 전환 추적이 없습니다.", out)
+        self.assertIn("- 단체 예약 캠페인은 136원", out)
+
+    def test_mail_strips_old_comments_too(self):
+        rep = build_report(FakeAPI(), {"id": "1", "name": "샵"}, Settings(), dt.date(2026, 11, 30))
+        self.assertNotIn("**", build_html(rep, "https://x", ["- **굵게** 쓴 글"]))
+        self.assertNotIn("**", build_text(rep, "https://x", ["- **굵게** 쓴 글"]))
