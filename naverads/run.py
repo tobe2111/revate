@@ -45,6 +45,7 @@ from naver_api import NaverAds, NaverAdsError      # noqa: E402
 from accounts import dashboard_accounts, load_accounts   # noqa: E402
 
 KST = dt.timezone(dt.timedelta(hours=9))
+CLIENT_BUDGET_S = 20 * 60  # 고객 한 곳에 쓸 수 있는 시간 (넘으면 그 고객만 실패로 두고 다음 고객으로)
 PARTIAL_EXIT = 3          # 일부 고객만 실패 — 예비 실행이 다시 돌게 하되 '멈춤' 비상 메일은 보내지 않음
 
 
@@ -201,7 +202,9 @@ def main() -> None:
             line = f"{n}번째: 오늘 이미 보냄 — 건너뜀"
             if month and os.environ.get("MONTH", "").strip():
                 try:
-                    mnote = send_monthly(dash, mailer, accounts.api_for(client["id"]), {**client, "name": conf.get("name") or client["name"]},
+                    mapi = accounts.api_for(client["id"])
+                    mapi.deadline = time.time() + CLIENT_BUDGET_S
+                    mnote = send_monthly(dash, mailer, mapi, {**client, "name": conf.get("name") or client["name"]},
                                          conf, Settings.from_dict(conf), month,
                                          [e.strip() for e in str(conf.get("email", "")).replace(";", ",").split(",") if e.strip()])
                 except Exception as e:  # noqa: BLE001
@@ -215,6 +218,7 @@ def main() -> None:
         client = {**client, "name": conf.get("name") or client["name"]}
         try:
             api = accounts.api_for(client["id"])
+            api.deadline = time.time() + CLIENT_BUDGET_S       # 여러 고객이 같은 키(같은 연결)를 쓰므로 고객마다 새로 정함
             before = api.calls
             pre_diags: list[str] = []
             # 리포트 판정 기간(어제까지 PERIOD_DAYS 일)과 같은 기간으로 — 기간이 다르면 실매출 비교가 틀어짐
