@@ -2702,3 +2702,37 @@ class TestModeAllClientsTest(unittest.TestCase):
         puts, mails, urls = self._run("send")
         self.assertEqual(puts, [])
         self.assertEqual(urls, [False])
+
+
+class StatsSkipUnsupportedTest(unittest.TestCase):
+    """성과 조회를 지원하지 않는 대상이 하나 섞이면 네이버가 요청 전체를 400(11001)으로 거절 → 그 대상만 빼고 계속."""
+
+    def _api(self, bad=("cmp-bad",), all_bad=False):
+        from naver_api import NaverAds, NaverAdsError
+        api = NaverAds("k", "s", "1")
+        calls = []
+        def fake(cid, **p):
+            ids = p["ids"].split(",")
+            calls.append(ids)
+            if all_bad or any(i in bad for i in ids):
+                raise NaverAdsError(400, '{"code":11001,"title":"x"}', "GET /stats")
+            return {"data": [{"id": i, "clkCnt": 1} for i in ids]}
+        api._stats_call = fake
+        return api, calls
+
+    def test_skips_only_the_bad_id_and_remembers(self):
+        api, calls = self._api()
+        ids = [f"cmp-{i}" for i in range(6)] + ["cmp-bad"]
+        out = api.stats("1", ids, "2026-11-01", "2026-11-14")
+        self.assertEqual(sorted(out), sorted(ids[:-1]))
+        self.assertEqual(api.bad_stat_ids, {"cmp-bad"})
+        n = len(calls)
+        api.stats("1", ids, "2026-11-15", "2026-11-28")            # 다음 조회는 빼고 한 번에
+        self.assertEqual(len(calls), n + 1)
+        self.assertNotIn("cmp-bad", calls[-1])
+
+    def test_request_problem_still_raises(self):
+        from naver_api import NaverAdsError
+        api, _ = self._api(all_bad=True)
+        with self.assertRaises(NaverAdsError):
+            api.stats("1", ["cmp-1", "cmp-2"], "2026-11-01", "2026-11-14")
