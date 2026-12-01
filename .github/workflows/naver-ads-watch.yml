@@ -62,6 +62,7 @@ jobs:
           NAVER_CUSTOMER_ID: ${{ secrets.NAVER_CUSTOMER_ID }}
           NAVER_ACCOUNTS: ${{ secrets.NAVER_ACCOUNTS }}
           DASHBOARD_URL: ${{ secrets.DASHBOARD_URL }}
+          REPORT_LINK_BASE: ${{ vars.REPORT_LINK_BASE }}
           DASHBOARD_TOKEN: ${{ secrets.DASHBOARD_TOKEN }}
           SMTP_USER: ${{ secrets.SMTP_USER }}
           SMTP_PASS: ${{ secrets.SMTP_PASS }}

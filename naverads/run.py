@@ -61,6 +61,13 @@ def env(name: str, required: bool = True) -> str:
     return v
 
 
+def link_base(dash) -> str:
+    """메일 · 알림톡에 넣는 고객 링크의 앞부분. REPORT_LINK_BASE(예: https://ads.ur-team.com)가 있으면 그 주소로 —
+    자동 실행이 홈페이지와 주고받는 길(DASHBOARD_URL)은 그대로 두고 고객에게 보이는 주소만 바꿈."""
+    v = (os.environ.get("REPORT_LINK_BASE") or "").strip().rstrip("/")
+    return v if v.startswith("https://") else dash.url
+
+
 class Dashboard:
     """유어팀 홈페이지의 광고 자동화 연동 API (/ads/api)."""
 
@@ -338,7 +345,7 @@ def main() -> None:
                 wk = weekly_lines(acts, client["id"], today)
                 if wk:
                     lines = wk + list(lines)
-            link = f"{dash.url}/ads/r/{conf.get('token', '')}"
+            link = f"{link_base(dash)}/ads/r/{conf.get('token', '')}"
             emails = [e.strip() for e in str(conf.get("email", "")).replace(";", ",").split(",") if e.strip()]
             if mode == "test":
                 emails = [report_to] if report_to else []
@@ -426,7 +433,7 @@ def send_monthly(dash, mailer, api, client, conf, s, month, emails) -> str:
         if not mrep.get("summary"):
             mrep["summary"] = rule_summary({**mrep, "items": _items(mrep)}, s, "키워드")
         dash.put_monthly(client["id"], mrep["month"], mrep)
-        mlink = f"{dash.url}/ads/r/{conf.get('token', '')}/m/{mrep['month']}"
+        mlink = f"{link_base(dash)}/ads/r/{conf.get('token', '')}/m/{mrep['month']}"
         if emails and mrep["totals"]["cost"] > 0:
             mailer.send(message(", ".join(emails),
                                 f"[월간 광고 보고서] {client['name']} 님 · {month[0]}년 {month[1]}월",

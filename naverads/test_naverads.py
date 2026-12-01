@@ -3224,3 +3224,18 @@ class LeadReviewFixesTest(unittest.TestCase):
         self.assertFalse(naver_profit(rep))
         html = build_html({**rep, "mode": "leads"}, "https://x", ["a"])
         self.assertIn("문의 ", html)
+
+
+class LinkBaseTest(unittest.TestCase):
+    def test_customer_links_use_public_address_when_set(self):
+        from run import link_base
+        from watch import _base
+        dash = types.SimpleNamespace(url="https://website.example.workers.dev")
+        with mock.patch.dict(os.environ, {"REPORT_LINK_BASE": "https://ads.ur-team.com/"}):
+            self.assertEqual(link_base(dash), "https://ads.ur-team.com")
+            self.assertEqual(_base(dash), "https://ads.ur-team.com")
+        with mock.patch.dict(os.environ, {"REPORT_LINK_BASE": "javascript:alert(1)"}):
+            self.assertEqual(link_base(dash), dash.url)
+        with mock.patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("REPORT_LINK_BASE", None)
+            self.assertEqual(link_base(dash), dash.url)

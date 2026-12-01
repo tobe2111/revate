@@ -27,6 +27,14 @@ from naver_api import NaverAds, NaverAdsError, to_num         # noqa: E402
 from run import KST, Dashboard, env, log                     # noqa: E402
 from accounts import dashboard_accounts, load_accounts, nothing_enabled       # noqa: E402
 
+
+
+def _base(dash) -> str:
+    """고객에게 보이는 링크 주소 (REPORT_LINK_BASE 가 있으면 그것 — run.link_base 와 같은 규칙)."""
+    import os
+    v = (os.environ.get("REPORT_LINK_BASE") or "").strip().rstrip("/")
+    return v if v.startswith("https://") else dash.url
+
 SPIKE_RATIO, SPIKE_MIN = 2.0, 20_000
 STOP_MIN_CLICKS = 20
 
@@ -112,18 +120,18 @@ def main() -> None:
         mailer = Mailer(env("SMTP_USER"), env("SMTP_PASS"))
         report_to = env("REPORT_TO", required=False)
         if report_to:
-            body = "\n\n".join(f"[{c.get('name') or cid}] {a['title']}\n{a['detail']}\n{dash.url}/ads/r/{c.get('token', '')}"
+            body = "\n\n".join(f"[{c.get('name') or cid}] {a['title']}\n{a['detail']}\n{_base(dash)}/ads/r/{c.get('token', '')}"
                                for cid, c, a in found)
             mailer.send(message(report_to, f"[광고 긴급 알림] {now:%m/%d %H}시 — {len(found)}건",
                                 f"<pre>{html.escape(body)}</pre>", body), [report_to])
         for cid, c, a in found:
             emails = [e.strip() for e in str(c.get("email", "")).replace(";", ",").split(",") if e.strip()]
             if a["level"] == "높음" and emails:
-                text = f"{a['title']}\n\n{a['detail']}\n\n대시보드: <{dash.url}/ads/r/{c.get('token', '')}>"
+                text = f"{a['title']}\n\n{a['detail']}\n\n대시보드: <{_base(dash)}/ads/r/{c.get('token', '')}>"
                 try:
                     mailer.send(message(", ".join(emails), f"[광고 확인 필요] {c.get('name', '')} 님 · {a['title']}",
                                         f"<p>{html.escape(a['title'])}</p><p>{html.escape(a['detail'])}</p>"
-                                        f"<p><a href=\"{html.escape(dash.url)}/ads/r/{html.escape(c.get('token', ''))}\">대시보드 보기</a></p>",
+                                        f"<p><a href=\"{html.escape(_base(dash))}/ads/r/{html.escape(c.get('token', ''))}\">대시보드 보기</a></p>",
                                         text), emails)
                 except Exception as e:  # noqa: BLE001
                     log(f"고객 알림 메일 실패 {type(e).__name__}")
