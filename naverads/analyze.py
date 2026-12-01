@@ -454,6 +454,8 @@ def apply_intent(items: list[Item], scores: dict[str, int], s: Settings) -> dict
     돌려주는 것: 의도가 약한 키워드에 쓴 광고비 비중 등 요약."""
     kw = [it for it in items if it.level == "keyword"]
     total = sum(it.cost for it in kw) or 0
+    clk = sum(it.clk for it in kw)
+    avg_cpc = total / clk if clk else 0
     low_cost = 0.0
     for it in kw:
         sc = scores.get(it.name)
@@ -462,9 +464,11 @@ def apply_intent(items: list[Item], scores: dict[str, int], s: Settings) -> dict
         it.extra["intent"] = sc
         if sc < INTENT_LOW:
             low_cost += it.cost
-        if it.verdict == "유지" and sc < INTENT_LOW and it.clk >= s.min_clicks and it.cost > 0:
-            set_verdict(it, "감액", s, f"검색 의도가 약함 (AI 점수 {sc}) — 손님이 될 클릭이 적음")
+        cpc = it.cost / it.clk if it.clk else 0
+        # 의도가 약해도 싸게 사는 클릭이면 그대로 — 계정 평균의 80% 이상 값을 치를 때만 감액
+        if it.verdict == "유지" and sc < INTENT_LOW and it.clk >= s.min_clicks and it.cost > 0 and avg_cpc and cpc >= avg_cpc * 0.8:
+            set_verdict(it, "감액", s, f"검색 의도가 약함 (AI 점수 {sc}) — 손님이 될 클릭이 적음", "전환 추적이 없어 효율 · 의도로 판단")
         elif it.verdict == "감액" and sc >= INTENT_HIGH:
-            set_verdict(it, "유지", s, f"구매 · 방문 의도가 강함 (AI 점수 {sc}) — 비싸도 지킴")
+            set_verdict(it, "유지", s, f"구매 · 방문 의도가 강함 (AI 점수 {sc}) — 비싸도 지킴", "전환 추적이 없어 효율 · 의도로 판단")
     return {"scored": sum(1 for it in kw if "intent" in it.extra), "lowShare": round(low_cost / total, 3) if total else 0,
             "lowCost": round(low_cost)}

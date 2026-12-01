@@ -88,11 +88,11 @@ def setup_plan(report: dict) -> dict:
     dev = {r["key"]: r for r in bd.get("device") or [] if r.get("clk")}
     if len(dev) >= 2:
         tot = sum(r["cost"] for r in dev.values()) or 1
-        cpc = {k: r["cost"] / r["clk"] for k, r in dev.items() if r["clk"]}
-        hi = max(cpc, key=cpc.get)
-        lo = min(cpc, key=cpc.get)
-        roas_gap = profit_mode and dev[hi].get("roas", 0) < dev[lo].get("roas", 0) * 0.7
-        if cpc[hi] >= cpc[lo] * DEVICE_CPC_GAP and dev[hi]["cost"] / tot >= DEVICE_MIN_SHARE and (roas_gap or not profit_mode):
+        cpc = {k: r["cost"] / r["clk"] for k, r in dev.items() if r["clk"] and r["cost"] > 0}
+        hi = max(cpc, key=cpc.get) if cpc else ""
+        lo = min(cpc, key=cpc.get) if cpc else ""
+        roas_gap = bool(hi and lo) and profit_mode and dev[hi].get("roas", 0) < dev[lo].get("roas", 0) * 0.7
+        if len(cpc) >= 2 and cpc[hi] >= cpc[lo] * DEVICE_CPC_GAP and dev[hi]["cost"] / tot >= DEVICE_MIN_SHARE and (roas_gap or not profit_mode):
             add("기기별 입찰", "todo", f"{hi} 클릭이 {lo}보다 {cpc[hi] / cpc[lo]:.1f}배 비쌉니다",
                 f"{hi} 입찰 가중치를 80~90%로 낮추고 2주 뒤 다시 보세요 (클릭당 {round(cpc[hi]):,}원 vs {round(cpc[lo]):,}원).",
                 auto=True, impact=2)

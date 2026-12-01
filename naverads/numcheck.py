@@ -9,7 +9,8 @@ from __future__ import annotations
 
 import re
 
-AMOUNT_RE = re.compile(r"((?:\d[\d,]*(?:\.\d+)?\s*(?:억|천만|백만|만|천)?\s*)+)원")    # '1만 1천 원' 같은 묶음까지
+# '1만 1천 원' 같은 묶음까지. 앞 마디에는 단위가 꼭 있어야 함 — 단위 없는 숫자가 이어지면 되돌아보기가 폭발(멈춤)하므로
+AMOUNT_RE = re.compile(r"((?:\d[\d,]*(?:\.\d+)?[ \t]*(?:억|천만|백만|만|천)[ \t]*)*\d[\d,]*(?:\.\d+)?[ \t]*(?:억|천만|백만|만|천)?)[ \t]*원")
 PART_RE = re.compile(r"(\d[\d,]*(?:\.\d+)?)\s*(억|천만|백만|만|천)?")
 PCT_RE = re.compile(r"(\d[\d,]*(?:\.\d+)?)\s*%")
 UNIT = {"억": 1e8, "천만": 1e7, "백만": 1e6, "만": 1e4, "천": 1e3, None: 1}
@@ -51,21 +52,30 @@ def _amount(span: str) -> float:
     return sum(float(p.group(1).replace(",", "")) * UNIT[p.group(2)] for p in PART_RE.finditer(span))
 
 
-def _ratios(nums: list[float]) -> list[float]:
-    """데이터 숫자끼리 나눈 값 (클릭당 비용 = 광고비 ÷ 클릭, 클릭률 = 클릭 ÷ 노출, 하루 평균 = 합계 ÷ 일수 등).
-    큰 숫자 위주로 앞의 80개끼리만 — 너무 넓히면 지어낸 숫자도 우연히 맞게 됨."""
-    vals = sorted({abs(n) for n in nums if abs(n) >= 1}, reverse=True)[:30]
-    out = []
-    for a in vals:
-        for b in vals:
-            if a != b and b:
-                out.append(a / b)
+def _ratios(data) -> list[float]:
+    """같은 묶음(한 키워드 · 한 캠페인 · 합계 등) 안의 숫자끼리 나눈 값만 허용 — 클릭당 비용(광고비 ÷ 클릭),
+    클릭률(클릭 ÷ 노출), 하루 평균(합계 ÷ 일수) 같은 것. 서로 다른 묶음끼리 아무렇게나 나누면 지어낸 숫자도 맞게 됨."""
+    out: list[float] = []
+
+    def walk(o):
+        if isinstance(o, dict):
+            vals = [abs(float(v)) for v in o.values() if isinstance(v, (int, float)) and not isinstance(v, bool) and v]
+            for a in vals:
+                for b in vals:
+                    if a != b:
+                        out.append(a / b)
+            for v in o.values():
+                walk(v)
+        elif isinstance(o, (list, tuple)):
+            for v in o:
+                walk(v)
+    walk(data)
     return out
 
 
 def unknown_numbers(text: str, data) -> list[str]:
     nums = _numbers(data, [])
-    div = _ratios(nums)
+    div = _ratios(data)
     amounts = [abs(n) for n in nums] + [abs(n) for n in _derived(nums)] + [d for d in div if d >= 10]
     ratios = []
     for n in nums:

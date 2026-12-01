@@ -71,7 +71,8 @@ def dashboard_accounts(env=os.environ, everyone: bool = False) -> tuple[list[dic
     """홈페이지에 저장한 광고 계정별 키 [{customerId, name, apiKey, secret}]. 실패하면 ([], 이유) — 키 값은 남기지 않음."""
     url, token = env.get("DASHBOARD_URL", "").strip().rstrip("/"), env.get("DASHBOARD_TOKEN", "").strip()
     if not (url and token):
-        return [], ""
+        # 연동 설정이 빠졌으면 '할 일 없음'이 아니라 문제로 남김 (지워진 Secret 이 조용히 모든 발송을 멈추지 않게)
+        return [], "홈페이지 연동 설정(DASHBOARD_URL · DASHBOARD_TOKEN)이 없습니다"
     try:
         # everyone: 시험 실행 — 발송을 아직 안 켠 계정의 키도 받음 (메일은 운영사에게만 가고 광고는 안 바꿈)
         req = urllib.request.Request(url + "/ads/api/credentials" + ("?all=1" if everyone else ""), headers={"Authorization": f"Bearer {token}",

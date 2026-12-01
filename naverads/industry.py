@@ -13,7 +13,7 @@ import statistics
 CATEGORIES = [
     ("카페·디저트", r"카페|커피|디저트|베이커리|빵|만화카페|보드게임"),
     ("음식점", r"식당|음식|고기|갈비|횟집|치킨|피자|국밥|레스토랑|한식|중식|일식|분식|술집|주점|원\s*\S*점$"),
-    ("골프·스포츠", r"골프|필라테스|헬스|요가|테니스|수영|클라이밍|PT"),
+    ("골프·스포츠", r"골프|필라테스|헬스|요가|테니스|수영|클라이밍|피티"),
     ("병원·의료", r"병원|의원|치과|한의원|피부과|성형|약국|클리닉"),
     ("법률·전문", r"법무법인|법률|변호사|세무|회계|노무|경매|행정사"),
     ("교육", r"학원|교습|과외|어학|아카데미|교육"),
@@ -33,7 +33,8 @@ def category(name: str, business: str = "") -> str:
 def own_basis(t: dict | None) -> bool:
     """자기 데이터로 다듬은 기준인지 (업종 출발점은 아님)."""
     b = (t or {}).get("basis") or {}
-    return bool(b) and b.get("source") != "industry"
+    # 업종 출발점 · 전체 고객사 합계로 정한 기준은 '자기 데이터'가 아님
+    return bool(b) and b.get("source") != "industry" and b.get("scope") != "전체 고객사"
 
 
 def industry_seeds(configs: dict) -> dict[str, dict]:
