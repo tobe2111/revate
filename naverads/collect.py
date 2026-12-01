@@ -478,6 +478,13 @@ def _extras(api, cid, s, result, daily, camp_name, group_names, product_items, t
         if ex:
             out["expansion"] = ex
             insights.append({"type": "structure", "title": ex["title"], "detail": ex["detail"]})
+    # 노출 점유율 — 잘 되는 키워드가 실제 검색의 몇 %에만 보이는지 (입찰가 · 예산에 막혀 놓치는 손님)
+    reach = soft("노출 점유율", lambda: impression_share(api, cid, result["items"], max(1, (until_date - dt.date.fromisoformat(since)).days + 1)))
+    if reach:
+        out["reach"] = reach
+        insights.append({"type": "reach", "title": f"검색의 일부에만 보이는 잘 되는 키워드 {len(reach)}개",
+                         "detail": " / ".join(f"'{r['name']}' 월 검색 {r['monthly']:,}회 중 약 {r['share']:.0%}에만 노출" for r in reach[:3])
+                                   + " — 입찰가(순위)나 예산에 막혀 손님을 놓치고 있습니다."})
     # AI 새 키워드 발굴 — 잘 되는 광고그룹마다 AI 가 제안 → 네이버 키워드 도구로 월간 검색수 확인된 것만 → 새 키워드 후보 뒤에 붙임
     # (자동 운영은 기존 규칙대로 3주 시험 · 안 팔리면 끔 · 동시에 15개까지)
     if use_ai:
@@ -630,6 +637,43 @@ def shape_probe(api, cid, items) -> list[str]:
             seen.add(tp)
             out.append(f"모양 확장소재 {tp} adExtension={_keys(e.get('adExtension'))}")
     return out
+
+
+REACH_TOP = 30            # 노출 점유율을 볼 키워드 수 (광고비 큰 순)
+REACH_LOW = 0.3           # 월 검색의 이 비율 미만에만 보이면 '놓침'
+REACH_TARGET = 0.5        # 올렸을 때 어림에 쓰는 목표 노출 비율
+REACH_MIN_MONTHLY = 300   # 월 검색이 이보다 적으면 말하지 않음
+
+
+def impression_share(api, cid, items, days: int) -> list[dict]:
+    """판단이 '유지' · '증액'이고 클릭률이 그룹 평균 이상인 키워드 중, 네이버 월간 검색수 대비 노출이 30% 미만인 것.
+    (노출 ÷ 일수 × 30 ÷ 월 검색수 — 어림. 네이버 검색수는 지난 한 달 기준이라 계절이 바뀌면 흔들림)"""
+    kws = sorted([i for i in items if i.level == "keyword" and i.imp > 0 and i.verdict in ("유지", "증액")],
+                 key=lambda i: -i.cost)[:REACH_TOP]
+    if not kws:
+        return []
+    g: dict[str, list[float]] = {}
+    for i in items:
+        if i.level == "keyword" and i.adgroup_id:
+            a = g.setdefault(i.adgroup_id, [0.0, 0.0]); a[0] += i.imp; a[1] += i.clk
+    vol: dict[str, float] = {}
+    for n in range(0, len(kws), 5):
+        for r in api.related_keywords(cid, [k.name for k in kws[n:n + 5]]):
+            vol[str(r.get("relKeyword", "")).replace(" ", "").lower()] = to_num(r.get("monthlyPcQcCnt")) + to_num(r.get("monthlyMobileQcCnt"))
+    out = []
+    for k in kws:
+        monthly = vol.get(k.name.replace(" ", "").lower(), 0)
+        if monthly < REACH_MIN_MONTHLY:
+            continue
+        share = k.imp / days * 30 / monthly
+        gi, gc = g.get(k.adgroup_id, [0, 0])
+        ctr, gctr = (k.clk / k.imp if k.imp else 0), (gc / gi if gi else 0)
+        if share < REACH_LOW and ctr >= gctr:
+            more = (REACH_TARGET - share) * monthly / 30 * ctr          # 목표 노출까지 올렸을 때 하루 더 올 클릭 (어림)
+            k.extra["reach"] = round(share, 3)
+            out.append({"id": k.id, "name": k.name, "adgroup": k.adgroup, "monthly": round(monthly), "share": round(share, 3),
+                        "ctr": round(ctr, 4), "rank": round(k.rank, 1), "clicksDay": round(more, 1)})
+    return sorted(out, key=lambda r: -r["clicksDay"])[:10]
 
 
 EXP_SHARE = 0.3            # 확장 검색 그룹 검색어 광고비 중 등록 안 한 말이 이만큼 넘으면

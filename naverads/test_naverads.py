@@ -3683,3 +3683,21 @@ class ExpansionAuditTest(unittest.TestCase):
         terms = [{"adgroup": "grp-1", "term": "꽃배달", "imp": 1000, "clk": 50, "cost": 25000},
                  {"adgroup": "grp-1", "term": "꽃배달 당일", "imp": 1000, "clk": 50, "cost": 25000}]
         self.assertIsNone(expansion_audit(terms, items, {"grp-1"}, {}, Settings(vat=False)))
+
+
+class ReachTest(unittest.TestCase):
+    def test_good_keyword_seen_by_few_searchers(self):
+        from collect import impression_share
+        items = [Item(id="k1", name="강남 꽃집", level="keyword", adgroup="g", adgroup_id="grp-1", imp=1000, clk=50, cost=50000, rank=5.2, verdict="유지"),
+                 Item(id="k2", name="꽃바구니", level="keyword", adgroup="g", adgroup_id="grp-1", imp=9000, clk=90, cost=40000, verdict="유지"),
+                 Item(id="k3", name="장미", level="keyword", adgroup="g", adgroup_id="grp-1", imp=100, clk=1, cost=900, verdict="감액")]
+
+        class Api:
+            def related_keywords(self, cid, hints):
+                v = {"강남꽃집": ("1,000", "9,000"), "꽃바구니": ("5,000", "15,000")}
+                return [{"relKeyword": h.replace(" ", ""), "monthlyPcQcCnt": v[h.replace(" ", "")][0], "monthlyMobileQcCnt": v[h.replace(" ", "")][1]}
+                        for h in hints if h.replace(" ", "") in v]
+        out = impression_share(Api(), "1", items, 14)
+        self.assertEqual([r["name"] for r in out], ["강남 꽃집"])          # 꽃바구니는 클릭률이 그룹 평균보다 낮음 · 장미는 감액
+        self.assertEqual(out[0]["share"], round(1000 / 14 * 30 / 10000, 3))     # 약 21%
+        self.assertGreater(out[0]["clicksDay"], 0)
