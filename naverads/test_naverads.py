@@ -2754,3 +2754,24 @@ class PlainTextTest(unittest.TestCase):
         rep = build_report(FakeAPI(), {"id": "1", "name": "샵"}, Settings(), dt.date(2026, 11, 30))
         self.assertNotIn("**", build_html(rep, "https://x", ["- **굵게** 쓴 글"]))
         self.assertNotIn("**", build_text(rep, "https://x", ["- **굵게** 쓴 글"]))
+
+
+class SetupPlanTest(unittest.TestCase):
+    def test_scorecard_in_daily_report_with_local_items(self):
+        rep = build_report(FakeAPI(), {"id": "1", "name": "벌툰 이대점"}, Settings(), dt.date(2026, 11, 30))
+        p = rep["setupPlan"]
+        self.assertTrue(p["local"])
+        areas = {i["area"]: i for i in p["items"]}
+        self.assertIn("지역", areas)                                   # 매장형만
+        self.assertEqual(areas["확장소재"]["status"], "todo")
+        self.assertIn("전화번호", areas["확장소재"]["action"])           # 매장형 확장소재 안내
+        self.assertEqual(p["items"][0]["status"], "todo")              # 고칠 것부터
+        self.assertLessEqual(p["score"], p["total"])
+
+    def test_efficiency_mode_puts_tracking_first(self):
+        from setup_plan import setup_plan, is_local
+        p = setup_plan({"mode": "efficiency", "client": {"name": "온라인몰"}, "insights": [], "breakdown": {}})
+        self.assertEqual(p["items"][0]["area"], "전환 추적")
+        self.assertFalse(p["local"])
+        self.assertTrue(is_local("한라원 제주신화월드점"))
+        self.assertTrue(is_local("법무법인 소예"))
