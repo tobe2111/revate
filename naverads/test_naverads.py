@@ -2902,3 +2902,21 @@ class IndustrySeedTest(unittest.TestCase):
         dash = types.SimpleNamespace(put_tuning=lambda cid, t: saved.append(t))
         conf = {"tuning": {"upRatio": 1.3, "downRatio": 0.7, "step": 0.2, "basis": {"source": "industry"}}}
         self.assertTrue(run.apply_sim_tune(dash, "1", conf, {"suggest": {"upRatio": 1.4, "downRatio": 0.7}, "judged": 50}))
+
+
+class DemandForecastTest(unittest.TestCase):
+    def test_seasonal_rise_from_last_year(self):
+        from demand import forecast
+        today = dt.date(2026, 12, 1)
+        vals = [50.0] * 104
+        for k in range(52, 56):            # 작년 이맘때 다음 4주 50% 상승
+            vals[k] = 75.0
+        series = [(f"w{i}", v) for i, v in enumerate(vals)]
+        f = forecast(series, today)
+        self.assertGreaterEqual(f["next4"], 0.2)
+        self.assertIn("늘었습니다", f["advice"])
+
+    def test_no_key_no_call(self):
+        from demand import fetch_weekly
+        with mock.patch.dict(os.environ, {"NAVER_DATALAB_ID": "", "NAVER_DATALAB_SECRET": ""}):
+            self.assertEqual(fetch_weekly(["a"], dt.date(2026, 12, 1), opener=lambda *a, **k: 1 / 0), [])
