@@ -27,6 +27,7 @@ from __future__ import annotations
 import datetime as dt
 import email
 import email.header
+import email.utils
 import email.policy
 import imaplib
 import json
@@ -86,6 +87,15 @@ RECORD_EVERY = 10               # 몇 통마다 시트에 기록할지
 RECONNECT_EVERY = 50            # 몇 통마다 메일 서버에 다시 접속할지
 MAX_CONSECUTIVE_ERRORS = 3      # 연속 오류가 이만큼 나면 그날은 중단
 UNSUB_LOOKBACK_DAYS = 14        # 수신거부·반송 확인할 기간
+
+# ───────── 안전장치 (계정 정지·평판 하락 예방) ─────────
+# 최근 SAFETY_WINDOW_DAYS 일 동안 보낸 메일 대비 반송·수신거부 비율이 기준을 넘으면 그날은 보내지 않고 보고만 함.
+# 잠깐 끄려면 GitHub Variables 에 SAFETY_OFF=1
+SAFETY_WINDOW_DAYS = 7
+SAFETY_MIN_SENT = 100           # 이만큼은 보내 본 뒤부터 비율을 따짐
+BOUNCE_LIMIT = 0.05             # 반송 5% 초과 → 멈춤 (주소 목록 품질 문제, 계속 보내면 평판 하락)
+UNSUB_LIMIT = 0.01              # 수신거부 회신 1% 초과 → 멈춤 (스팸 신고도 비슷하게 늘고 있다는 신호)
+RUN_FAIL_LIMIT = 0.10           # 발송 중 즉시 거절 10% 초과(50통 이후) → 그날 중단
 UNSUB_WORDS = ("수신거부", "수신 거부", "거부합니다", "보내지 마", "unsubscribe")
 
 
@@ -286,12 +296,17 @@ def scan_mailbox(user: str, password: str) -> list[dict]:
         typ, data = imap.search(None, "SINCE", since)
         ids = data[0].split() if typ == "OK" and data and data[0] else []
         for mid in ids[-1500:]:
-            typ, hd = imap.fetch(mid, "(BODY.PEEK[HEADER.FIELDS (FROM SUBJECT)])")
+            typ, hd = imap.fetch(mid, "(BODY.PEEK[HEADER.FIELDS (FROM SUBJECT DATE)])")
             if typ != "OK" or not hd or not isinstance(hd[0], tuple):
                 continue
             h = email.message_from_bytes(hd[0][1])
             frm = parseaddr(decode_header(h.get("From")))[1].lower()
             subj = decode_header(h.get("Subject"))
+            try:
+                when = email.utils.parsedate_to_datetime(h.get("Date"))
+                recent = (dt.datetime.now(dt.timezone.utc) - when).days < SAFETY_WINDOW_DAYS
+            except Exception:  # noqa: BLE001
+                recent = True
             bounce = frm.startswith(("mailer-daemon", "postmaster")) or "delivery status" in subj.lower() \
                 or "undeliver" in subj.lower() or "반송" in subj or "전송 실패" in subj
             reply = "제휴 제안" in subj or any(w in subj for w in UNSUB_WORDS)
@@ -308,16 +323,83 @@ def scan_mailbox(user: str, password: str) -> list[dict]:
                     found = re.findall(r"<([A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,})>", text)[:1]
                 for e in found:
                     if e.lower() != FROM_ADDR:
-                        items.append({"email": e.lower(), "reason": "반송"})
+                        items.append({"email": e.lower(), "reason": "반송", "recent": recent})
             elif frm and frm != FROM_ADDR and (any(w in subj for w in UNSUB_WORDS) or
                                                any(w in text[:3000] for w in UNSUB_WORDS)):
-                items.append({"email": frm, "reason": "수신거부 회신"})
+                items.append({"email": frm, "reason": "수신거부 회신", "recent": recent})
     finally:
         try:
             imap.logout()
         except Exception:  # noqa: BLE001
             pass
     return items
+
+
+def count_sent(user: str, password: str, days: int) -> int:
+    """보낸편지함에서 최근 days 일 동안 보낸 메일 수."""
+    since = (dt.datetime.now(KST) - dt.timedelta(days=days)).strftime("%d-%b-%Y")
+    imap = imaplib.IMAP4_SSL(IMAP_HOST, IMAP_PORT)
+    try:
+        imap.login(user, password)
+        typ, data = imap.list()
+        folder = None
+        for raw in data or []:
+            line = raw.decode("utf-8", "replace") if isinstance(raw, bytes) else str(raw)
+            m = re.search(r'\(([^)]*)\) "[^"]*" (.+)$', line)
+            if m and "\\Sent" in m.group(1):
+                folder = m.group(2).strip()
+                break
+        if not folder:
+            raise RuntimeError("보낸편지함을 찾지 못함")
+        imap.select(folder, readonly=True)
+        typ, data = imap.search(None, "SINCE", since)
+        return len(data[0].split()) if typ == "OK" and data and data[0] else 0
+    finally:
+        try:
+            imap.logout()
+        except Exception:  # noqa: BLE001
+            pass
+
+
+def safety_check(found: list[dict], sent: int) -> str:
+    """반송·수신거부 비율이 기준을 넘으면 멈춤 사유를, 괜찮으면 빈 문자열을 돌려줌."""
+    bounces = {f["email"] for f in found if f.get("recent") and f["reason"] == "반송"}
+    unsubs = {f["email"] for f in found if f.get("recent") and f["reason"] != "반송"}
+    if sent < SAFETY_MIN_SENT:
+        log(f"안전장치: 최근 {SAFETY_WINDOW_DAYS}일 발송 {sent}통 (기준 {SAFETY_MIN_SENT}통 미만이라 비율 확인 생략)")
+        return ""
+    br, ur = len(bounces) / sent, len(unsubs) / sent
+    log(f"안전장치: 최근 {SAFETY_WINDOW_DAYS}일 발송 {sent}통 · 반송 {len(bounces)}건({br:.1%}) · 수신거부 {len(unsubs)}건({ur:.1%})")
+    if br > BOUNCE_LIMIT:
+        return (f"반송 비율 {br:.1%} (기준 {BOUNCE_LIMIT:.0%} 초과) — 없는 주소가 많습니다. "
+                "대상 목록을 정리한 뒤 다시 켜세요.")
+    if ur > UNSUB_LIMIT:
+        return (f"수신거부 비율 {ur:.1%} (기준 {UNSUB_LIMIT:.0%} 초과) — 받는 분들의 거부가 많습니다. "
+                "발송량을 줄이거나 내용을 바꾼 뒤 다시 켜세요.")
+    return ""
+
+
+def send_report(user: str, password: str, report_to: str, subject: str, body: str) -> None:
+    try:
+        rep = EmailMessage(policy=email.policy.SMTP)
+        rep["From"] = Address(FROM_NAME, addr_spec=FROM_ADDR)
+        rep["To"] = report_to
+        rep["Subject"] = subject
+        rep["Date"] = format_datetime(dt.datetime.now(KST))
+        rep["Message-ID"] = make_msgid(domain=FROM_ADDR.split("@")[1])
+        rep.set_content(body)
+        m2 = Mailer(user, password)
+        m2.send(rep, report_to)
+        m2.close()
+    except Exception as e:  # noqa: BLE001
+        log(f"보고 메일 실패: {type(e).__name__}")
+
+
+def write_summary(text: str) -> None:
+    summary_file = os.environ.get("GITHUB_STEP_SUMMARY")
+    if summary_file:
+        with open(summary_file, "a", encoding="utf-8") as f:
+            f.write("## 제휴 제안 메일 발송 결과\n\n```\n" + text + "\n```\n")
 
 
 # ───────── 실행 ─────────
@@ -360,12 +442,31 @@ def main() -> None:
     sheet = Sheet(env("SHEET_API_URL"), env("SHEET_API_TOKEN"))
 
     # 1) 수신거부·반송 반영
+    found: list[dict] = []
     try:
         found = scan_mailbox(smtp_user, smtp_pass)
         added = sheet.suppress(found) if mode == "send" else 0
         log(f"수신거부·반송 확인: 찾은 {len(found)}건, 새로 등록 {added}건")
     except Exception as e:  # noqa: BLE001
         log(f"수신거부 확인은 건너뜀(발송은 계속): {type(e).__name__}")
+
+    # 1-2) 안전장치: 반송·수신거부 비율이 높으면 오늘은 보내지 않음
+    if os.environ.get("SAFETY_OFF", "").strip() != "1":
+        try:
+            halt = safety_check(found, count_sent(smtp_user, smtp_pass, SAFETY_WINDOW_DAYS))
+        except Exception as e:  # noqa: BLE001
+            halt = ""
+            log(f"안전장치 확인은 건너뜀(발송은 계속): {type(e).__name__}")
+        if halt:
+            body = (f"날짜: {today}\n오늘은 발송하지 않았습니다.\n\n멈춘 이유: {halt}\n\n"
+                    "계정 정지와 도메인 평판 하락을 막기 위한 자동 안전장치입니다.\n"
+                    "다음 날에도 비율이 내려가지 않으면 계속 멈춰 있습니다.\n"
+                    "그래도 보내려면 GitHub Variables 에 SAFETY_OFF=1 을 넣으세요(권장하지 않음).")
+            log(body.replace("\n", " | "))
+            if mode == "send":
+                send_report(smtp_user, smtp_pass, report_to, f"[자동발송 멈춤] {today} 안전장치 작동", body)
+            write_summary(body)
+            return
 
     # 2) 대상 받아오기
     limit = today_limit(today)
@@ -418,6 +519,9 @@ def main() -> None:
             if consecutive >= MAX_CONSECUTIVE_ERRORS * 3:
                 stop_reason = f"연속 실패가 많아 중단: {str(e)[:200]}"
                 break
+        if i >= 50 and fail / i > RUN_FAIL_LIMIT:
+            stop_reason = f"즉시 거절 비율 {fail / i:.0%} (기준 {RUN_FAIL_LIMIT:.0%} 초과)로 중단"
+            break
         if len(pending) >= RECORD_EVERY:
             sheet.record(pending)
             pending = []
@@ -439,24 +543,8 @@ def main() -> None:
     log(summary.replace("\n", " | "))
 
     # 4) 보고 메일
-    try:
-        rep = EmailMessage(policy=email.policy.SMTP)
-        rep["From"] = Address(FROM_NAME, addr_spec=FROM_ADDR)
-        rep["To"] = report_to
-        rep["Subject"] = f"[자동발송 보고] {today} 제휴 제안 메일 결과"
-        rep["Date"] = format_datetime(dt.datetime.now(KST))
-        rep["Message-ID"] = make_msgid(domain=FROM_ADDR.split("@")[1])
-        rep.set_content(summary)
-        m2 = Mailer(smtp_user, smtp_pass)
-        m2.send(rep, report_to)
-        m2.close()
-    except Exception as e:  # noqa: BLE001
-        log(f"보고 메일 실패: {type(e).__name__}")
-
-    summary_file = os.environ.get("GITHUB_STEP_SUMMARY")
-    if summary_file:
-        with open(summary_file, "a", encoding="utf-8") as f:
-            f.write("## 제휴 제안 메일 발송 결과\n\n```\n" + summary + "\n```\n")
+    send_report(smtp_user, smtp_pass, report_to, f"[자동발송 보고] {today} 제휴 제안 메일 결과", summary)
+    write_summary(summary)
     if stop_reason and ok == 0:
         sys.exit(1)
 
