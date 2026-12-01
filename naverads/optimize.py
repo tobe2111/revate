@@ -223,7 +223,7 @@ def efficiency_bids(api, cid: str, items: list[Item], s: Settings, diagnostics: 
 
 # ───────── 2. 예산 소진 ─────────
 def budget_exhaustion(campaigns: list[dict], hourly: dict[str, dict[str, dict]], yesterday_cost: dict[str, float],
-                      camp_verdict: dict[str, str], week_avg: dict[str, float] | None = None) -> list[dict]:
+                      camp_verdict: dict[str, str], week_avg: dict[str, float] | None = None, mode: str = "profit") -> list[dict]:
     """어제 예산이 저녁 전에 바닥난 캠페인. steady = 최근 7일 하루 평균도 예산의 80% 이상 (하루 반짝이 아니라 늘 모자람).
     자동 운영은 steady 인 것만 예산을 올림 — 휴일 하루 몰린 것으로 예산을 영영 올리지 않게."""
     out = []
@@ -239,8 +239,15 @@ def budget_exhaustion(campaigns: list[dict], hourly: dict[str, dict[str, dict]],
         spent = yesterday_cost.get(cid, 0)
         if spent >= budget * 0.9 and last < BUDGET_STOP_HOUR:
             v = camp_verdict.get(cid, "")
-            rec = ("이 캠페인은 이익이 나고 있어 하루 예산을 늘리는 것을 추천합니다." if v in ("증액", "유지")
-                   else "이익이 나지 않는 캠페인이라 예산을 늘리기보다 키워드부터 정리하세요.")
+            if mode == "efficiency":      # 이익을 모름 — 이익 · 손해를 말하지 않고 클릭 효율로
+                rec = ("클릭 효율이 괜찮은 캠페인이라 예산을 조금 늘리거나 아래 시간대 배분으로 저녁까지 돌리세요." if v in ("증액", "유지")
+                       else "비싼 클릭이 많은 캠페인이라 예산을 늘리기보다 입찰가 · 제외 키워드부터 정리하세요.")
+            elif mode == "leads":
+                rec = ("문의가 계정 평균 단가 안에서 나는 캠페인이라 하루 예산을 늘리는 것을 추천합니다." if v in ("증액", "유지")
+                       else "문의에 비해 광고비가 많이 드는 캠페인이라 예산을 늘리기보다 키워드부터 정리하세요.")
+            else:
+                rec = ("이 캠페인은 이익이 나고 있어 하루 예산을 늘리는 것을 추천합니다." if v in ("증액", "유지")
+                       else "이익이 나지 않는 캠페인이라 예산을 늘리기보다 키워드부터 정리하세요.")
             avg = (week_avg or {}).get(cid)
             steady = avg is not None and avg >= budget * BUDGET_STEADY_SHARE
             pace = pacing_plan(hourly[cid], last + 1)
