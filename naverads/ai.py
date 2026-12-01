@@ -93,7 +93,9 @@ SYSTEM = """당신은 한국 온라인 광고 대행사의 시니어 퍼포먼�
    - 어디: 실제 캠페인 · 광고그룹 · 키워드 · 검색어 이름을 그대로 (데이터에 있는 이름만).
    - 어떻게: 구체적인 값 (입찰가 몇 원으로, 하루 예산 얼마로, 몇 시~몇 시 낮추기, 어떤 키워드 추가 · 제외).
    - 근거: 데이터에 있는 숫자 하나 이상 (광고비 · 클릭 · 클릭률 · 클릭당 비용 · 순위 · 월간 검색수).
-   - 다룰 것 우선순위: 이상신호 > 세팅점검표의 할 일 > 손해 · 비싼 키워드 입찰가 > 제외 키워드 후보 > 새 키워드 후보 > 시간대 · 기기 > 광고 문구 · 확장소재.
+   - '실행계획'이 있으면 그 순서(기대 효과 큰 순)를 따르고, 줄 끝에 그 항목의 효과 문구(예: 한 달 약 OO원 절약 (어림))를 그대로 붙입니다.
+     확실도가 '낮음'인 항목은 '데이터가 아직 적어 시험 삼아'라고 덧붙입니다.
+   - 실행계획이 없을 때 다룰 것 우선순위: 이상신호 > 세팅점검표의 할 일 > 손해 · 비싼 키워드 입찰가 > 제외 키워드 후보 > 새 키워드 후보 > 시간대 · 기기 > 광고 문구 · 확장소재.
    - 새 키워드 후보 · 제외 키워드 후보가 있으면 각각 실제 단어를 2~4개씩 적습니다.
 3) 마지막 줄: '이번 주 가장 중요한 한 가지: …'
 
@@ -152,12 +154,13 @@ def _settings_payload(report: dict) -> dict:
     kws = [it for it in items if it.get("level") == "keyword"]
     judged = [it for it in kws if it.get("verdict") != "판단 보류"]
     tot = report.get("totals") or {}
-    out: dict = {"데이터충분도": {"기간일수": (report.get("period") or {}).get("days"), "총클릭": tot.get("clk"),
+    plan = [{k: p.get(k) for k in ("title", "why", "effect", "confidence", "how")} for p in (report.get("plan") or [])[:8]]
+    out: dict = {**({"실행계획": plan} if plan else {}), "데이터충분도": {"기간일수": (report.get("period") or {}).get("days"), "총클릭": tot.get("clk"),
                                 "판단된키워드수": len(judged), "판단보류키워드수": len(kws) - len(judged)}}
-    plan = [{k: r.get(k) for k in ("area", "title", "action")} for r in (report.get("setupPlan") or {}).get("items", [])
+    todo = [{k: r.get(k) for k in ("area", "title", "action")} for r in (report.get("setupPlan") or {}).get("items", [])
             if r.get("status") != "ok"]
-    if plan:
-        out["세팅점검표_할일"] = plan[:10]
+    if todo:
+        out["세팅점검표_할일"] = todo[:10]
     top = []
     for it in sorted(kws, key=lambda i: -i.get("cost", 0))[:15]:
         clk, imp, cost = it.get("clk", 0), it.get("imp", 0), it.get("cost", 0)

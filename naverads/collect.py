@@ -1015,4 +1015,9 @@ def build_report(api: NaverAds, client: dict, s: Settings, today: dt.date, *,
             rep["setupPlan"] = setup_plan(rep)
         except Exception as e:  # noqa: BLE001 — 점검표가 리포트를 막지 않게
             diagnostics.append(f"세팅 점검표 실패: {type(e).__name__}")
+        try:
+            from plan import build_plan
+            rep["plan"] = [{**p, "firstSeen": today.isoformat()} for p in build_plan(rep)]   # 홈페이지가 어제 것과 맞춰 '며칠째'를 이어 붙임
+        except Exception as e:  # noqa: BLE001 — 계획표가 리포트를 막지 않게
+            diagnostics.append(f"실행 계획표 실패: {type(e).__name__}")
     return rep
