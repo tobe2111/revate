@@ -31,6 +31,8 @@ LANDING_PAGES = 3         # AI 가 하루에 읽어 볼 랜딩 페이지 수
 EXT_IDEA_GROUPS = 3       # AI 확장소재 문구를 쓸 광고그룹 수
 AI_KW_GROUPS = 6          # AI 키워드 발굴에 보낼 잘 되는 광고그룹 수
 AI_KW_MIN_MONTHLY = 50    # 네이버 키워드 도구 월간 검색수(PC+모바일)가 이 이상인 제안만
+AI_KW_EST_CTR = 0.02      # 새 키워드 하루 광고비 어림에 쓰는 클릭률 (보수적으로 높게)
+AI_KW_FALLBACK_CPC = 500  # 그룹 클릭 단가를 모를 때
 BUDGET_WEEK = 7           # 예산이 '늘 모자란지' 볼 최근 일수
 SEARCH_TERM_DAYS = 3      # 검색어 보고서를 볼 최근 일수
 TABLE_LIMIT = 300         # 보고서에 담을 최대 줄 수 (광고비 큰 순)
@@ -407,7 +409,7 @@ def _extras(api, cid, s, result, daily, camp_name, group_names, product_items, t
                                       f" ({f['why']}) — 사람이 확인"})
     if terms:
         pos = positive_candidates(terms, [it.to_dict() for it in result["items"]], group_names)
-        pos = [p for p in pos if p["term"] not in ai_flag]
+        pos = [{**p, "costDays": SEARCH_TERM_DAYS} for p in pos if p["term"] not in ai_flag]   # cost 는 최근 며칠치 — 하루 광고비 어림에 씀
         if pos:
             out["positiveKeywords"] = pos
             insights.append({"type": "expand", "title": f"새 키워드로 등록해볼 검색어 {len(pos)}개",
@@ -549,8 +551,15 @@ def ai_keywords(api, cid, items, text_ads, brand, ai_flag) -> list[dict]:
         for r in api.related_keywords(cid, [c["keyword"] for c in cands[i:i + 5]]):
             vol[str(r.get("relKeyword", "")).replace(" ", "")] = to_num(r.get("monthlyPcQcCnt")) + to_num(r.get("monthlyMobileQcCnt"))
     meta = {g["adgroupId"]: g for g in picked}
+    # 등록하면 하루에 얼마나 쓸지 어림 (자동 운영의 광고비 한도용): 월 검색수/30 × 클릭률 2% × 그 그룹 평균 클릭 단가
+    cpc: dict[str, float] = {}
+    for gid in meta:
+        cost = sum(i.cost for i in items if i.adgroup_id == gid)
+        clk = sum(i.clk for i in items if i.adgroup_id == gid)
+        cpc[gid] = cost / clk if clk else AI_KW_FALLBACK_CPC
     out = [{"term": c["keyword"], "adgroupId": c["adgroupId"], "campaign": meta[c["adgroupId"]]["campaign"],
-            "adgroup": meta[c["adgroupId"]]["adgroup"], "clk": 0, "cost": 0, "source": "ai", "monthly": round(vol[c["keyword"]])}
+            "adgroup": meta[c["adgroupId"]]["adgroup"], "clk": 0, "cost": 0, "source": "ai", "monthly": round(vol[c["keyword"]]),
+            "estDaily": round(vol[c["keyword"]] / 30 * AI_KW_EST_CTR * cpc[c["adgroupId"]])}
            for c in cands if vol.get(c["keyword"], 0) >= AI_KW_MIN_MONTHLY]
     return sorted(out, key=lambda x: -x["monthly"])[:10]
 

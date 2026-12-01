@@ -22,6 +22,11 @@ on:
         description: "월말 보고서를 지금 만들 달 (예: 2026-11). 비워두면 매월 1일에만 자동으로 지난달"
         required: false
         default: ""
+      resend:
+        description: "오늘 이미 받은 고객에게도 다시 보내기 (보통은 끄고 — 못 받은 고객에게만 보냄)"
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: read
@@ -116,8 +121,8 @@ jobs:
         if: steps.done.outputs.cache-hit != 'true'
         env:
           ONLY: ${{ inputs.only }}
-          # 손으로 돌린 send 는 '오늘 이미 보낸 고객'도 다시 보냄 (예약 실행은 고객별 기록을 보고 건너뜀)
-          FORCE_RESEND: ${{ github.event_name == 'workflow_dispatch' && '1' || '' }}
+          # 'resend' 를 켠 손 실행만 오늘 이미 보낸 고객에게도 다시 보냄 (기본은 못 받은 고객에게만)
+          FORCE_RESEND: ${{ github.event_name == 'workflow_dispatch' && inputs.resend && '1' || '' }}
           MONTH: ${{ inputs.month }}
           NAVER_API_KEY: ${{ secrets.NAVER_API_KEY }}
           NAVER_SECRET_KEY: ${{ secrets.NAVER_SECRET_KEY }}
