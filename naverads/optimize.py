@@ -290,7 +290,28 @@ def assign_experiment(items: list[Item], client_id: str) -> dict | None:
 
 
 # ───────── 7. 과거 데이터 검증 (백테스트) ─────────
-def backtest(api, cid: str, items: list[Item], s: Settings, today: dt.date) -> dict | None:
+def sim_periods(today: dt.date) -> list[tuple[str, str]]:
+    """지난 10주를 14일씩 5토막 (오래된 것부터). 끝은 3일 전 — 전환이 늦게 잡히는 것 피함. backtest 와 sim_tune 이 함께 씀."""
+    end = today - dt.timedelta(days=3)
+    out = []
+    for k in range(SIM_PERIODS - 1, -1, -1):
+        until = end - dt.timedelta(days=SIM_DAYS * k)
+        out.append(((until - dt.timedelta(days=SIM_DAYS - 1)).isoformat(), until.isoformat()))
+    return out
+
+
+def fetch_periods(api, cid: str, items: list[Item], today: dt.date) -> list[dict] | None:
+    """5토막의 키워드 · 광고그룹 성과를 한 번만 받아 둠 (월요일에 같은 기간을 두 번 부르지 않게)."""
+    ids = [it.id for it in items if it.level in ("keyword", "adgroup")]
+    if not ids:
+        return None
+    try:
+        return [api.stats(cid, ids, a, b) for a, b in sim_periods(today)]
+    except NaverAdsError:
+        return None
+
+
+def backtest(api, cid: str, items: list[Item], s: Settings, today: dt.date, stats: list[dict] | None = None) -> dict | None:
     """'그때 이 기준으로 판정했다면 다음 2주에 맞았을까?' 를 두 구간에서 봅니다.
     - 중단 검토로 판정한 키워드가 다음 2주에도 손해였으면 적중
     - 증액으로 판정한 키워드가 다음 2주에도 손익분기 이상이었으면 적중
@@ -306,11 +327,14 @@ def backtest(api, cid: str, items: list[Item], s: Settings, today: dt.date) -> d
         out_since = out_until - dt.timedelta(days=13)
         v_until = out_since - dt.timedelta(days=1)
         v_since = v_until - dt.timedelta(days=13)
-        try:
-            vs = api.stats(cid, ids, v_since.isoformat(), v_until.isoformat())
-            os_ = api.stats(cid, ids, out_since.isoformat(), out_until.isoformat())
-        except NaverAdsError:
-            return None
+        if stats and len(stats) == SIM_PERIODS:     # 미리 받은 5토막: [-1]=최근 14일, [-2]=그 앞 … (기간이 같음)
+            vs, os_ = stats[-1 - k], stats[-k]
+        else:
+            try:
+                vs = api.stats(cid, ids, v_since.isoformat(), v_until.isoformat())
+                os_ = api.stats(cid, ids, out_since.isoformat(), out_until.isoformat())
+            except NaverAdsError:
+                return None
         stop = up = stop_ok = up_ok = 0
         for i in ids:
             if i not in vs or i not in os_:
@@ -352,36 +376,41 @@ SIM_PERIODS = 5
 SIM_UP = (1.1, 1.2, 1.3, 1.4, 1.5, 1.6)
 SIM_DOWN = (0.5, 0.55, 0.6, 0.65, 0.7, 0.75, 0.8, 0.85)
 SIM_MIN_JUDGED = 20       # 판정(중단 · 감액 · 증액)이 이만큼은 있어야 믿음
-SIM_MIN_GAIN = 10000      # 지금 기준보다 이만큼(원, 학습 기간 합계) 이상 나아야 바꿈
-SIM_HALF = 0.5            # 입찰 조정이 손익에 미치는 정도 (조정폭의 절반)
+SIM_MIN_GAIN = 30000      # 지금 기준보다 이만큼(원, 학습 6주 합계) 이상 나아야 바꿈
+SIM_MIN_GAIN_SHARE = 0.03 # … 그리고 학습 기간 광고비의 3% 이상
+SIM_MIN_HOLD = 10         # 검증(최근 2주)에서도 판정이 이만큼은 있어야
+SIM_MARGINAL = 0.7        # 입찰을 바꿀 때 늘거나 주는 광고비의 효율 = 평균 효율의 70% (수확 체감)
 
 
 def _sim_gain(verdict: str, outcome: Item, step: float) -> float:
+    """그 판정을 따랐을 때 결과 기간 이익이 얼마나 달라졌을까 (원).
+    r = 결과 기간의 손익분기 대비 효율. 늘리거나 줄이는 몫의 광고비는 평균보다 덜 효율적(×0.7)이라고 봄 —
+    그래서 증액은 효율이 손익분기의 1.43배를 넘어야 이득, 감액은 그 아래면 이득."""
+    if outcome.cost <= 0:
+        return 0.0
+    r = outcome.real_roas / outcome.be if outcome.be else 0.0
     if verdict == "중단 검토":
         return -outcome.profit
     if verdict == "감액":
-        return -SIM_HALF * step * outcome.profit
+        return step * outcome.cost * (1 - SIM_MARGINAL * r)
     if verdict == "증액":
-        return SIM_HALF * step * outcome.profit
+        return step * outcome.cost * (SIM_MARGINAL * r - 1)
     return 0.0
 
 
-def sim_tune(api, cid: str, items: list[Item], s: Settings, today: dt.date) -> dict | None:
+def sim_tune(api, cid: str, items: list[Item], s: Settings, today: dt.date, stats: list[dict] | None = None) -> dict | None:
     """지난 10주로 기준 후보를 시험. {"suggest": {upRatio, downRatio} 또는 None, ...} — 데이터가 모자라면 None."""
     import dataclasses
     base = {it.id: it for it in items if it.level in ("keyword", "adgroup")}
     if not base:
         return None
-    end = today - dt.timedelta(days=3)          # 전환이 늦게 잡히는 것 피함
-    periods = []
-    for k in range(SIM_PERIODS - 1, -1, -1):
-        until = end - dt.timedelta(days=SIM_DAYS * k)
-        periods.append(((until - dt.timedelta(days=SIM_DAYS - 1)).isoformat(), until.isoformat()))
-    try:
-        stats = [api.stats(cid, list(base), a, b) for a, b in periods]
-    except NaverAdsError:
+    periods = sim_periods(today)
+    if stats is None:
+        stats = fetch_periods(api, cid, items, today)
+    if not stats or len(stats) != SIM_PERIODS:
         return None
     outcome = [{i: _item_from(base[i], st[i], s) for i in base if i in st} for st in stats]
+    spend = sum(it.cost for k in range(1, SIM_PERIODS - 1) for it in outcome[k].values())   # 학습 결과 기간 광고비
 
     def score(u: float, d: float, pairs: range) -> tuple[float, int]:
         cand = dataclasses.replace(s, up_ratio=u, down_ratio=d)
@@ -404,6 +433,7 @@ def sim_tune(api, cid: str, items: list[Item], s: Settings, today: dt.date) -> d
     if judged < SIM_MIN_JUDGED:
         out["summary"] = f"과거 데이터 시뮬레이션: 판정할 키워드가 {judged}개뿐이라 기준을 그대로 둡니다 (최소 {SIM_MIN_JUDGED}개)."
         return out
+
     # 이익이 같으면 지금 기준에 가까운 쪽 (판정에 영향이 없는 기준은 움직이지 않게)
     def dist(c: tuple[float, float]) -> float:
         return abs(c[0] - cur[0]) / 0.1 + abs(c[1] - cur[1]) / 0.05
@@ -414,22 +444,35 @@ def sim_tune(api, cid: str, items: list[Item], s: Settings, today: dt.date) -> d
             if g > best_gain + 1e-6 or (abs(g - best_gain) <= 1e-6 and dist((u, d)) < dist(best)):
                 best, best_gain = (u, d), g
     out["best"] = {"upRatio": best[0], "downRatio": best[1], "gain": round(best_gain)}
-    if best == cur or best_gain - cur_gain < SIM_MIN_GAIN:
-        out["summary"] = "과거 데이터 시뮬레이션: 지금 기준이 이 광고주에게 가장 잘 맞습니다."
-        return out
-    # 고른 기준이 '보지 않은 최근 2주'에서도 지금보다 나아야 채택 — 채택해도 한 칸만 움직임
+
+    # 실제로 바꿀 값 = 고른 방향으로 한 칸. 그 '한 칸'이 학습 기간과 보지 않은 최근 2주 모두에서 나아야 채택
     def toward(c: float, b: float, stepv: float, lo: float, hi: float) -> float:
         return round(min(hi, max(lo, c + (stepv if b > c else -stepv if b < c else 0))), 2)
-    nxt = (toward(cur[0], best[0], 0.1, 1.1, 1.6), toward(cur[1], best[1], 0.05, 0.5, 0.85))
+    if best == cur:
+        out["summary"] = "과거 데이터 시뮬레이션: 지금 기준이 이 광고주에게 가장 잘 맞습니다."
+        return out
+    # 고른 방향으로 한 칸씩 가 보며, 판정이 실제로 달라져 이익이 충분히 나는 '가장 가까운' 기준을 씀
+    # (한 칸으로는 아무 판정도 안 바뀌면 다음 칸 — 필요한 만큼만 움직임)
+    need = max(SIM_MIN_GAIN, SIM_MIN_GAIN_SHARE * spend)
+    nxt, nxt_gain, c = cur, cur_gain, cur
+    while c != best:
+        c = (toward(c[0], best[0], 0.1, 1.1, 1.6), toward(c[1], best[1], 0.05, 0.5, 0.85))
+        g, _ = score(*c, learn)
+        if g - cur_gain >= need:
+            nxt, nxt_gain = c, g
+            break
+    if nxt == cur:
+        out["summary"] = "과거 데이터 시뮬레이션: 다른 기준과 차이가 작아 지금 기준을 그대로 둡니다."
+        return out
     h_cur, _ = score(*cur, hold)
-    h_new, h_n = score(*best, hold)
-    out["holdout"] = {"current": round(h_cur), "best": round(h_new), "judged": h_n}
-    if h_new <= h_cur:
-        out["summary"] = ("과거 데이터 시뮬레이션: 더 나은 기준 후보가 있었지만 최근 2주에서는 효과가 확인되지 않아 그대로 둡니다.")
+    h_new, h_n = score(*nxt, hold)
+    out["holdout"] = {"current": round(h_cur), "next": round(h_new), "judged": h_n}
+    if h_n < SIM_MIN_HOLD or h_new <= h_cur:
+        out["summary"] = "과거 데이터 시뮬레이션: 더 나은 기준 후보가 있었지만 최근 2주에서 확인되지 않아 그대로 둡니다."
         return out
     out["suggest"] = {"upRatio": nxt[0], "downRatio": nxt[1]}
     out["summary"] = (f"과거 데이터 시뮬레이션: 증액선 {cur[0]}→{nxt[0]}배 · 중단선 {cur[1]}→{nxt[1]}배로 바꾸면 "
-                      f"지난 기간 이익이 약 {won(best_gain - cur_gain)} 더 났을 것으로 계산돼 기준을 조정합니다.")
+                      f"지난 6주 이익이 약 {won(nxt_gain - cur_gain)} 더 났을 것으로 계산되고, 최근 2주에서도 확인돼 기준을 조정합니다.")
     return out
 
 

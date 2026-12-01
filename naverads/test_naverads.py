@@ -2586,8 +2586,29 @@ class SimTuneTest(unittest.TestCase):
         self.assertEqual(api.calls, 5)                               # 14일 × 5 기간
         self.assertGreaterEqual(out["judged"], 20)
         self.assertGreater(out["best"]["downRatio"], 0.7)           # 손익분기 80% 키워드가 계속 손해 → 중단선을 올림
-        self.assertEqual(out["suggest"], {"upRatio": 1.3, "downRatio": 0.75})   # 한 칸만
+        # 손익분기 80% 키워드를 실제로 '중단'으로 바꾸는 가장 가까운 기준 (0.75 로는 판정이 안 바뀜)
+        self.assertEqual(out["suggest"], {"upRatio": 1.3, "downRatio": 0.85})
         self.assertIn("시뮬레이션", out["summary"])
+
+    def test_does_not_drift_to_aggressive_raise_when_efficiency_is_moderate(self):
+        """효율이 손익분기의 1.2배인 키워드: 지금은 '유지'. 증액선을 낮춰 '증액'으로 바꾸면 수확 체감으로 손해 → 증액선을 안 낮춤."""
+        from optimize import _sim_gain
+        s = Settings(margin=25)
+        mid = evaluate(Item(id="k", name="k", level="keyword", clk=50, cost=10000, sales=48000), s)   # 손익분기의 1.2배
+        strong = evaluate(Item(id="k", name="k", level="keyword", clk=50, cost=10000, sales=64000), s)  # 1.6배
+        self.assertLess(_sim_gain("증액", mid, 0.2), 0)          # 더 써도 늘어나는 몫은 덜 효율적 → 손해
+        self.assertGreater(_sim_gain("증액", strong, 0.2), 0)
+        self.assertGreater(_sim_gain("감액", mid, 0.2), 0)       # 같은 이유로 조금 줄이면 이득
+
+    def test_backtest_reuses_prefetched_periods(self):
+        from optimize import backtest, fetch_periods
+        api = self._api()
+        items = self._items()
+        st = fetch_periods(api, "1", items, dt.date(2026, 12, 7))
+        n = api.calls
+        bt = backtest(api, "1", items, Settings(margin=25), dt.date(2026, 12, 7), stats=st)
+        self.assertEqual(api.calls, n)                              # 같은 기간을 다시 부르지 않음
+        self.assertEqual(bt["stopPrecision"], None if not bt["windows"][0]["stop"]["n"] else bt["stopPrecision"])
 
     def test_keeps_settings_when_too_little_data(self):
         from optimize import sim_tune

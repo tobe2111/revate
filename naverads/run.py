@@ -162,6 +162,7 @@ def main() -> None:
 
     dash = None
     configs: dict[str, dict] = {}
+    manual_ids: set[str] = set()     # 홈페이지에서 직접 추가한 계정 (대행사 키로 못 열 수도 있음)
     if mode != "dry-run":
         dash = Dashboard(env("DASHBOARD_URL"), env("DASHBOARD_TOKEN"))
         res = dash.sync_clients(clients) or {}
@@ -170,6 +171,7 @@ def main() -> None:
         # 홈페이지 '고객 추가'로 손으로 넣은 광고 계정 — 네이버 목록에 안 떠도, 발송을 켰고 대행사 키가 있으면 그 키로 봄
         known = {c["id"] for c in clients}
         manual = [cid for cid, conf in configs.items() if conf.get("enabled") and cid not in known and cid.isdigit()]
+        manual_ids.update(manual)
         if manual and accounts.has_default:
             clients += [{"id": cid, "name": configs[cid].get("name") or cid, "loginId": ""} for cid in manual]
             log(f"직접 추가한 광고 계정 {len(manual)}곳도 대행사 키로 봅니다")
@@ -209,6 +211,17 @@ def main() -> None:
         if mode == "send" and not force and conf.get("sentOn") == today.isoformat():
             # 앞 실행이 도중에 멈춰 예비 실행이 다시 돌 때 두 번 안 가게. 다만 month 칸으로 월말 보고서를 다시 만들라고 했으면 그것만 함
             line = f"{n}번째: 오늘 이미 보냄 — 건너뜀"
+            if dash and os.environ.get("BACKTEST") in ("1", "true"):      # 손으로 learn 을 켠 실행 — 메일 없이 학습만
+                try:
+                    lapi = accounts.api_for(client["id"])
+                    lapi.deadline = time.time() + CLIENT_BUDGET_S
+                    lrep = build_report(lapi, client, Settings.from_dict(conf), today, use_ai=False, backtest_today=True)
+                    if apply_sim_tune(dash, client["id"], conf, lrep.get("simTune")):
+                        line += " · 학습으로 기준 조정"
+                    else:
+                        line += " · 학습 (기준 그대로)"
+                except Exception as e:  # noqa: BLE001
+                    line += f" · 학습 실패({type(e).__name__})"
             if month and os.environ.get("MONTH", "").strip():
                 try:
                     mapi = accounts.api_for(client["id"])
@@ -319,6 +332,10 @@ def main() -> None:
             log(f"{n}번째: 실패 {type(e).__name__}")
             # 공개 저장소 로그라 오류 내용(네이버 응답 본문에 계정·ID 가 들어 있을 수 있음)은 남기지 않음
             status = getattr(e, "status", "")
+            if client["id"] in manual_ids and status in (401, 403):
+                # 직접 추가한 계정을 대행사 키로 열 수 없음 — 매일 실패로 세어 예비 실행을 반복시키지 않게 '건너뜀'으로
+                results.append(f"{n}번째: 건너뜀 — 대행사 키로 열 수 없는 계정 (그 계정 주인이 만든 키를 고객 설정에 넣어 주세요)")
+                continue
             results.append(f"{n}번째: 실패 ({type(e).__name__}{f' {status}' if status else ''})")
             failed += 1
 
