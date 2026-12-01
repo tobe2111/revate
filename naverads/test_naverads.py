@@ -2838,3 +2838,18 @@ class NumcheckKoreanTest(unittest.TestCase):
         self.assertEqual(len(calls), 2)
         self.assertIn("148,170원", out)
         self.assertNotIn("999,999", out)
+
+
+class EfficiencyGroupBaselineTest(unittest.TestCase):
+    def test_generic_keywords_compared_within_their_group_not_against_cheap_brand(self):
+        from analyze import judge_efficiency
+        s = Settings(min_clicks=10)
+        def kw(i, g, clk, imp, cost):
+            return Item(id=f"k{i}", name=f"k{i}", level="keyword", adgroup_id=g, clk=clk, imp=imp, cost=cost)
+        brand = [kw(i, "brand", 200, 2000, 200 * 50) for i in range(3)]                # 클릭당 50원
+        generic = [kw(10, "gen", 50, 2000, 50 * 400), kw(11, "gen", 50, 2000, 50 * 420), kw(12, "gen", 50, 2100, 50 * 900)]
+        judge_efficiency(brand + generic, s)
+        v = {it.id: it.verdict for it in brand + generic}
+        self.assertEqual(v["k10"], "유지")               # 계정 평균(싼 브랜드 포함)으로는 '비쌈'이지만 같은 그룹 안에서는 보통
+        self.assertEqual(v["k12"], "감액")               # 같은 그룹 평균보다 1.5배 넘게 비싸고 클릭률도 낮음
+        self.assertIn("같은 그룹", generic[2].note)
