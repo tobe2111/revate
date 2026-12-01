@@ -225,13 +225,51 @@ def budget_exhaustion(campaigns: list[dict], hourly: dict[str, dict[str, dict]],
                    else "이익이 나지 않는 캠페인이라 예산을 늘리기보다 키워드부터 정리하세요.")
             avg = (week_avg or {}).get(cid)
             steady = avg is not None and avg >= budget * BUDGET_STEADY_SHARE
+            pace = pacing_plan(hourly[cid], last + 1)
             out.append({"campaignId": cid, "campaign": c.get("name", ""), "budget": round(budget),
                         "spent": round(spent), "stopHour": last + 1, "verdict": v, "steady": steady,
                         "weekAvg": round(avg) if avg is not None else None,
                         "title": f"'{c.get('name', '')}' 예산이 {last + 1}시쯤 바닥남",
                         "detail": f"하루 예산 {won(budget)} 중 {won(spent)} 사용 후 {last + 1}시 이후 광고가 꺼졌습니다. "
-                                  f"저녁 시간 손님을 놓치고 있습니다. {rec}"})
+                                  f"저녁 시간 손님을 놓치고 있습니다. {rec}" + (f" {pace['text']}" if pace else ""),
+                        **({"pacing": pace} if pace else {})})
     return out
+
+
+PACE_CPC = 1.3             # 평균보다 클릭 단가가 이만큼 비싼 4시간 묶음을 줄일 후보로
+PACE_WEIGHT = 50           # 줄일 시간대에 권하는 입찰 가중치(%)
+
+
+def pacing_plan(hours: dict[str, dict], stop_hour: int) -> dict | None:
+    """예산이 저녁 전에 바닥나는 캠페인 — 같은 예산으로 늦게까지 돌게 하는 시간대 배분안.
+    멈추기 전 시간을 4시간씩 묶어, 클릭 단가가 가장 비싼 묶음(없으면 새벽 0~5시)의 입찰 가중치를 50%로 낮추면
+    그 시간에 쓰던 돈의 절반쯤이 남아 저녁까지 광고가 돔. 몇 시간 더 도는지는 지금 시간당 광고비로 어림."""
+    rows = {int(to_num(h)): (to_num(v.get("salesAmt")), to_num(v.get("clkCnt"))) for h, v in hours.items()}
+    run = {h: x for h, x in rows.items() if h < stop_hour and x[0] > 0}
+    if not run:
+        return None
+    cost, clk = sum(c for c, _ in run.values()), sum(k for _, k in run.values())
+    if cost <= 0:
+        return None
+    avg = cost / clk if clk else 0
+    blocks = []
+    for b in range(0, stop_hour, 4):
+        hs = [h for h in run if b <= h < b + 4]
+        c, k = sum(run[h][0] for h in hs), sum(run[h][1] for h in hs)
+        if c > 0:
+            blocks.append((b, c, k))
+    pricey = [x for x in blocks if x[2] and avg and x[1] / x[2] >= avg * PACE_CPC and x[1] / cost >= 0.08]
+    pick = max(pricey, key=lambda x: x[1] / x[2]) if pricey else next((x for x in blocks if x[0] == 0 and x[1] / cost >= 0.08), None)
+    if not pick:
+        return None
+    b, c, k = pick
+    freed = c * (1 - PACE_WEIGHT / 100)
+    per_hour = cost / max(1, len(run))
+    more = freed / per_hour if per_hour else 0
+    why = f"클릭 1번에 {won(c / k)} (평균 {won(avg)})으로 비싼" if pricey else "손님이 적은 새벽"
+    return {"from": b, "to": b + 3, "weight": PACE_WEIGHT, "freed": round(freed), "moreHours": round(more, 1),
+            "text": f"시간대 배분안: {why} {b}~{b + 3}시에 {won(c)}를 씁니다. 이 시간 입찰 가중치를 {PACE_WEIGHT}%로 낮추면 "
+                    f"하루 약 {won(freed)}이 남아 저녁에 약 {more:.0f}시간 더 광고가 돕니다 (같은 예산)."}
 
 
 # ───────── 2-1. 예산 옮기기 ─────────

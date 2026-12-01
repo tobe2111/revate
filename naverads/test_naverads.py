@@ -3604,3 +3604,22 @@ class ShapeProbeTest(unittest.TestCase):
         out = shape_probe(Api(), "1", [Item(id="k", name="a", level="keyword", adgroup_id="grp-1", cost=10)])
         self.assertEqual(out, ["모양 TIME_WEEKLY_TARGET target={mon:[{hour:int,weight:int}]}", "모양 확장소재 HEADLINE adExtension={headline:str}"])
         self.assertNotIn("비밀", " ".join(out))                          # 값은 남기지 않음
+
+
+class PacingTest(unittest.TestCase):
+    def test_pricey_morning_block_gets_lowered_so_budget_lasts(self):
+        from optimize import pacing_plan
+        hours = {str(h): {"salesAmt": 3000, "clkCnt": 10} for h in range(0, 18)}
+        for h in (8, 9, 10, 11):
+            hours[str(h)] = {"salesAmt": 9000, "clkCnt": 10}             # 아침 4시간이 클릭당 900원 — 평균의 2배 넘음
+        p = pacing_plan(hours, 18)
+        self.assertEqual((p["from"], p["to"], p["weight"]), (8, 11, 50))
+        self.assertEqual(p["freed"], 18000)
+        self.assertIn("8~11시", p["text"])
+
+    def test_falls_back_to_night_when_no_pricey_block(self):
+        from optimize import pacing_plan
+        hours = {str(h): {"salesAmt": 3000, "clkCnt": 10} for h in range(0, 16)}
+        p = pacing_plan(hours, 16)
+        self.assertEqual(p["from"], 0)
+        self.assertIn("새벽", p["text"])
