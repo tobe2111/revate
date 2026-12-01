@@ -114,6 +114,8 @@ def optimize_bids(api, cid: str, items: list[Item], s: Settings, diagnostics: li
             up = best["bid"] > it.bid
             if not up and brand_guard(it):
                 continue
+            if up and s.target_roas and it.real_roas < s.target_roas / 100:
+                continue                # 고객이 정한 목표 ROAS 아래인 키워드는 '더 남는다'는 예상이 있어도 올리지 않음
             notes = []
             if not up and it.verdict in ("증액", "유지") and it.profit >= 0 and not leads:
                 notes.append("이익은 나지만 입찰가를 낮추면 더 남음")

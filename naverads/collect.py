@@ -8,7 +8,7 @@ import json
 from alerts import find_alerts
 from ai import (classify_search_terms, explain_alert, extension_ideas, suggest_ad_copy,
                 suggest_keywords)
-from analyze import (TARGET_CPC_SHARE, Item, bid_in_range, Settings, analyze, evaluate, judge_efficiency, rule_summary, shrink_and_judge,
+from analyze import (TARGET_CPC_SHARE, Item, bid_in_range, Settings, analyze, evaluate, judge_efficiency, rule_summary, set_verdict, shrink_and_judge,
                      verdict_summary, won)
 from insights import (winning_ads, breakdown_rows, low_ctr_ads, negative_candidates, parse_search_terms,
                       segment_insights, weekday_rows, hour_blocks)
@@ -284,6 +284,10 @@ def suggest_bids(api: NaverAds, cid: str, items: list[Item], s: Settings) -> Non
             cur_cpc = it.cost / it.clk
             target = vpc * s.cpc_share
             f = target / cur_cpc
+            if it.verdict == "증액" and f < 1.0:
+                # 목표 클릭 단가가 지금보다 낮으면 올릴 근거가 없음 — 예전엔 그래도 최소 +5% 올렸음
+                set_verdict(it, "유지", s, "보정한 판단은 '증액'이지만 남는 돈 기준 목표 클릭 단가가 지금보다 낮아 올리지 않음")
+                continue
             f = max(0.7, min(0.95, f)) if it.verdict == "감액" else max(1.05, min(1.3, f))
             it.suggested_bid = bid_in_range(it.bid, f)
             it.note = (it.note + " · " if it.note else "") + (
@@ -738,6 +742,12 @@ def mark_brand(items, brand: str) -> None:
     for it in items:
         if it.level == "keyword" and core in it.name.replace(" ", "").lower():
             it.extra["brand"] = True
+            # 이미 1~2위 밖인 업체명 키워드의 '감액'(규칙 · 순위 줄이기)은 '유지'로 — 내 이름 검색을 경쟁사에 내주지 않게
+            if it.verdict == "감액" and it.rank and it.rank > 1.5:
+                it.verdict = "유지"
+                it.suggested_bid = 0
+                it.action = "입찰가 유지 (업체명 키워드 — 1위 지키기)"
+                it.note = (it.note + " · " if it.note else "") + f"업체명 키워드라 평균 {it.rank:.1f}위에서 더 내리지 않음"
 
 
 def landing_order(urls: list[str], by_group: list[tuple[str, str]], items) -> tuple[list[str], dict[str, list[str]]]:
@@ -1010,10 +1020,12 @@ def build_report(api: NaverAds, client: dict, s: Settings, today: dt.date, *,
     if leads:
         try:
             from leads import apply_leads
-            lead_info = apply_leads(items, leads(d(since), d(until)), s.lead_value, s.margin)
+            lead_info = apply_leads(items, leads(d(since), d(until)), s.lead_value, s.margin, vat=s.vat)
         except Exception as e:  # noqa: BLE001 — 문의 추적이 리포트를 막지 않게
             diagnostics.append(f"문의 추적 읽기 실패: {type(e).__name__}")
     result = analyze(items, s)
+    if result["mode"] == "efficiency" and any(it.conv > 0 for it in items):
+        diagnostics.append("전환 건수는 잡히는데 매출 금액이 0 — 이익을 못 재 클릭 효율로 판단함. 전환 스크립트에 금액(value)을 넣어야 이익 판단이 됨")
     lead_mode = bool(lead_info and lead_info["used"] and lead_info["implied"] and result["mode"] == "profit")
     if lead_mode:
         result["mode"] = "leads"
