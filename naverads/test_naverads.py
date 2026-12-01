@@ -2956,3 +2956,124 @@ class TargetRoasTest(unittest.TestCase):
         self.assertEqual(Settings.from_dict({"targetRoas": 500}).target_roas, 500)
         none = Settings(margin=40, min_clicks=10)
         self.assertEqual(evaluate(Item(id="k", name="k", level="keyword", clk=50, cost=100000, sales=300000), none).verdict, "유지")
+
+
+class LeadTrackingTest(unittest.TestCase):
+    """우리 문의 추적(홈페이지 코드)의 키워드별 문의 → 판단."""
+
+    @staticmethod
+    def kw(id_, name, clk, cost, gid="grp-1"):
+        return Item(id=id_, name=name, level="keyword", campaign="c", adgroup="g", clk=clk, cost=cost, imp=clk * 20,
+                    campaign_id="cmp-1", adgroup_id=gid)
+
+    def data(self, rows):
+        return {"installed": True, "lastSeen": "2026-11-30T01:00:00Z",
+                "total": {"visits": 100, "adVisits": 90, "leads": sum(r["leads"] for r in rows), "adLeads": sum(r["leads"] for r in rows),
+                          "byType": {"call": 5, "form": 7}},
+                "keywords": rows, "queries": [{"q": "신촌 만화카페", "visits": 10, "leads": 3}],
+                "daily": [{"date": "2026-11-29", "visits": 10, "leads": 2, "adLeads": 2}]}
+
+    def items(self):
+        return [self.kw("nkw-cheap", "신촌 만화카페", 200, 100000), self.kw("nkw-dear", "만화카페", 300, 300000),
+                self.kw("nkw-zero", "만화책", 250, 150000), self.kw("nkw-x", "보드게임 카페", 5, 3000)]
+
+    def test_implied_value_judges_keywords_by_cost_per_lead(self):
+        from leads import apply_leads
+        items = self.items()
+        info = apply_leads(items, self.data([
+            {"id": "nkw-cheap", "adgroupId": "grp-1", "name": "신촌 만화카페", "visits": 50, "leads": 10, "value": 0},
+            {"id": "", "adgroupId": "grp-1", "name": "만화 카페", "visits": 40, "leads": 2, "value": 0},   # ID 없음 → 글자로 붙임
+            {"id": "nkw-gone", "name": "없는 키워드", "visits": 3, "leads": 1, "value": 0}]), 0, 25)
+        self.assertTrue(info["used"] and info["implied"])
+        self.assertEqual((info["matched"], info["unmatched"]), (12, 1))
+        self.assertEqual(items[1].extra["leads"], 2)
+        self.assertEqual(items[0].extra["cpl"], 10000)
+        r = analyze(items, Settings(margin=25))
+        v = {it.id: it.verdict for it in r["items"]}
+        self.assertEqual(v["nkw-cheap"], "증액")       # 평균보다 문의를 싸게 받음
+        self.assertIn(v["nkw-dear"], ("감액", "중단 검토"))
+        self.assertIn(v["nkw-zero"], ("감액", "중단 검토"))   # 클릭 250번에 문의 0
+        self.assertEqual(v["nkw-x"], "판단 보류")
+
+    def test_known_lead_value_gives_real_profit(self):
+        from leads import apply_leads
+        items = self.items()
+        info = apply_leads(items, self.data([{"id": "nkw-cheap", "name": "신촌 만화카페", "visits": 50, "leads": 10, "value": 0}]), 50000, 25)
+        self.assertTrue(info["used"])
+        self.assertFalse(info["implied"])
+        self.assertEqual(items[0].sales, 500000)
+
+    def test_few_leads_or_naver_tracking_only_attach_numbers(self):
+        from leads import apply_leads
+        items = self.items()
+        info = apply_leads(items, self.data([{"id": "nkw-cheap", "name": "x", "visits": 5, "leads": 2, "value": 0}]), 0, 25)
+        self.assertFalse(info["used"])
+        self.assertIn("적습니다", info["note"])
+        self.assertEqual(items[0].conv, 0)
+        self.assertEqual(items[0].extra["leads"], 2)
+        items = self.items()
+        items[0].conv, items[0].sales = 3, 90000      # 네이버 전환 추적이 있는 계정
+        info = apply_leads(items, self.data([{"id": "nkw-dear", "name": "x", "visits": 5, "leads": 9, "value": 0}]), 0, 25)
+        self.assertFalse(info["used"])
+        self.assertTrue(info["naverConv"])
+        self.assertEqual(items[1].sales, 0)
+        self.assertIsNone(apply_leads(items, {"installed": False}, 0, 25))
+
+    def test_build_report_uses_leads_when_naver_has_no_conversions(self):
+        class NoConv(FakeAPI):
+            def get(self, path, customer_id=None, **params):
+                res = super().get(path, customer_id, **params)
+                if path == "/stats":
+                    for row in res.get("data", []):
+                        for k in ("ccnt", "convAmt"):
+                            row.pop(k, None)
+                        for sub in row.get("breakdowns", []):
+                            sub["ccnt"] = sub["convAmt"] = 0
+                return res
+        asked = []
+
+        def fetch(since, until):
+            asked.append((since, until))
+            return self.data([{"id": "kw-good", "name": "유어팀 텀블러", "visits": 80, "leads": 12, "value": 0},
+                              {"id": "kw-bad", "name": "텀블러", "visits": 90, "leads": 1, "value": 0}])
+        rep = build_report(NoConv(), {"id": "1", "name": "샵"}, Settings(), dt.date(2026, 11, 30), leads=fetch)
+        self.assertEqual(rep["mode"], "leads")
+        self.assertEqual(asked[0][0], rep["period"]["since"])
+        self.assertEqual(rep["totals"]["profit"], 0)
+        self.assertEqual(rep["lossCost"], 0)
+        self.assertTrue(rep["leads"]["used"])
+        self.assertIn("문의", rep["summary"][0])
+        good = next(i for i in rep["items"] if i["id"] == "kw-good")
+        self.assertEqual(good["leads"], 12)
+        self.assertEqual(good["verdict"], "증액")
+        self.assertIn("leads", rep["daily"][-1])
+        self.assertFalse(any(i.get("type") == "tracking" for i in rep.get("insights", [])))
+        html = build_html(rep, "https://x", ["a"])
+        self.assertIn("광고로 온 문의", html)
+        self.assertNotIn("실제 남은 돈", build_text(rep, "https://x", ["a"]))
+        from ai import _payload
+        p = _payload(rep)
+        self.assertIn("문의 추적", p["판단방식"])
+        self.assertFalse(any("sales" in x for v in p.values() if isinstance(v, list) for x in v if isinstance(x, dict) and "verdict" in x))
+
+    def test_failed_lead_fetch_does_not_break_report(self):
+        def boom(a, b):
+            raise RuntimeError("down")
+        rep = build_report(FakeAPI(), {"id": "1", "name": "샵"}, Settings(), dt.date(2026, 11, 30), leads=boom)
+        self.assertIn("문의 추적 읽기 실패: RuntimeError", rep["diagnostics"])
+        self.assertEqual(rep["mode"], "profit")
+
+    def test_settings_lead_value(self):
+        self.assertEqual(Settings.from_dict({"leadValue": 30000}).lead_value, 30000)
+        self.assertEqual(Settings.from_dict({"leadValue": -5}).lead_value, 0)
+
+
+class LeadSetupPlanTest(unittest.TestCase):
+    def test_scorecard_counts_our_lead_tracking(self):
+        from setup_plan import setup_plan
+        base = {"mode": "leads", "items": [], "insights": [], "campaigns": [], "totals": {"cost": 0, "clk": 0}}
+        row = lambda rep: next(r for r in setup_plan(rep)["items"] if r["area"] == "전환 추적")
+        self.assertEqual(row({**base, "leads": {"used": True, "implied": True, "installed": True}})["status"], "ok")
+        r = row({**base, "mode": "efficiency", "leads": {"used": False, "installed": True, "note": "자동 추적 URL 파라미터"}})
+        self.assertEqual(r["status"], "todo")
+        self.assertIn("문의 추적 코드는 붙었지만", r["title"])

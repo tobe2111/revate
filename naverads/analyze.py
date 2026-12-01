@@ -37,6 +37,7 @@ class Settings:
     step: float = 0.2          # 증액·감액 추천 폭
     refund: float = 0.0        # 반품·취소로 사라지는 매출 비율 % (스마트스토어 연결 시 자동)
     target_roas: float = 0.0   # 고객이 원하는 목표 ROAS % (실제 ROAS 기준, 0 = 없음 — 손익분기로만 판단)
+    lead_value: float = 0.0    # 문의 1건 가치(원) — 우리 문의 추적을 쓸 때. 0 = 모름 (문의당 비용으로 키워드끼리 비교)
     conv_basis: str = "purchase"   # all | purchase | purchase_direct (전환 상세 보고서가 있을 때)
     product_margins: dict = field(default_factory=dict)   # 상품명 → 마진 % (마진 계산기에서 가져옴)
     prior_clicks: int = 40     # 통계 보정 세기: 클릭이 이만큼일 때 내 성과와 그룹 평균을 반반 믿음
@@ -92,6 +93,7 @@ class Settings:
             experiment=bool(d.get("experiment", False)),
             goal="growth" if d.get("goal") == "growth" else "profit",
             target_roas=f("targetRoas", 0.0, float, 0, 5000),
+            lead_value=f("leadValue", 0.0, float, 0, 100_000_000),
         )
 
     @property
@@ -149,7 +151,7 @@ class Item:
             "rank": round(self.rank, 1), "bid": round(self.bid),
             "campaignId": self.campaign_id, "adgroupId": self.adgroup_id, "useGroupBid": self.use_group_bid,
             "suggestedBid": round(self.suggested_bid),
-            **{k: self.extra[k] for k in ("rawRoas", "qi", "maxCpc", "experiment", "intent") if self.extra.get(k) is not None},
+            **{k: self.extra[k] for k in ("rawRoas", "qi", "maxCpc", "experiment", "intent", "leads", "cpl") if self.extra.get(k) is not None},
             "verdict": self.verdict, "action": self.action, "note": self.note,
         }
 
@@ -369,7 +371,7 @@ def verdict_summary(items: list[Item], s: Settings, mode: str) -> dict:
         b["count"] += 1
         b["cost"] += it.cost
         b["profit"] += it.profit
-    loss_cost = 0 if mode == "efficiency" else sum(it.cost for it in items if it.profit < 0)
+    loss_cost = 0 if mode in ("efficiency", "leads") else sum(it.cost for it in items if it.profit < 0)
     saving = by_verdict["중단 검토"]["cost"] + by_verdict["감액"]["cost"] * s.step
     return {"byVerdict": {k: {"count": v["count"], "cost": round(v["cost"]), "profit": round(v["profit"])}
                           for k, v in by_verdict.items()},

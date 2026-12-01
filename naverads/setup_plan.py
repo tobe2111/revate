@@ -38,8 +38,15 @@ def setup_plan(report: dict) -> dict:
         rows.append({"area": area, "status": status, "title": title, "action": action, "auto": auto, "impact": impact})
 
     # 1) 전환 추적 — 이게 없으면 '돈 버는 키워드 키우기 · 손해 키워드 줄이기'를 못 함
-    if profit_mode:
+    li = report.get("leads") or {}
+    if profit_mode and not li.get("used"):
         add("전환 추적", "ok", "구매 · 예약이 잡히고 있어 이익 기준으로 판단합니다")
+    elif li.get("used"):
+        add("전환 추적", "ok", "홈페이지 문의 추적이 돌고 있어 키워드별 문의 수로 판단합니다"
+            + (" (문의 1건 가치를 알려 주면 이익까지 계산)" if li.get("implied") else ""))
+    elif li.get("installed"):
+        add("전환 추적", "todo", "홈페이지 문의 추적 코드는 붙었지만 아직 판단에 쓸 만큼 쌓이지 않았습니다",
+            li.get("note") or "", impact=4)
     else:
         add("전환 추적", "todo", "전환 추적이 없어 이익을 못 잽니다 (클릭 효율로만 판단)",
             ("매장형: 전화번호 확장소재 + 네이버 예약 · 플레이스 연결로 전화 · 예약을 전환으로 잡으세요. "
