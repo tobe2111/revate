@@ -19,6 +19,13 @@ import urllib.parse
 from pathlib import Path
 from unittest import mock
 
+# GitHub 실행 환경의 설정값(홈페이지 주소 · 연동 키 · AI 연결 번호 · 실행 종류 등)이 테스트에 섞이면
+# 테스트가 진짜 홈페이지 · AI 를 부르고, 로컬에선 통과하는데 GitHub 에서만 실패한다. 테스트는 늘 빈 환경에서.
+for _k in [k for k in os.environ if k.startswith(("NAVER_", "DASHBOARD_", "ANTHROPIC_", "ACTIONS_ID_TOKEN_", "SMTP_",
+                                                   "META_", "GOOGLE_ADS_", "SMARTSTORE"))] + [
+        "REPORT_TO", "MODE", "ONLY", "MONTH", "MONTHLY", "BACKTEST", "FORCE_RESEND", "SHARD", "SHARDS", "AI_MODEL"]:
+    os.environ.pop(_k, None)
+
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from alerts import find_alerts                                        # noqa: E402
@@ -2629,3 +2636,22 @@ class SimTuneTest(unittest.TestCase):
         conf2 = {"tuning": {"downRatio": 0.6, "basis": {"scope": "이 고객사", "n": 9}}}
         self.assertFalse(run.apply_sim_tune(dash, "1", conf2, sim))
         self.assertEqual(len(saved), 1)
+
+
+class NothingEnabledTest(unittest.TestCase):
+    def test_no_enabled_accounts_is_not_an_error(self):
+        from accounts import nothing_enabled
+        self.assertTrue(nothing_enabled({}, [], ""))
+        self.assertFalse(nothing_enabled({}, [], "홈페이지에 저장한 계정 키를 못 가져옴 (HTTP 401)"))   # 연결 실패는 오류
+        self.assertFalse(nothing_enabled({"NAVER_API_KEY": "k"}, [], ""))
+        self.assertFalse(nothing_enabled({}, [{"customerId": "1"}], ""))
+
+    def test_http_status_in_note(self):
+        import urllib.error
+        from accounts import dashboard_accounts
+        def boom(*a, **k):
+            raise urllib.error.HTTPError("u", 401, "x", {}, None)
+        with mock.patch("urllib.request.urlopen", boom):
+            _, note = dashboard_accounts({"DASHBOARD_URL": "https://s", "DASHBOARD_TOKEN": "t"})
+        self.assertIn("HTTP 401", note)
+        self.assertIn("새로 발급", note)

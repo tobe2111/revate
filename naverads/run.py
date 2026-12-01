@@ -43,7 +43,7 @@ from collect import PERIOD_DAYS, add_baseline, build_monthly, build_report, prev
 from mailer import (Mailer, build_html, build_monthly_html, build_monthly_text,  # noqa: E402
                     build_text, message)
 from naver_api import NaverAds, NaverAdsError      # noqa: E402
-from accounts import dashboard_accounts, load_accounts   # noqa: E402
+from accounts import dashboard_accounts, load_accounts, nothing_enabled   # noqa: E402
 
 KST = dt.timezone(dt.timedelta(hours=9))
 CLIENT_BUDGET_S = 20 * 60  # 고객 한 곳에 쓸 수 있는 시간 (넘으면 그 고객만 실패로 두고 다음 고객으로)
@@ -151,6 +151,13 @@ def main() -> None:
     web_accounts, web_note = dashboard_accounts()
     if web_note:
         log(web_note)
+    if nothing_enabled(os.environ, web_accounts, web_note):
+        msg = "발송 켜진 광고 계정이 아직 없습니다 — 홈페이지 광고 화면에서 고객의 '리포트 · 메일 발송'을 켜 주세요. (할 일 없음)"
+        log(msg)
+        if os.environ.get("GITHUB_STEP_SUMMARY"):
+            with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as f:
+                f.write(msg + "\n")
+        return
     try:
         accounts = load_accounts(make=NaverAds, extra=web_accounts)
     except NaverAdsError as e:
