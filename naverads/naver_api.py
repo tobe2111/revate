@@ -211,6 +211,20 @@ class NaverAds:
                     out[kid] = to_num(e.get("bid"))
         return out
 
+    def position_bids_kw(self, cid: str, targets: dict[str, int], device: str = "MOBILE", chunk: int = 50) -> dict[str, float]:
+        """아직 등록 안 한 키워드(글자)의 순위별 예상 입찰가. {키워드: 순위} → {키워드: 입찰가}.
+        POST /estimate/average-position-bid/keyword (id 판과 같은 모양, key 가 키워드 글자)"""
+        out: dict[str, float] = {}
+        items = [{"key": k, "position": int(p)} for k, p in targets.items()]
+        for i in range(0, len(items), chunk):
+            res = self.request("POST", "/estimate/average-position-bid/keyword", cid,
+                               body={"device": device, "items": items[i:i + chunk]}) or {}
+            for e in res.get("estimate", []):
+                k = e.get("keyword") or e.get("key")
+                if k and to_num(e.get("bid")) > 0:
+                    out[k] = to_num(e.get("bid"))
+        return out
+
     def ad_extensions(self, cid: str, adgroup_id: str) -> list[dict]:
         """광고그룹에 붙은 확장소재(이미지 · 서브링크 · 가격 · 홍보문구 · 전화 등). 읽기만."""
         return self.get("/ncc/ad-extensions", cid, ownerId=adgroup_id) or []

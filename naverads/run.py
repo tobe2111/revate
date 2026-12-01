@@ -269,7 +269,18 @@ def main() -> None:
                     report.setdefault("diagnostics", []).append("서비스 전 기준값 조회 실패")
             report.pop("_campaign_ids", None)
             apply_sim_tune(dash, client["id"], conf, report.get("simTune"))
-            if mode == "test" and not probed and os.environ.get("PROBE", "1") != "0":
+            brief = conf.get("setupBrief") if isinstance(conf.get("setupBrief"), dict) else None
+            if brief and brief.get("business") and (mode == "test" or str(brief.get("at", ""))[:10] >= (today - dt.timedelta(days=2)).isoformat()
+                                                   or not report.get("campaigns")):
+                try:          # 세팅안 — 운영사가 업종 · 지역을 적은 고객만 (적은 뒤 이틀 동안 · 시험 실행 · 캠페인이 없는 계정)
+                    from plan_setup import build_setup_draft
+                    have = {str(i.get("name", "")).replace(" ", "").lower() for i in report.get("items") or []}
+                    draft = build_setup_draft(api, client["id"], brief, have)
+                    if draft:
+                        report["setupDraft"] = draft
+                except Exception as e:  # noqa: BLE001
+                    report.setdefault("diagnostics", []).append(f"세팅안 실패: {type(e).__name__}")
+            if mode in ("test", "send") and not probed and os.environ.get("PROBE", "1") != "0":   # 읽기만 · 하루 한 계정
                 probed = True
                 try:
                     import json as _json
