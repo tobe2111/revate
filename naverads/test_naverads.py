@@ -3576,3 +3576,67 @@ class EfficiencyBidTest(unittest.TestCase):
                1150: {"clicks": 101, "cost": 52000}, 1300: {"clicks": 102, "cost": 57000}}
         n, it = self._run(est, bid=850, cost=40000, clk=95)
         self.assertEqual((n, it.verdict), (0, "유지"))
+
+
+class DeviceWeightPlanTest(unittest.TestCase):
+    def test_device_weight_plan_carries_apply_targets(self):
+        from plan import build_plan
+        rep = {"mode": "efficiency", "period": {"days": 10}, "settings": {"minClicks": 20}, "totals": {"cost": 100000, "clk": 200},
+               "items": [{"level": "keyword", "id": "k1", "name": "a", "adgroup": "큰그룹", "adgroupId": "grp-big", "cost": 9000, "clk": 30, "verdict": "유지"},
+                         {"level": "keyword", "id": "k2", "name": "b", "adgroup": "작은그룹", "adgroupId": "grp-small", "cost": 100, "clk": 2, "verdict": "유지"}],
+               "breakdown": {"device": [{"key": "PC", "cost": 60000, "clk": 40}, {"key": "모바일", "cost": 40000, "clk": 160}]}}
+        row = next(x for x in build_plan(rep) if x["kind"] == "segment")
+        self.assertIn("70%", row["title"])                                 # 한 번에 30% 넘게는 안 내림
+        self.assertEqual([a["id"] for a in row["apply"]], ["dev:grp-big|PC|70", "dev:grp-small|PC|70"])
+        self.assertEqual(row["apply"][0]["op"], "device_weight")
+
+
+class ShapeProbeTest(unittest.TestCase):
+    def test_records_only_key_names(self):
+        from collect import shape_probe
+
+        class Api:
+            def get(self, path, cid, **p):
+                return [{"targetTp": "TIME_WEEKLY_TARGET", "target": {"mon": [{"hour": 3, "weight": 80}]}}]
+
+            def ad_extensions(self, cid, gid):
+                return [{"type": "HEADLINE", "adExtension": '{"headline": "비밀 문구"}'}, {"type": "IMAGE", "adExtension": {}}]
+        out = shape_probe(Api(), "1", [Item(id="k", name="a", level="keyword", adgroup_id="grp-1", cost=10)])
+        self.assertEqual(out, ["모양 TIME_WEEKLY_TARGET target={mon:[{hour:int,weight:int}]}", "모양 확장소재 HEADLINE adExtension={headline:str}"])
+        self.assertNotIn("비밀", " ".join(out))                          # 값은 남기지 않음
+
+
+class PacingTest(unittest.TestCase):
+    def test_pricey_morning_block_gets_lowered_so_budget_lasts(self):
+        from optimize import pacing_plan
+        hours = {str(h): {"salesAmt": 3000, "clkCnt": 10} for h in range(0, 18)}
+        for h in (8, 9, 10, 11):
+            hours[str(h)] = {"salesAmt": 9000, "clkCnt": 10}             # 아침 4시간이 클릭당 900원 — 평균의 2배 넘음
+        p = pacing_plan(hours, 18)
+        self.assertEqual((p["from"], p["to"], p["weight"]), (8, 11, 50))
+        self.assertEqual(p["freed"], 18000)
+        self.assertIn("8~11시", p["text"])
+
+    def test_falls_back_to_night_when_no_pricey_block(self):
+        from optimize import pacing_plan
+        hours = {str(h): {"salesAmt": 3000, "clkCnt": 10} for h in range(0, 16)}
+        p = pacing_plan(hours, 16)
+        self.assertEqual(p["from"], 0)
+        self.assertIn("새벽", p["text"])
+
+
+class SplitPlanTest(unittest.TestCase):
+    def test_mixed_group_gets_concrete_split(self):
+        from optimize import split_plan
+        names = [("강남피부과", 9000), ("강남피부과추천", 5000), ("강남피부과잘하는곳", 4000),
+                 ("여드름치료", 8000), ("여드름치료비용", 6000), ("여드름흉터치료", 3000), ("기타", 100)]
+        kws = [Item(id=str(i), name=n, level="keyword", adgroup="피부", adgroup_id="grp-1", cost=c) for i, (n, c) in enumerate(names)]
+        sp = split_plan(kws)
+        self.assertEqual([p["keywords"][0] for p in sp["parts"]], ["강남피부과", "여드름치료"])
+        self.assertIn("'피부' →", sp["text"])
+
+    def test_coherent_group_not_split(self):
+        from optimize import split_plan
+        kws = [Item(id=str(i), name=n, level="keyword", adgroup="g", adgroup_id="grp-2", cost=1000)
+               for i, n in enumerate(["원목침대", "원목침대퀸", "원목침대추천", "원목침대가격", "원목침대싱글", "원목침대프레임"])]
+        self.assertIsNone(split_plan(kws))

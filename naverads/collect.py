@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import datetime as dt
+import json
 
 from alerts import find_alerts
 from ai import (classify_search_terms, explain_alert, extension_ideas, suggest_ad_copy,
@@ -541,6 +542,8 @@ def _extras(api, cid, s, result, daily, camp_name, group_names, product_items, t
     # 계정 구조 (중복 키워드 · 문구 하나뿐 · 예산 없음 · 너무 큰 광고그룹)
     struct = soft("계정 구조 점검", lambda: structure_audit(result["items"], text_ads, campaigns or [])) or []
     struct += soft("확장소재 점검", lambda: extension_audit(api, cid, result["items"])) or []
+    shapes = soft("설정 모양 확인", lambda: shape_probe(api, cid, result["items"])) or []
+    diagnostics.extend(shapes)
     struct += soft("업체명 키워드 점검", lambda: brand_audit(result["items"], brand)) or []
     struct = review_audit(blocked or []) + struct      # 노출 자체가 안 되는 문제가 가장 급함
     struct += silent_audit(silent or [])
@@ -582,6 +585,44 @@ def _extras(api, cid, s, result, daily, camp_name, group_names, product_items, t
         sim = soft("과거 데이터 시뮬레이션", lambda: sim_tune(api, cid, result["items"], s, today, stats=periods) if periods else None)
         if sim:
             out["simTune"] = sim
+    return out
+
+
+def _keys(v, depth=0) -> str:
+    """값은 빼고 구조(키 이름)만 — 운영사 점검 메모용."""
+    if isinstance(v, str) and v[:1] in "{[":
+        try:
+            v = json.loads(v)
+        except ValueError:
+            return "str"
+    if isinstance(v, dict) and depth < 4:
+        return "{" + ",".join(f"{k}:{_keys(x, depth + 1)}" for k, x in sorted(v.items())[:12]) + "}"
+    if isinstance(v, list):
+        return "[" + (_keys(v[0], depth + 1) if v else "") + "]"
+    return type(v).__name__
+
+
+def shape_probe(api, cid, items) -> list[str]:
+    """시간대 입찰 가중치 · 확장소재를 자동으로 바꾸려면 네이버가 주는 정확한 모양이 필요한데 공개 명세에 없음.
+    광고비가 가장 큰 광고그룹 하나에서 그 모양(키 이름만, 값 없음)을 읽어 운영사 점검 메모에 남김."""
+    cost: dict[str, float] = {}
+    for it in items:
+        if it.adgroup_id and it.adgroup_id.startswith("grp-"):
+            cost[it.adgroup_id] = cost.get(it.adgroup_id, 0) + it.cost
+    if not cost:
+        return []
+    gid = max(cost, key=cost.get)
+    out = []
+    for t in api.get("/ncc/targets", cid, ownerId=gid, types="TIME_WEEKLY_TARGET") or []:
+        if isinstance(t, dict) and t.get("targetTp") == "TIME_WEEKLY_TARGET":
+            out.append(f"모양 TIME_WEEKLY_TARGET target={_keys(t.get('target'))}")
+            break
+    seen = set()
+    for e in api.ad_extensions(cid, gid) or []:
+        tp = str((e or {}).get("type", ""))
+        if tp and tp not in seen and tp in ("HEADLINE", "DESCRIPTION", "DESCRIPTION_EXTRA", "SUB_LINKS", "PROMOTION", "PHONE"):
+            seen.add(tp)
+            out.append(f"모양 확장소재 {tp} adExtension={_keys(e.get('adExtension'))}")
     return out
 
 

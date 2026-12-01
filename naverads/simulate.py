@@ -146,6 +146,9 @@ class SimAPI(NaverAds):
     def ad_extensions(self, cid, adgroup_id):
         return []                     # 시뮬레이션 시장엔 확장소재가 없음 (점검만 하고 입찰엔 영향 없음)
 
+    def get(self, path, customer_id=None, **params):
+        return []                     # 그 밖의 조회는 빈 값 — 시뮬레이션이 진짜 네이버로 요청을 보내지 않게
+
     def ads(self, cid, adgroup_id):
         return []
 

@@ -30,6 +30,23 @@ SETUP_KIND = {"제외 키워드": "neg", "광고 문구": "copy", "키워드 구
               "시간대": "segment", "기기별 입찰": "segment"}
 
 
+DEVICE_API = {"PC": "PC", "모바일": "MOBILE"}
+WEIGHT_GROUPS = 5         # 가중치 '적용' 버튼을 달 광고그룹 수 (광고비 큰 순)
+
+
+def weight_targets(items: list[dict], device: str, w: int) -> list[dict]:
+    """기기 가중치를 바꿀 광고그룹 — 광고비가 큰 순으로. 홈페이지 '적용'이 이 id 로 리포트에 있는 제안인지 확인함.
+    광고그룹마다 지금 가중치에 w% 를 곱해 낮춤 (지금 120% 면 96%)."""
+    cost: dict[str, list] = {}
+    for it in items:
+        gid = it.get("adgroupId") or ""
+        if gid.startswith("grp-"):
+            c = cost.setdefault(gid, [it.get("adgroup", ""), 0.0])
+            c[1] += it.get("cost") or 0
+    top = sorted(cost.items(), key=lambda kv: -kv[1][1])[:WEIGHT_GROUPS]
+    return [{"op": "device_weight", "id": f"dev:{gid}|{device}|{w}", "label": f"'{name}' 에 적용"} for gid, (name, _) in top]
+
+
 def _conf(clk: float, min_clicks: float) -> str:
     """판단에 쓴 클릭 수로 확실도 — 사람 마케터가 '아직 표본이 적다'고 말하는 기준을 숫자로."""
     m = max(min_clicks or 30, 1)
@@ -147,10 +164,12 @@ def build_plan(report: dict) -> list[dict]:
             for r in rows:
                 c, k = r.get("cost") or 0, r.get("clk") or 0
                 if k and c / total >= SEG_SHARE and c / k >= avg * SEG_CPC:
-                    w = max(50, min(90, round(avg / (c / k) * 100 / 10) * 10))
+                    w = max(70, min(90, round(avg / (c / k) * 100 / 10) * 10))     # 한 번에 30% 넘게 내리지 않음
+                    dev = DEVICE_API.get(r["key"]) if kind == "device" else None
                     add(f"cpc:{kind}:{r['key']}", "segment", f"{label} '{r['key']}' 입찰 가중치 {w}% 로 낮추기",
                         f"이 구간 클릭 1번에 {_won(c / k)} — 평균 {_won(avg)}보다 비쌈 ({days}일 광고비 {_won(c)})",
-                        "segment", _conf(k, min_clk), save=c / days * (1 - w / 100) * DOWN_KEEP)
+                        "segment", _conf(k, min_clk), save=c / days * (1 - w / 100) * DOWN_KEEP,
+                        extra={"apply": weight_targets(items, dev, w)} if dev else None)
 
     # 6) 광고 문구 · 품질 · 확장소재
     for t in report.get("adTests") or []:
@@ -161,6 +180,11 @@ def build_plan(report: dict) -> list[dict]:
         add(f"qi:{q.get('id')}", "quality", f"'{q.get('name')}' 품질지수 올리기 ({q.get('qi')}단계)",
             f"{q.get('fix', '')} — 품질지수가 오르면 같은 순위를 더 싸게 삽니다 ({days}일 광고비 {_won(q.get('cost') or 0)})",
             "quality", "보통", save=(q.get("cost") or 0) / days * 0.1)
+    for x in report.get("structure") or report.get("insights") or []:
+        if str(x.get("title", "")).startswith("뜻이 다른 키워드가 섞인"):
+            add("split", "quality", "광고그룹 나누기: " + x["title"], x.get("detail", ""),
+                NAVER + "캠페인 → 새 광고그룹 만들기 → 묶음의 키워드를 옮기고, 제목에 그 묶음의 핵심어를 넣은 문구를 새로 씁니다", "보통")
+            break
     ext = report.get("extensionIdeas") or []
     if ext:
         add("ext", "ext", f"확장소재 붙이기: " + ", ".join(e["adgroup"] for e in ext[:3]) + (" 등" if len(ext) > 3 else ""),
