@@ -2812,3 +2812,29 @@ class SetupDraftTest(unittest.TestCase):
     def test_no_business_no_draft(self):
         from plan_setup import build_setup_draft
         self.assertIsNone(build_setup_draft(self.Api(), "1", {"business": ""}, set()))
+
+
+class NumcheckKoreanTest(unittest.TestCase):
+    def test_compound_amounts_and_derived_values_pass_invented_fail(self):
+        from numcheck import unknown_numbers
+        data = {"cost": 148170, "clk": 2694, "imp": 53028, "daily": [{"cost": 5000}, {"cost": 11000}], "camp": {"cost": 11167, "clk": 82}}
+        ok = "클릭률은 약 5%, 클릭 한 번에 약 55원, 클릭당 약 136원, 하루 5천~1만 1천 원대."
+        self.assertEqual(unknown_numbers(ok, data), [])
+        self.assertEqual(unknown_numbers("지어낸 999,999원", data), ["999,999원"])
+
+    def test_comment_kept_without_unverified_lines(self):
+        import ai
+        calls = []
+        class Resp:
+            stop_reason = "end_turn"
+            def __init__(self, t): self.content = [types.SimpleNamespace(type="text", text=t)]
+        text = "- 광고비 148,170원\n- 클릭 2,694번\n- 노출 53,028번\n- 지어낸 999,999원"
+        fake = types.SimpleNamespace(beta=types.SimpleNamespace(messages=types.SimpleNamespace(
+            create=lambda **k: calls.append(1) or Resp(text))))
+        rep = {"totals": {"cost": 148170, "clk": 2694, "imp": 53028}}
+        with mock.patch.object(ai, "ai_ready", lambda: True), mock.patch.object(ai, "client", lambda: fake), \
+                mock.patch.object(ai, "_payload", lambda r: r), mock.patch("builtins.print"):
+            out = ai.write_comment(rep)
+        self.assertEqual(len(calls), 2)
+        self.assertIn("148,170원", out)
+        self.assertNotIn("999,999", out)

@@ -9,7 +9,8 @@ from __future__ import annotations
 
 import re
 
-AMOUNT_RE = re.compile(r"(\d[\d,]*(?:\.\d+)?)\s*(억|천만|백만|만|천)?\s*원")
+AMOUNT_RE = re.compile(r"((?:\d[\d,]*(?:\.\d+)?\s*(?:억|천만|백만|만|천)?\s*)+)원")    # '1만 1천 원' 같은 묶음까지
+PART_RE = re.compile(r"(\d[\d,]*(?:\.\d+)?)\s*(억|천만|백만|만|천)?")
 PCT_RE = re.compile(r"(\d[\d,]*(?:\.\d+)?)\s*%")
 UNIT = {"억": 1e8, "천만": 1e7, "백만": 1e6, "만": 1e4, "천": 1e3, None: 1}
 
@@ -45,15 +46,34 @@ def _derived(nums: list[float]) -> list[float]:
     return extra
 
 
+def _amount(span: str) -> float:
+    """'1만 1천' → 11000, '148,170' → 148170, '1억 2천만' → 120000000"""
+    return sum(float(p.group(1).replace(",", "")) * UNIT[p.group(2)] for p in PART_RE.finditer(span))
+
+
+def _ratios(nums: list[float]) -> list[float]:
+    """데이터 숫자끼리 나눈 값 (클릭당 비용 = 광고비 ÷ 클릭, 클릭률 = 클릭 ÷ 노출, 하루 평균 = 합계 ÷ 일수 등).
+    큰 숫자 위주로 앞의 80개끼리만 — 너무 넓히면 지어낸 숫자도 우연히 맞게 됨."""
+    vals = sorted({abs(n) for n in nums if abs(n) >= 1}, reverse=True)[:30]
+    out = []
+    for a in vals:
+        for b in vals:
+            if a != b and b:
+                out.append(a / b)
+    return out
+
+
 def unknown_numbers(text: str, data) -> list[str]:
     nums = _numbers(data, [])
-    amounts = [abs(n) for n in nums] + [abs(n) for n in _derived(nums)]
+    div = _ratios(nums)
+    amounts = [abs(n) for n in nums] + [abs(n) for n in _derived(nums)] + [d for d in div if d >= 10]
     ratios = []
     for n in nums:
         ratios += [abs(n), abs(n) * 100]              # 3.12 → 312%, 0.25 → 25%
+    derived_pct = [d * 100 for d in div if d < 10]    # 나눠서 나온 비율은 더 좁게(±0.5%p) — 넓으면 아무 숫자나 맞음
     bad = []
     for m in AMOUNT_RE.finditer(text):
-        v = float(m.group(1).replace(",", "")) * UNIT[m.group(2)]
+        v = _amount(m.group(1))
         if v < 100:                                   # '0원' 같은 표현은 넘어감
             continue
         if not any(abs(v - a) <= max(a * 0.03, 1) for a in amounts):
@@ -62,6 +82,6 @@ def unknown_numbers(text: str, data) -> list[str]:
         v = float(m.group(1).replace(",", ""))
         if v in (10, 20, 30, 50, 100):                # '20% 낮추기' 같은 권장 폭·부가세 10%
             continue
-        if not any(abs(v - r) <= 1.5 for r in ratios):
+        if not any(abs(v - r) <= 1.5 for r in ratios) and not any(abs(v - r) <= 0.5 for r in derived_pct):
             bad.append(m.group(0))
     return bad

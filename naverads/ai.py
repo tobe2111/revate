@@ -156,6 +156,7 @@ def write_comment(report: dict) -> str | None:
     }]
     try:
         cli = client()
+        last_text, last_bad = "", []
         for attempt in range(2):
             resp = cli.beta.messages.create(
                 model=MODEL,
@@ -174,11 +175,19 @@ def write_comment(report: dict) -> str | None:
             if not bad:
                 return plain_text(text)
             print(f"  AI 코멘트 숫자 확인 실패 {len(bad)}건 (시도 {attempt + 1})", flush=True)
+            last_text, last_bad = text, bad
             messages += [
                 {"role": "assistant", "content": resp.content},
                 {"role": "user", "content": "다음 숫자는 주어진 데이터에서 찾을 수 없습니다: " + ", ".join(bad[:10])
                  + ". 데이터에 있는 숫자만 그대로 쓰도록 코멘트 전체를 다시 써주세요. 확실하지 않은 숫자는 빼세요."},
             ]
+        # 두 번 다 확인 안 되는 숫자가 남으면: 그 숫자가 든 줄만 빼고, 대부분이 남으면 그대로 씀 (코멘트 전체를 버리지 않게)
+        if last_text:
+            lines = [l for l in last_text.splitlines() if l.strip()]
+            keep = [l for l in lines if not any(b in l for b in last_bad)]
+            if lines and len(keep) >= max(2, round(len(lines) * 0.6)):
+                print(f"  AI 코멘트: 확인 안 된 숫자가 든 {len(lines) - len(keep)}줄을 빼고 씀", flush=True)
+                return plain_text("\n".join(keep))
         return None
     except Exception as e:  # noqa: BLE001 — AI 가 실패해도 리포트·메일은 나가야 함 (SDK 버전 차이 등)
         print(f"  AI 코멘트 실패: {_why(e)}", flush=True)
