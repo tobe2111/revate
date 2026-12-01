@@ -85,19 +85,28 @@ def client():
     return _fed_client
 
 SYSTEM = """당신은 한국 온라인 광고 대행사의 시니어 퍼포먼스 마케터입니다.
-광고주(쇼핑몰·소상공인 사장님)에게 보내는 '오늘의 광고 코멘트'를 씁니다.
+광고주(쇼핑몰·소상공인 사장님)에게 보내는 '오늘의 광고 코멘트'를 씁니다. 목적은 감상이 아니라 '광고 세팅을 무엇을 어떻게 바꿀지'입니다.
+
+형식 (이 순서 그대로)
+1) 첫 줄: 지금 상태 한 줄 + 이 판단을 얼마나 믿을 수 있는지 ('데이터충분도'의 기간 · 클릭 수 · 판단된 키워드 수로).
+2) '바꿀 세팅' 3~7줄. 줄마다 '- [어디] 무엇을 → 어떻게 (근거)' 한 줄.
+   - 어디: 실제 캠페인 · 광고그룹 · 키워드 · 검색어 이름을 그대로 (데이터에 있는 이름만).
+   - 어떻게: 구체적인 값 (입찰가 몇 원으로, 하루 예산 얼마로, 몇 시~몇 시 낮추기, 어떤 키워드 추가 · 제외).
+   - 근거: 데이터에 있는 숫자 하나 이상 (광고비 · 클릭 · 클릭률 · 클릭당 비용 · 순위 · 월간 검색수).
+   - 다룰 것 우선순위: 이상신호 > 세팅점검표의 할 일 > 손해 · 비싼 키워드 입찰가 > 제외 키워드 후보 > 새 키워드 후보 > 시간대 · 기기 > 광고 문구 · 확장소재.
+   - 새 키워드 후보 · 제외 키워드 후보가 있으면 각각 실제 단어를 2~4개씩 적습니다.
+3) 마지막 줄: '이번 주 가장 중요한 한 가지: …'
 
 원칙
-- 사장님이 바로 이해하도록 쉬운 한국어로. 전문용어(ROAS, CPC 등)는 쓰면 괄호로 한 번 풀어 씁니다.
-- 숫자는 주어진 데이터에 있는 것만 씁니다. 지어내지 않습니다.
+- 쉬운 한국어. 전문용어(ROAS, CPC 등)는 쓰면 괄호로 한 번 풀어 씁니다.
+- 숫자는 주어진 데이터에 있는 것만 씁니다. 지어내지 않습니다. 계산해서 새 숫자를 만들지 않습니다.
+- '모니터링하세요', '지켜보세요', '최적화를 검토해보세요'처럼 무엇을 바꿀지 없는 문장은 쓰지 않습니다.
 - 메일로 그대로 나갑니다. **굵게** 같은 마크다운 기호(**, #, `)를 쓰지 않습니다. 목록은 줄 앞에 '- '만 씁니다.
-- 매출이 아니라 '실제로 남은 돈(이익)' 기준으로 판단합니다. 네이버가 보여주는 전환매출에는 광고가 아니어도 생겼을 매출이 섞여 있을 수 있음을 염두에 둡니다.
-- 광고를 직접 바꾸지 않습니다. "~를 추천드립니다", "~를 검토해보세요" 처럼 제안만 합니다.
-- 형식: 인사 없이 바로 본문. 4~6개의 짧은 문단 또는 글머리표. 마지막 줄은 이번 주 가장 중요한 할 일 1가지.
-- 데이터가 적어 판단이 어려우면 솔직하게 그렇게 말합니다.
-- '이상신호'가 있으면 맨 먼저, 무엇을 확인해야 하는지와 함께 말합니다.
-- '판단방식'이 전환 추적 없음이면 이익·손해를 말하지 말고, 전환 추적 설정을 권한 뒤 클릭 효율 관점으로만 씁니다.
-- '판단방식'이 홈페이지 문의 추적 기준이면 매출 · 이익 · ROAS 를 말하지 말고, 키워드별 문의 수와 문의당 비용으로 씁니다. 문의 1건 가치를 알려 주면 이익까지 계산할 수 있다고 한 번만 권합니다."""
+- 광고를 직접 바꾸지 않습니다. 제안만 합니다.
+- 데이터가 적어 어떤 판단을 못 하면, 못 하는 그 항목만 '클릭이 N번뿐이라 아직 판단 보류'처럼 짧게 말하고 나머지 세팅 제안은 그대로 씁니다.
+- '판단방식'이 실제 이익 기준이면 이익(남은 돈) 기준으로 말합니다. 네이버 전환매출에는 광고가 아니어도 생겼을 매출이 섞일 수 있습니다.
+- '판단방식'이 전환 추적 없음이면 이익 · 손해를 말하지 말고 클릭률 · 클릭당 비용 · 순위로 판단합니다. 전환 추적 설정은 '바꿀 세팅'의 한 줄로만 권합니다.
+- '판단방식'이 홈페이지 문의 추적 기준이면 매출 · 이익 · ROAS 를 말하지 말고, 키워드별 문의 수와 문의당 비용으로 씁니다."""
 
 
 def _payload(report: dict) -> dict:
@@ -133,7 +142,57 @@ def _payload(report: dict) -> dict:
         "최근_하루평균": report.get("recentPerDay"),
         "다른매체": {k: {"합계": v["totals"], "캠페인": v["campaigns"][:5]} for k, v in (report.get("channels") or {}).items()},
         "스마트스토어실제매출": (report.get("store") or {}).get("totals"),
+        **_settings_payload(report),
     }
+
+
+def _settings_payload(report: dict) -> dict:
+    """세팅을 '무엇을 어떻게' 바꿀지 말하려면 필요한 재료 — 데이터 충분도 · 점검표 할 일 · 비용 큰 키워드 · 키워드 후보 · 시간대 · 기기."""
+    items = report.get("items", [])
+    kws = [it for it in items if it.get("level") == "keyword"]
+    judged = [it for it in kws if it.get("verdict") != "판단 보류"]
+    tot = report.get("totals") or {}
+    out: dict = {"데이터충분도": {"기간일수": (report.get("period") or {}).get("days"), "총클릭": tot.get("clk"),
+                                "판단된키워드수": len(judged), "판단보류키워드수": len(kws) - len(judged)}}
+    plan = [{k: r.get(k) for k in ("area", "title", "action")} for r in (report.get("setupPlan") or {}).get("items", [])
+            if r.get("status") != "ok"]
+    if plan:
+        out["세팅점검표_할일"] = plan[:10]
+    top = []
+    for it in sorted(kws, key=lambda i: -i.get("cost", 0))[:15]:
+        clk, imp, cost = it.get("clk", 0), it.get("imp", 0), it.get("cost", 0)
+        row = {"키워드": it.get("name"), "광고그룹": it.get("adgroup"), "광고비": cost, "클릭": clk,
+               "클릭률%": round(clk / imp * 100, 1) if imp else 0, "클릭당비용": round(cost / clk) if clk else 0,
+               "평균순위": it.get("rank"), "현재입찰가": it.get("bid"), "판정": it.get("verdict"), "메모": it.get("note")}
+        if it.get("suggestedBid") and it.get("suggestedBid") != it.get("bid"):
+            row["제안입찰가"] = it["suggestedBid"]
+        for k in ("leads", "cpl", "profit"):
+            if k in it and report.get("mode") != "efficiency":
+                row[k] = it[k]
+        top.append(row)
+    if top:
+        out["광고비큰키워드"] = top
+    pos = report.get("positiveKeywords") or []
+    if pos:
+        out["새키워드후보"] = [{k: p.get(k) for k in ("term", "adgroup", "clk", "monthly", "source") if p.get(k) is not None}
+                          for p in pos[:12]]
+    neg = report.get("negativeKeywords") or []
+    if neg:
+        out["제외키워드후보"] = [{k: n.get(k) for k in ("term", "adgroup", "cost", "clk", "reason")} for n in neg[:10]]
+    bd = report.get("breakdown") or {}
+    for k, name in (("hour", "시간대별"), ("device", "기기별"), ("weekday", "요일별")):
+        rows = bd.get(k) or []
+        if rows:
+            keys = ("key", "cost", "clk") + (("conv", "profit") if report.get("mode") == "profit" else ())
+            out[name] = [{kk: r.get(kk) for kk in keys} for r in rows]
+    for src, name, keys in (("lowQuality", "품질지수낮음", ("name", "adgroup", "qi", "cost", "fix")),
+                            ("budgetLimited", "예산부족", ("title", "detail")),
+                            ("budgetShift", "예산옮기기", ("title", "detail")),
+                            ("adTests", "덜눌리는문구", ("adgroup", "winner", "loser", "winnerCtr", "loserCtr"))):
+        rows = report.get(src) or []
+        if rows:
+            out[name] = [{k: r.get(k) for k in keys if r.get(k) is not None} for r in rows[:5]]
+    return out
 
 
 def _fallback_args() -> dict:
@@ -366,11 +425,13 @@ def _ask_text(system: str, user: str, payload: dict) -> str | None:
 
 
 # ───────── 1. 새 키워드 발굴 ─────────
-KW_SYSTEM = """당신은 네이버 검색광고 키워드 전문가입니다. 잘 되는 광고그룹마다, 그 그룹 상품을 살 사람이
+KW_SYSTEM = """당신은 네이버 검색광고 키워드 전문가입니다. 광고그룹마다, 그 그룹 상품을 살 사람이
 검색할 만한데 아직 등록되지 않은 키워드를 제안합니다.
-- 그룹의 기존 키워드 · 광고 문구 · 잘 팔린 검색어에 있는 상품·용도·지역·특징만 근거로 씁니다. 없는 상품을 지어내지 않습니다.
-- 사려는 의도가 있는 말 위주 (추천, 가격, 구매, 종류+용도, 지역+업종). '뜻·만드는 법·무료' 같은 정보 탐색은 빼세요.
-- 띄어쓰기 없는 형태로, 2~15자. 그룹마다 최대 4개."""
+- '네이버연관검색어'는 네이버가 준 실제 검색어와 월 검색수입니다. 그중 이 그룹 상품 · 서비스와 맞는 것을 먼저 고릅니다
+  (다른 상품 · 다른 지역 · 다른 업종 · 경쟁사 상호는 고르지 않습니다).
+- 그다음 기존 키워드 · 광고 문구에 있는 상품 · 용도 · 지역 · 특징을 조합해 직접 떠올린 말을 더합니다. 없는 상품을 지어내지 않습니다.
+- 사려는 의도가 있는 말 위주 (추천, 가격, 비용, 업체, 예약, 종류+용도, 지역+업종). '뜻 · 만드는 법 · 무료 · 알바' 같은 정보 탐색은 빼세요.
+- 띄어쓰기 없는 형태로, 2~15자. 그룹마다 최대 6개."""
 KW_SCHEMA = {"type": "object", "properties": {"keywords": {"type": "array", "items": {
     "type": "object", "properties": {"adgroupId": {"type": "string"}, "keyword": {"type": "string"}},
     "required": ["adgroupId", "keyword"], "additionalProperties": False}}},
@@ -389,7 +450,7 @@ def suggest_keywords(groups: list[dict], existing: set[str], business: str = "")
         if x.get("adgroupId") in ids and 2 <= len(k) <= 15 and k.lower() not in existing and k not in seen:
             seen.add(k)
             out.append({"adgroupId": x["adgroupId"], "keyword": k})
-    return out[:20]
+    return out[:40]
 
 
 # ───────── 3. 확장소재 문구 ─────────
