@@ -561,6 +561,18 @@ def extension_audit(api, cid: str, items: list[Item]) -> list[dict]:
     return out
 
 
+def brand_name(name: str) -> str:
+    """고객 이름이 실제 상호인지. 표시 이름을 따로 정하지 않은 고객은 네이버 로그인 아이디(예: ynw0512)가 이름 자리에 들어와 있음 —
+    그걸 업체명으로 착각해 '업체명 키워드가 없다'고 하거나 AI 에 상호로 넘기지 않게, 아이디처럼 생긴 이름은 비움."""
+    n = str(name or "").strip()
+    if not n:
+        return ""
+    ascii_id = all(ord(ch) < 128 for ch in n) and " " not in n
+    if ascii_id and (any(ch.isdigit() for ch in n) or "_" in n or "." in n or "@" in n or n == n.lower()):
+        return ""
+    return n
+
+
 def brand_audit(items: list[Item], brand: str) -> list[dict]:
     """업체명(브랜드) 키워드가 없으면 — 경쟁사가 내 이름으로 광고해 손님을 가져갈 수 있음. 브랜드 키워드는 싸고 전환이 좋음."""
     b = "".join(ch for ch in str(brand or "").lower() if ch.isalnum())

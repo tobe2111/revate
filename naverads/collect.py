@@ -15,7 +15,7 @@ from conversions import BASIS_NAMES, aggregate, parse_rows as parse_conv, trustw
 from conversions import apply as apply_conv
 from naver_api import NaverAds, NaverAdsError, to_num
 from optimize import (competition_alert, silent_audit, review_audit, review_block, extension_audit, brand_audit, structure_audit, ab_tests, assign_experiment, backtest, budget_exhaustion, fetch_periods, sim_tune, low_quality, optimize_bids,
-                      positive_candidates)
+                      positive_candidates, brand_name)
 from tracking import assess
 from setup_plan import setup_plan
 
@@ -775,7 +775,7 @@ def build_report(api: NaverAds, client: dict, s: Settings, today: dt.date, *,
             from ai import intent_scores
             from analyze import apply_intent
             top = sorted((it for it in result["items"] if it.level == "keyword" and it.cost > 0), key=lambda it: -it.cost)[:150]
-            sc = intent_scores([it.name for it in top], client.get("name", ""))
+            sc = intent_scores([it.name for it in top], brand_name(client.get("name", "")))
             if sc:
                 result["intent"] = apply_intent(result["items"], sc, s)
         except Exception as e:  # noqa: BLE001
@@ -887,7 +887,7 @@ def build_report(api: NaverAds, client: dict, s: Settings, today: dt.date, *,
         extra = _extras(api, cid, s, result, daily, camp_name, group_names, product_items, text_ads,
                         d(since), d(until), last_day, use_ai, diagnostics, campaigns=campaigns, conv=conv,
                         camp_items=camp_items, do_backtest=backtest_today, today=today, lag_info=lag_info,
-                        brand=client.get("name", ""), blocked=blocked, silent=silent)
+                        brand=brand_name(client.get("name", "")), blocked=blocked, silent=silent)
         try:
             extra["tracking"] = assess(landing_urls, result["mode"] == "profit")
         except Exception as e:  # noqa: BLE001
@@ -954,6 +954,7 @@ def build_report(api: NaverAds, client: dict, s: Settings, today: dt.date, *,
         "naverShown": naver_shown,
         "summary": summary,
         "client": {"id": cid, "name": client.get("name", "")},
+        **({"brandUnknown": True} if not brand_name(client.get("name", "")) else {}),
         "generatedAt": dt.datetime.now(dt.timezone(dt.timedelta(hours=9))).isoformat(timespec="minutes"),
         "kind": kind,
         "period": {"since": d(since), "until": d(until), "days": days, "lagDays": lag},
