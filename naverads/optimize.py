@@ -132,6 +132,77 @@ def optimize_bids(api, cid: str, items: list[Item], s: Settings, diagnostics: li
     return n
 
 
+KNEE = 1.5                 # 클릭 1번을 '더' 받는 데 드는 비용이 평균 클릭 단가의 이 배수를 넘으면 거기서 멈춤
+KNEE_UP = 1.0              # 올리는 쪽은 더 엄격하게 — 늘어나는 클릭이 평균보다 싸게 들어올 때만
+
+
+def efficiency_bids(api, cid: str, items: list[Item], s: Settings, diagnostics: list[str]) -> int:
+    """전환 추적이 없는 계정의 입찰가 — 사람 마케터가 말하는 '가성비 지점'.
+    네이버 입찰가별 예상 클릭 · 비용으로, 입찰가를 한 칸 올릴 때 '늘어나는 클릭 1번의 값'(한계 클릭 단가)을 봅니다.
+    같은 광고그룹(없으면 계정) 평균 클릭 단가의 1.5배를 넘기 직전까지가 가성비 지점 — 그 위는 순위 몇 칸에 돈만 더 냄.
+    지금 입찰가가 그보다 높으면 낮추고(절약), 늘어나는 클릭이 평균보다 싸게 들어오면 올림(같은 돈으로 손님 더).
+    이익을 모르므로 손해 · 이익은 말하지 않고 클릭과 광고비로만 말합니다."""
+    grp: dict[str, list[float]] = {}
+    for it in items:
+        if it.level == "keyword" and it.clk > 0:
+            g = grp.setdefault(it.adgroup_id, [0.0, 0.0])
+            g[0] += it.cost; g[1] += it.clk
+    acct_clk = sum(g[1] for g in grp.values())
+    acct_cpc = sum(g[0] for g in grp.values()) / acct_clk if acct_clk else 0
+    cands = sorted([it for it in items if it.level == "keyword" and it.bid > 0 and it.clk >= 10
+                    and it.verdict in ("유지", "감액")], key=lambda i: i.cost, reverse=True)[:MAX_BID_OPT]
+    vat = 1.1 if s.vat else 1
+    n = 0
+    for it in cands:
+        g = grp.get(it.adgroup_id)
+        avg = g[0] / g[1] if g and g[1] >= s.min_clicks * 3 else acct_cpc       # 그룹 클릭이 충분할 때만 그룹 기준
+        if avg <= 0:
+            continue
+        bids = sorted({int(bid_in_range(it.bid, x)) for x in BID_GRID})
+        try:
+            est = api.performance(cid, it.id, bids)
+        except NaverAdsError:
+            continue
+        rows = sorted((e for e in est if e["bid"] > 0 and e["clicks"] >= 0), key=lambda e: e["bid"])
+        if len(rows) < 3:
+            continue
+        best = rows[0]
+        for prev, e in zip(rows, rows[1:]):
+            dc, dk = (e["cost"] - prev["cost"]) * vat, e["clicks"] - prev["clicks"]
+            if dk <= 0:
+                if dc > 0:
+                    break              # 돈만 더 들고 클릭은 그대로 — 여기서 멈춤
+                continue
+            limit = KNEE_UP if e["bid"] > it.bid else KNEE
+            if dc / dk > avg * limit:
+                break
+            best = e
+        cur = min(rows, key=lambda e: abs(e["bid"] - it.bid))
+        if best["bid"] == it.bid or abs(best["bid"] - it.bid) / it.bid < 0.05:
+            continue
+        up = best["bid"] > it.bid
+        dk, dc = best["clicks"] - cur["clicks"], (best["cost"] - cur["cost"]) * vat
+        if up and dk <= 0:
+            continue
+        if not up and dc >= 0:
+            continue
+        it.verdict = "증액" if up else "감액"
+        it.action = f"입찰가 {round(it.bid):,}원 → {round(best['bid']):,}원"
+        it.suggested_bid = best["bid"]
+        it.extra["optimized"] = True
+        pc = lambda a, b: round(abs(a - b) / b * 100) if b else 0
+        it.note = (f"가성비 지점: 더 높으면 클릭 1번 더 받는 데 평균({won(avg)})의 {KNEE:g}배 넘게 듦 — "
+                   f"네이버 추정으로 광고비 약 {pc(best['cost'], cur['cost'])}% 줄고 클릭은 {pc(best['clicks'], cur['clicks'])}% 줄어듦"
+                   if not up else
+                   f"가성비 지점: 올려서 늘어나는 클릭이 평균({won(avg)})보다 싸게 들어옴 — "
+                   f"네이버 추정으로 클릭 약 {pc(best['clicks'], cur['clicks'])}% 늘고 광고비 {pc(best['cost'], cur['cost'])}% 늘어남") \
+            + " · 전환 추적이 없어 효율로만 판단"
+        n += 1
+    if cands and not n:
+        diagnostics.append("가성비 입찰가: 네이버 예상치로 바꿀 만한 키워드 없음")
+    return n
+
+
 # ───────── 2. 예산 소진 ─────────
 def budget_exhaustion(campaigns: list[dict], hourly: dict[str, dict[str, dict]], yesterday_cost: dict[str, float],
                       camp_verdict: dict[str, str], week_avg: dict[str, float] | None = None) -> list[dict]:
