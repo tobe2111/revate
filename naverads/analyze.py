@@ -204,7 +204,8 @@ def judge(item: Item, s: Settings) -> str:
         return "판단 보류"
     target = s.target_roas / 100 if s.target_roas else 0
     if ratio >= s.up_line and item.real_roas >= target:
-        return "증액"
+        # 클릭이 판단 기준보다 적으면 큰 주문 한 건으로도 ROAS 가 치솟음 — 올리지 않고 지켜봄
+        return "증액" if enough else "유지"
     if ratio >= 1.0:
         # 이익은 나지만 고객이 정한 목표 ROAS 에 못 미치면 조금 낮춰 효율을 목표 쪽으로 (끄지는 않음 — 이익이 나는 키워드)
         if target and item.real_roas < target * 0.9 and enough:
@@ -293,7 +294,7 @@ def judge_efficiency(items: list[Item], s: Settings) -> None:
         it.action = s.action_text(it.verdict)
 
 
-NO_RAISE_ON_LOSS = False  # 실험: 이번 기간 손해면 보정값이 좋아도 증액 안 함 — 새 시장에서 이익 −4%/−12% 라 끔 (SIMULATION.md)
+NO_RAISE_ON_LOSS = True   # 이번 기간 실제로 손해인 키워드는 보정값이 좋아도 올리지 않음 — 시뮬레이션에서 이익이 조금 줄어도(아래 기록) 실제 광고비 안전을 우선. 예전 실험: 이번 기간 손해면 보정값이 좋아도 증액 안 함 — 새 시장에서 이익 −4%/−12% 라 끔 (SIMULATION.md)
 HISTORY_WEIGHT = 0.5        # 앞 기간 자료를 이만큼만 믿음 (오래된 자료라)
 ZERO_SALES_EVIDENCE = 3.0   # 매출 0 으로 '끄기'를 말하려면 평소 구매율로 기대 구매가 이만큼은 돼야 함
 
@@ -382,7 +383,9 @@ def analyze(items: list[Item], s: Settings) -> dict:
     """여러 줄을 판정하고 합계·판정별 요약을 만듭니다.
     계정에 전환 기록이 전혀 없으면 '효율 모드'(mode=efficiency)로 판단합니다."""
     tot = Totals()
-    mode = "profit" if has_conversion_data(items) or not items else "efficiency"
+    # 이익으로 판단하려면 '매출 금액'이 있어야 함. 전환 건수만 있고 금액이 0이면(금액 없는 전환 스크립트 · 네이버가 금액 칸을 안 줌)
+    # 모든 키워드의 매출이 0 → 클릭 30번 넘는 키워드가 전부 '중단 검토'가 되어 자동 운영이 계정을 통째로 끌 수 있었음 → 효율 기준으로
+    mode = "profit" if any(it.sales > 0 for it in items) or not items else "efficiency"
     for it in items:
         evaluate(it, s)
     if mode == "efficiency":

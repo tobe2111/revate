@@ -396,9 +396,13 @@ class EfficiencyModeTest(unittest.TestCase):
         self.assertIn("전환 추적", text)
         self.assertNotIn("손해", text)
 
-    def test_with_conversion_stays_profit_mode(self):
-        res = analyze([Item(id="a", name="a", level="keyword", clk=50, cost=1000, conv=1, sales=0)], Settings())
-        self.assertEqual(res["mode"], "profit")
+    def test_conversions_without_sales_amount_use_efficiency(self):
+        """전환 건수만 있고 매출 금액이 0이면 이익을 못 잼 — 예전엔 이익 기준으로 판단해 모든 키워드가 '중단 검토'가 됐음."""
+        items = [Item(id=str(i), name=str(i), level="keyword", clk=100, cost=50000, conv=5, sales=0) for i in range(5)]
+        res = analyze(items, Settings())
+        self.assertEqual(res["mode"], "efficiency")
+        self.assertFalse(any(it.verdict == "중단 검토" for it in items))
+        self.assertEqual(analyze([Item(id="a", name="a", level="keyword", clk=50, cost=1000, conv=1, sales=30000)], Settings())["mode"], "profit")
 
 
 class AlertTest(unittest.TestCase):
@@ -3746,3 +3750,55 @@ class BudgetWordingTest(unittest.TestCase):
             out = budget_exhaustion(camps, hourly, {"c1": 10000}, {"c1": "감액"}, {"c1": 9500}, mode)
             self.assertNotIn(bad, out[0]["detail"])
         self.assertIn("이익이 나지 않는", budget_exhaustion(camps, hourly, {"c1": 10000}, {"c1": "감액"}, {"c1": 9500})[0]["detail"])
+
+
+class MoneySafetyEngineTest(unittest.TestCase):
+    """독립 검토에서 재현된 '돈 잃는' 판단들이 다시 생기지 않게."""
+
+    def test_leads_vat_does_not_mark_average_keywords_down(self):
+        from leads import apply_leads
+        items = [Item(id=f"nkw-{i}", name=f"k{i}", level="keyword", clk=100, cost=10000, adgroup_id="grp-1") for i in range(4)]
+        data = {"installed": True, "keywords": [{"id": f"nkw-{i}", "leads": 2, "visits": 60} for i in range(4)], "total": {"adLeads": 8, "leads": 8}}
+        info = apply_leads(items, data, 0, 25.0, vat=True)
+        self.assertTrue(info and info.get("used"))
+        analyze(items, Settings(vat=True, margin=25.0))
+        self.assertTrue(all(it.verdict == "유지" for it in items), [it.verdict for it in items])
+
+    def test_tiny_sample_never_raises(self):
+        it = Item(id="a", name="a", level="keyword", clk=5, cost=2500, conv=1, sales=300000)
+        analyze([it, Item(id="b", name="b", level="keyword", clk=500, cost=250000, conv=10, sales=1000000)], Settings(min_clicks=30))
+        self.assertNotEqual(it.verdict, "증액")
+
+    def test_junk_words_do_not_block_buying_terms(self):
+        from insights import junk_hit
+        for term in ("따뜻한이불", "뜻깊은선물", "중고등수학학원", "재택근무의자", "케이크만들기키트", "무료주차한의원".replace("무료주차", " ")):
+            self.assertFalse(any(junk_hit(w, term.lower()) for w in ("뜻", "중고", "재택", "만들기", "무료")), term)
+        self.assertTrue(junk_hit("뜻", "텀블러 뜻"))
+        self.assertTrue(junk_hit("중고", "중고 텀블러"))
+        self.assertTrue(junk_hit("재택", "재택 부업"))
+
+    def test_brand_keyword_below_top_not_left_at_down(self):
+        from collect import mark_brand
+        it = Item(id="b", name="유어팀 텀블러", level="keyword", rank=2.4, verdict="감액", suggested_bid=700, bid=1000)
+        mark_brand([it], "유어팀 텀블러샵")
+        self.assertEqual((it.verdict, it.suggested_bid), ("유지", 0))
+
+    def test_no_forced_raise_when_target_cpc_is_lower(self):
+        from collect import suggest_bids
+        it = Item(id="k", name="k", level="keyword", bid=1000, clk=100, cost=100000, verdict="증액")
+        it.extra["vpc"] = 800               # 목표 클릭 단가 600원 < 지금 1,000원
+
+        class Api:
+            def position_bids(self, *a, **k): return {}
+        suggest_bids(Api(), "1", [it], Settings())
+        self.assertEqual(it.verdict, "유지")
+
+    def test_optimizer_respects_target_roas(self):
+        from optimize import optimize_bids
+        it = Item(id="k", name="k", level="keyword", bid=500, clk=200, cost=100000, verdict="감액", real_roas=4.2, profit=10000)
+
+        class Api:
+            def performance(self, cid, kid, bids, device="MOBILE"):
+                return [{"bid": b, "clicks": b / 2, "cost": b * b / 20} for b in bids]
+        optimize_bids(Api(), "1", [it], Settings(target_roas=500), [])
+        self.assertNotEqual(it.verdict, "증액")

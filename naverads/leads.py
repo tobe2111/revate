@@ -56,7 +56,7 @@ def match(items: list[Item], data: dict) -> tuple[dict[str, dict], int]:
     return out, unmatched
 
 
-def apply_leads(items: list[Item], data: dict | None, lead_value: float = 0, margin: float = 25.0) -> dict | None:
+def apply_leads(items: list[Item], data: dict | None, lead_value: float = 0, margin: float = 25.0, vat: bool = False) -> dict | None:
     """items 를 직접 바꿈. 돌려주는 것: 리포트에 실을 요약 (없으면 None)."""
     if not data or not data.get("installed"):
         return None
@@ -102,7 +102,8 @@ def apply_leads(items: list[Item], data: dict | None, lead_value: float = 0, mar
     if use:
         if per_lead <= 0:
             # 손익분기 = 계정 평균 문의당 비용 → 평균보다 싸게 받는 키워드가 '이익', 비싸게 받는 키워드가 '손해'
-            per_lead = (cost / ad_leads) / (margin / 100) if ad_leads else 0
+            # 광고비는 뒤에서 부가세 1.1 을 곱해 판단하므로 문의 가치도 같은 기준으로 — 아니면 평균 키워드가 늘 손익분기의 91% 로 '감액'
+            per_lead = (cost * (1.1 if vat else 1) / ad_leads) / (margin / 100) if ad_leads else 0
             implied = True
             source = "implied"
         for it in items:
