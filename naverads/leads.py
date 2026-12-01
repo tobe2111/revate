@@ -22,6 +22,8 @@ MIN_CAPTURE = 0.2     # 우리 코드가 잡은 방문이 클릭의 20% 도 안 
 WIN_PRIOR = 10        # 키워드별 계약 기록을 평균 쪽으로 당기는 세기 (문의 10건이면 반반)
 STALE_HOURS = 72      # 코드 신호가 이만큼 끊기면 경보
 CLICKS_FOR_CHECK = 100
+LEAD_RATE_MAX = 0.5   # 키워드 광고 문의는 그 키워드 네이버 클릭의 절반까지만 믿음 (가짜 신호 막기)
+SUSPECT_RATE = 0.3    # 계정 전체 문의율이 이보다 높으면 가짜 신호 의심 — 판단에 쓰지 않음
 MIN_LEADS = 3        # 계정 전체 광고 문의가 이보다 적으면 판단에 쓰지 않음 (우연에 휘둘림) — 참고로만 붙임
 TYPE_NAMES = {"call": "전화", "kakao": "카카오톡", "talk": "톡톡", "book": "네이버 예약", "form": "상담 신청", "done": "완료 페이지", "buy": "결제"}
 
@@ -82,10 +84,26 @@ def apply_leads(items: list[Item], data: dict | None, lead_value: float = 0, mar
     for it in items:
         if it.level == "keyword" and it.adgroup_id in blind:
             it.extra["untracked"] = True
+    # 가짜 신호 막기 — 문의 추적 코드는 공개돼 있어 누구나 가짜 문의를 보낼 수 있음. 네이버가 센 클릭은 바깥에서 못 바꾸므로,
+    # 키워드의 광고 문의는 그 키워드의 네이버 클릭의 LEAD_RATE_MAX 를 넘게 믿지 않음 (넘는 몫은 버림).
+    capped = 0
+    for it in items:
+        m = matched.get(it.id)
+        if m and it.level == "keyword":
+            lim = int(it.clk * LEAD_RATE_MAX)
+            if m["leads"] > lim:
+                capped += m["leads"] - lim
+                m["leads"] = lim
+                it.extra["leads"] = lim
     tracked = [it for it in items if it.level == "keyword" and not it.extra.get("untracked")]
     ad_leads = sum((matched.get(it.id) or {}).get("leads", 0) for it in tracked)
+    t_clk = sum(it.clk for it in tracked)
+    t_vis = sum((matched.get(it.id) or {}).get("visits", 0) for it in tracked)
+    # 계정 전체로 봐도 문의율이 비정상(광고 클릭의 SUSPECT_RATE 넘게)이거나, 광고 방문이 네이버 클릭의 2배를 넘으면
+    # 누가 가짜 신호를 넣고 있을 수 있음 → 판단에 쓰지 않고 운영사에게 알림
+    suspect = (capped > 0 and capped >= max(3, ad_leads)) or (t_clk > 0 and ad_leads > t_clk * SUSPECT_RATE) or (t_clk > 20 and t_vis > t_clk * 2)
     cost = sum(it.cost for it in tracked)    # 문의는 코드가 있는 페이지로 가는 키워드 광고에만 붙음
-    use = not naver_conv and ad_leads >= MIN_LEADS
+    use = not naver_conv and ad_leads >= MIN_LEADS and not suspect
     implied = False
     per_lead = float(lead_value or 0)
     source = "manual" if per_lead > 0 else ""
@@ -127,6 +145,7 @@ def apply_leads(items: list[Item], data: dict | None, lead_value: float = 0, mar
         **({"wins": {"won": int(won), "marked": int(marked), "leads": int(wins.get("leads") or 0), "value": round(wins.get("value") or 0),
                      "rate": round(won / marked, 3) if marked else 0, "deal": round(deal)}} if marked else {}),
         "untrackedGroups": len(blind),
+        **({"suspect": True, "capped": int(capped)} if suspect or capped else {}),
         "_queries": [q for q in (data.get("queries") or []) if q.get("q")],
         "byHour": list(data.get("byHour") or []), "byDevice": data.get("byDevice") or {},
         "unmarked": int(data.get("unmarked") or 0), "repeat": data.get("repeat") or {},
@@ -137,6 +156,8 @@ def apply_leads(items: list[Item], data: dict | None, lead_value: float = 0, mar
         "queries": [q for q in (data.get("queries") or []) if q.get("q")][:15],
         "daily": data.get("daily") or [],
         "note": ("" if use else
+                 "광고 클릭 수에 비해 문의가 비정상적으로 많아(누가 가짜 신호를 보내고 있을 수 있음) 이번엔 판단에 쓰지 않았습니다 — 운영사가 확인합니다."
+                 if suspect else
                  "네이버 전환 추적이 있어 판단은 네이버 숫자로 하고, 문의 수는 참고로 보여 드립니다." if naver_conv else
                  f"광고로 온 문의가 아직 {ad_leads}건이라 판단에 쓰기엔 적습니다 ({MIN_LEADS}건부터 씀)." if total.get("adVisits") else
                  "아직 키워드가 붙은 광고 방문이 없습니다 — 네이버 '자동 추적 URL 파라미터'가 켜져 있는지 확인해 주세요."),

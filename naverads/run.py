@@ -354,7 +354,7 @@ def main() -> None:
                 if auto_line:
                     lines = [auto_line] + list(lines)
             if today.weekday() == 0:                               # 월요일: 주간 마케터 보고를 맨 위에
-                wk = weekly_lines(acts, client["id"], today)
+                wk = weekly_lines(acts, client["id"], today, report.get("mode") or "profit")
                 if wk:
                     lines = wk + list(lines)
             link = f"{link_base(dash)}/ads/r/{conf.get('token', '')}"
@@ -577,7 +577,7 @@ OP_NAMES = {"bid_down": "입찰가 낮춤", "bid_up": "입찰가 올림", "off":
             "add_ad": "새 문구", "budget_up": "예산 올림"}
 
 
-def weekly_lines(acts: list[dict], cid: str, today: dt.date) -> list[str]:
+def weekly_lines(acts: list[dict], cid: str, today: dt.date, mode: str = "profit") -> list[str]:
     """월요일 '주간 마케터 보고': 지난 7일 한 조치와, 효과를 잰 조치들의 실제 결과. 할 말이 없으면 []."""
     mine = [a for a in acts if str(a.get("customerId")) == str(cid)]
     since = (today - dt.timedelta(days=7)).isoformat()
@@ -603,9 +603,13 @@ def weekly_lines(acts: list[dict], cid: str, today: dt.date) -> list[str]:
     if measured:
         gain = sum(float(a["after"].get("profitPerDay", 0)) - float(a["before"].get("profitPerDay", 0)) for a in measured)
         saved = sum(float(a["before"].get("costPerDay", 0)) - float(a["after"].get("costPerDay", 0)) for a in measured)
-        out.append(f"[주간 보고] 효과를 잰 항목 {len(measured)}개: 하루 이익 {'+' if gain >= 0 else '−'}{won(abs(gain))}"
-                   f" (한 달이면 약 {won(abs(gain) * 30)} {'더 남음' if gain >= 0 else '줄어듦'})"
-                   + (f", 하루 광고비 {won(saved)} 절약" if saved > 0 else ""))
+        if mode == "profit":
+            out.append(f"[주간 보고] 효과를 잰 항목 {len(measured)}개: 하루 이익 {'+' if gain >= 0 else '−'}{won(abs(gain))}"
+                       f" (한 달이면 약 {won(abs(gain) * 30)} {'더 남음' if gain >= 0 else '줄어듦'})"
+                       + (f", 하루 광고비 {won(saved)} 절약" if saved > 0 else ""))
+        else:                         # 이익을 모르는 계정 — 광고비 변화만 (이익이라고 말하지 않음)
+            out.append(f"[주간 보고] 효과를 잰 항목 {len(measured)}개: 하루 광고비 "
+                       + (f"{won(saved)} 절약 (한 달이면 약 {won(saved * 30)})" if saved > 0 else f"{won(-saved)} 늘어남 (클릭을 더 받으려 올린 몫)"))
     return out
 
 
@@ -659,7 +663,8 @@ def alimtalk_lines(report: dict, lines: list[str]) -> list[str]:
     """알림톡은 짧게: 이상 신호 → 핵심 숫자 → 코멘트 첫 줄."""
     out = [f"⚠️ {a['title']}" for a in report.get("alerts", [])][:2]
     t = report["totals"]
-    out.append(f"광고비 {t['cost']:,}원" + ("" if report.get("mode") == "efficiency" else f" · 실제 남은 돈 {t['profit']:,}원"))
+    out.append(f"광고비 {t['cost']:,}원" + (f" · 실제 남은 돈 {t['profit']:,}원" if report.get("mode") == "profit"
+                                          else f" · 광고 문의 {(report.get('leads') or {}).get('matched', 0):,}건" if report.get("mode") == "leads" else ""))
     out += [l for l in lines if l.strip()][:1]
     return [l[:120] for l in out][:5]
 

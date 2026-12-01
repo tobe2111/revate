@@ -51,6 +51,12 @@ def weight_targets(items: list[dict], device: str, w: int) -> tuple[list[dict], 
     return [{"op": "device_weight", "id": f"dev:{gid}|{device}|{w}", "label": f"'{name}' 에 적용"} for gid, (name, _) in top], share
 
 
+def _sig(words) -> str:
+    """묶음 할 일(제외 키워드 n개 등)의 id 꼬리 — 내용이 바뀌면 새 할 일로 보아 '며칠째 대기'가 이어지지 않게."""
+    import hashlib
+    return hashlib.sha1("|".join(sorted(str(w) for w in words)).encode()).hexdigest()[:8]
+
+
 def _conf(clk: float, min_clicks: float) -> str:
     """판단에 쓴 클릭 수로 확실도 — 사람 마케터가 '아직 표본이 적다'고 말하는 기준을 숫자로."""
     m = max(min_clicks or 30, 1)
@@ -91,7 +97,8 @@ def build_plan(report: dict) -> list[dict]:
         if v == "중단 검토":
             why = f"{days}일 광고비 {_won(cost)} · 클릭 {clk:,}번" + (f" · 남은 돈 {_won(it.get('profit') or 0)}" if profit_mode else "")
             add(f"stop:{it.get('id')}", "stop", f"'{name}' ({grp}) 광고 끄기", why + (f" — {it['note']}" if it.get("note") else ""),
-                "auto", conf, save=cost / days, gain=(-(it.get("profit") or 0)) / days if profit_mode else 0)
+                "auto", conf, save=0 if profit_mode else cost / days,       # 이익 계정은 '더 남는 돈'만 (아낀 돈과 겹쳐 두 번 세지 않게)
+                gain=(-(it.get("profit") or 0)) / days if profit_mode else 0)
         elif v == "감액" and cost > 0:
             frac = (1 - sb / bid) if bid and 0 < sb < bid else step
             to = f" {bid:,}원 → {sb:,}원" if bid and 0 < sb < bid else f" {round(step * 100)}% 낮추기"
@@ -125,7 +132,7 @@ def build_plan(report: dict) -> list[dict]:
     if neg:
         cost = sum(n.get("cost") or 0 for n in neg)
         sure = [n for n in neg if n.get("kind") != "ai"]
-        add("neg", "neg", f"제외 키워드 {len(neg)}개 등록: " + ", ".join(n["term"] for n in neg[:5]) + (" 등" if len(neg) > 5 else ""),
+        add("neg:" + _sig(n["term"] for n in neg), "neg", f"제외 키워드 {len(neg)}개 등록: " + ", ".join(n["term"] for n in neg[:5]) + (" 등" if len(neg) > 5 else ""),
             f"최근 {SEARCH_TERM_DAYS}일 이 검색어들로 {_won(cost)}이 나갔고 살 사람이 아닐 가능성이 큽니다"
             + (f" (AI 판단 {len(neg) - len(sure)}개는 사람이 확인)" if len(sure) < len(neg) else ""),
             "auto", "높음" if sure else "보통", save=cost / SEARCH_TERM_DAYS,
@@ -143,14 +150,14 @@ def build_plan(report: dict) -> list[dict]:
             parts.append(f"손님이 실제로 검색해 클릭한 말 {len(real)}개")
         if ai:
             parts.append(f"네이버 연관 검색어에서 고른 말 {len(ai)}개 (월 검색 합계 {sum(p.get('monthly') or 0 for p in ai):,}회)")
-        add("add", "add", f"새 키워드 {len(pos)}개 등록: " + ", ".join(p["term"] for p in pos[:5]) + (" 등" if len(pos) > 5 else ""),
+        add("add:" + _sig(p["term"] for p in pos), "add", f"새 키워드 {len(pos)}개 등록: " + ", ".join(p["term"] for p in pos[:5]) + (" 등" if len(pos) > 5 else ""),
             " · ".join(parts) + " — 키워드로 등록하면 입찰가를 따로 정하고 성과를 따로 봅니다",
             "auto", "보통" if real else "낮음", clicks=clicks,
             extra={"terms": [p["term"] for p in pos[:20]]})
 
     ex = report.get("expansion")
     if ex:
-        add("exp", "neg", ex["title"], ex["detail"],
+        add("exp:" + _sig(t["term"] for t in ex.get("terms") or []), "neg", ex["title"], ex["detail"],
             NAVER + "광고그룹 → 기본 설정 → '확장 검색' · 'AI 확장' — 먼저 제외 키워드로 막아 보고, 그래도 새면 끕니다",
             "보통", save=(ex.get("cost") or 0) / SEARCH_TERM_DAYS * 0.5)   # 넓힌 말의 절반쯤이 헛돈이라고 보수적으로 어림
     for r in (report.get("reach") or [])[:5]:
@@ -210,12 +217,12 @@ def build_plan(report: dict) -> list[dict]:
             "quality", "보통", save=(q.get("cost") or 0) / days * 0.1)
     for x in report.get("structure") or report.get("insights") or []:
         if str(x.get("title", "")).startswith("뜻이 다른 키워드가 섞인"):
-            add("split", "quality", "광고그룹 나누기: " + x["title"], x.get("detail", ""),
+            add("split:" + _sig([x["title"]]), "quality", "광고그룹 나누기: " + x["title"], x.get("detail", ""),
                 NAVER + "캠페인 → 새 광고그룹 만들기 → 묶음의 키워드를 옮기고, 제목에 그 묶음의 핵심어를 넣은 문구를 새로 씁니다", "보통")
             break
     ext = report.get("extensionIdeas") or []
     if ext:
-        add("ext", "ext", f"확장소재 붙이기: " + ", ".join(e["adgroup"] for e in ext[:3]) + (" 등" if len(ext) > 3 else ""),
+        add("ext:" + _sig(e["adgroup"] for e in ext), "ext", f"확장소재 붙이기: " + ", ".join(e["adgroup"] for e in ext[:3]) + (" 등" if len(ext) > 3 else ""),
             "확장소재(전화 · 홍보문구 · 서브링크)가 붙으면 광고가 커져 클릭률이 오릅니다", "ext", "보통")
 
     # 7) 세팅 점검표의 할 일 (전환 추적 · 예산 없음 등) — 돈으로 못 재지만 영향이 큰 것

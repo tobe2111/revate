@@ -220,7 +220,8 @@ def proof_lines(report: dict) -> list[str]:
     ck = (r["clk"] - b["clk"]) / b["clk"]
     out.append(f"하루 클릭 {b['clk']:,}번 → {r['clk']:,}번 ({abs(ck):.0%} {'늘어남' if ck >= 0 else '줄어듦'})")
     if naver_profit(report) and b.get("sales") is not None and b["cost"] and r["cost"]:
-        rb, rr = b["sales"] / b["cost"], r["sales"] / r["cost"]
+        vf = 1.1 if (report.get("settings") or {}).get("vat") else 1      # 네이버 화면과 같게 부가세 빼고
+        rb, rr = b["sales"] / b["cost"] * vf, r["sales"] / r["cost"] * vf
         out.append(f"네이버 표시 ROAS {rb:.0%} → {rr:.0%}")
     return out
 
@@ -236,7 +237,7 @@ def build_monthly(api: NaverAds, client: dict, s: Settings, year: int, month: in
     cost = sum(to_num(v.get("salesAmt")) for v in pst.values())
     sales = sum(to_num(v.get("convAmt")) for v in pst.values())
     rep["prevMonth"] = {
-        "month": f"{py}-{pm:02d}",
+        "month": f"{py}-{pm:02d}", "days": (pu - ps).days + 1,
         "cost": round(cost * (1.1 if s.vat else 1)), "sales": round(sales),
         "clk": round(sum(to_num(v.get("clkCnt")) for v in pst.values())),
         "conv": round(sum(to_num(v.get("ccnt")) for v in pst.values()), 1),
@@ -1035,6 +1036,8 @@ def build_report(api: NaverAds, client: dict, s: Settings, today: dt.date, *,
             lead_info = apply_leads(items, leads(d(since), d(until)), s.lead_value, s.margin, vat=s.vat)
         except Exception as e:  # noqa: BLE001 — 문의 추적이 리포트를 막지 않게
             diagnostics.append(f"문의 추적 읽기 실패: {type(e).__name__}")
+    if lead_info and lead_info.get("suspect"):
+        diagnostics.append(f"문의 추적: 네이버 클릭보다 문의 · 방문이 비정상적으로 많음 — 가짜 신호 의심, 판단에 안 씀 (버린 문의 {lead_info.get('capped', 0)}건)")
     result = analyze(items, s)
     if result["mode"] == "efficiency" and any(it.conv > 0 for it in items):
         diagnostics.append("전환 건수는 잡히는데 매출 금액이 0 — 이익을 못 재 클릭 효율로 판단함. 전환 스크립트에 금액(value)을 넣어야 이익 판단이 됨")
@@ -1220,7 +1223,8 @@ def build_report(api: NaverAds, client: dict, s: Settings, today: dt.date, *,
     raw_sales = sum(to_num(v.get("convAmt")) for v in cst.values())
     naver_shown = {"cost": round(raw_cost), "sales": round(raw_sales),
                    "clk": round(sum(to_num(v.get("clkCnt")) for v in cst.values())),
-                   "roas": round(raw_sales / raw_cost, 3) if raw_cost else 0}
+                   # 네이버 광고시스템 화면의 ROAS 는 부가세 빼고 계산 — 화면 숫자와 같게 (광고비 칸은 다른 표와 같은 기준 그대로)
+                   "roas": round(raw_sales / (raw_cost / (1.1 if s.vat else 1)), 3) if raw_cost else 0}
     summary = rule_summary({**result, "naverShown": naver_shown}, s, "키워드")   # 잘리기 전 전체 키워드로
     if lead_mode:
         from leads import summary_lines
