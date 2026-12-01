@@ -3576,3 +3576,31 @@ class EfficiencyBidTest(unittest.TestCase):
                1150: {"clicks": 101, "cost": 52000}, 1300: {"clicks": 102, "cost": 57000}}
         n, it = self._run(est, bid=850, cost=40000, clk=95)
         self.assertEqual((n, it.verdict), (0, "유지"))
+
+
+class DeviceWeightPlanTest(unittest.TestCase):
+    def test_device_weight_plan_carries_apply_targets(self):
+        from plan import build_plan
+        rep = {"mode": "efficiency", "period": {"days": 10}, "settings": {"minClicks": 20}, "totals": {"cost": 100000, "clk": 200},
+               "items": [{"level": "keyword", "id": "k1", "name": "a", "adgroup": "큰그룹", "adgroupId": "grp-big", "cost": 9000, "clk": 30, "verdict": "유지"},
+                         {"level": "keyword", "id": "k2", "name": "b", "adgroup": "작은그룹", "adgroupId": "grp-small", "cost": 100, "clk": 2, "verdict": "유지"}],
+               "breakdown": {"device": [{"key": "PC", "cost": 60000, "clk": 40}, {"key": "모바일", "cost": 40000, "clk": 160}]}}
+        row = next(x for x in build_plan(rep) if x["kind"] == "segment")
+        self.assertIn("70%", row["title"])                                 # 한 번에 30% 넘게는 안 내림
+        self.assertEqual([a["id"] for a in row["apply"]], ["dev:grp-big|PC|70", "dev:grp-small|PC|70"])
+        self.assertEqual(row["apply"][0]["op"], "device_weight")
+
+
+class ShapeProbeTest(unittest.TestCase):
+    def test_records_only_key_names(self):
+        from collect import shape_probe
+
+        class Api:
+            def get(self, path, cid, **p):
+                return [{"targetTp": "TIME_WEEKLY_TARGET", "target": {"mon": [{"hour": 3, "weight": 80}]}}]
+
+            def ad_extensions(self, cid, gid):
+                return [{"type": "HEADLINE", "adExtension": '{"headline": "비밀 문구"}'}, {"type": "IMAGE", "adExtension": {}}]
+        out = shape_probe(Api(), "1", [Item(id="k", name="a", level="keyword", adgroup_id="grp-1", cost=10)])
+        self.assertEqual(out, ["모양 TIME_WEEKLY_TARGET target={mon:[{hour:int,weight:int}]}", "모양 확장소재 HEADLINE adExtension={headline:str}"])
+        self.assertNotIn("비밀", " ".join(out))                          # 값은 남기지 않음
