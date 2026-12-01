@@ -2253,6 +2253,56 @@ class AiMarketingOpsTest(unittest.TestCase):
         self.assertEqual([(k["term"], k["source"]) for k in out], [("원목침대퀸", "ai")])  # 검색수 없는 것 · 정보 탐색은 버림
         self.assertGreater(out[0]["monthly"], 1000)
 
+    def test_ai_keywords_use_naver_related_terms_without_profit(self):
+        """전환 추적이 없어 이익이 0 이어도 클릭 많은 그룹을 고르고, 네이버 연관 검색어를 AI 에 보여 줌."""
+        import collect
+        from unittest import mock
+        items = [Item(id="k1", name="강남피부과", level="keyword", adgroup="피부", adgroup_id="g-big", campaign="c",
+                      verdict="유지", clk=300, cost=90000),
+                 Item(id="k2", name="역삼피부과", level="keyword", adgroup="피부2", adgroup_id="g-small", campaign="c",
+                      verdict="유지", clk=10, cost=3000)]
+        calls = []
+
+        class Api:
+            def related_keywords(self, cid, hints):
+                calls.append(list(hints))
+                if hints == ["강남피부과"]:
+                    return [{"relKeyword": "강남피부과추천", "monthlyPcQcCnt": "800", "monthlyMobileQcCnt": "2,200", "compIdx": "중간"},
+                            {"relKeyword": "강남피부과", "monthlyPcQcCnt": "9000", "monthlyMobileQcCnt": "9000"},
+                            {"relKeyword": "피부과알바", "monthlyPcQcCnt": "< 10", "monthlyMobileQcCnt": "< 10"}]
+                return []
+        sent = {}
+
+        def fake(groups, existing, business=""):
+            sent["groups"] = groups
+            return [{"adgroupId": "g-big", "keyword": "강남피부과추천"}]
+        with mock.patch.object(collect, "AI_KW_GROUPS", 1), mock.patch.object(collect, "suggest_keywords", fake):
+            out = collect.ai_keywords(Api(), "1", items, [], "", {})
+        self.assertEqual([g["adgroupId"] for g in sent["groups"]], ["g-big"])          # 클릭 많은 그룹
+        self.assertEqual(sent["groups"][0]["네이버연관검색어"], [{"keyword": "강남피부과추천", "월검색수": 3000}])  # 등록된 것 · 검색 적은 것 뺌
+        self.assertEqual(calls, [["강남피부과"]])                                       # 연관 검색어에서 고른 건 다시 안 물어봄
+        self.assertEqual((out[0]["term"], out[0]["monthly"], out[0]["comp"]), ("강남피부과추천", 3000, "중간"))
+
+    def test_comment_payload_has_setting_material(self):
+        """AI 코멘트가 '무엇을 어떻게' 바꿀지 말할 재료 — 데이터 충분도 · 점검표 할 일 · 비용 큰 키워드 · 후보 키워드."""
+        import ai
+        rep = {"mode": "efficiency", "period": {"days": 14}, "settings": {}, "breakEvenRoas": 3, "yesterday": {},
+               "totals": {"clk": 120, "cost": 50000}, "byVerdict": {}, "lossCost": 0, "saving": 0,
+               "items": [{"level": "keyword", "name": "꽃배달", "adgroup": "꽃", "cost": 40000, "clk": 80, "imp": 4000,
+                          "rank": 1.2, "bid": 700, "suggestedBid": 500, "verdict": "감액", "note": "1위 유지 비용 큼"},
+                         {"level": "keyword", "name": "꽃집", "adgroup": "꽃", "cost": 100, "clk": 1, "imp": 50, "verdict": "판단 보류"}],
+               "setupPlan": {"items": [{"area": "예산", "status": "todo", "title": "하루 예산이 없는 캠페인", "action": "예산 잡기"},
+                                       {"area": "x", "status": "ok", "title": "됨"}]},
+               "positiveKeywords": [{"term": "꽃배달당일", "adgroup": "꽃", "monthly": 900, "source": "ai"}],
+               "breakdown": {"device": [{"key": "PC", "cost": 10000, "clk": 20}]}}
+        p = ai._payload(rep)
+        self.assertEqual(p["데이터충분도"], {"기간일수": 14, "총클릭": 120, "판단된키워드수": 1, "판단보류키워드수": 1})
+        self.assertEqual([r["title"] for r in p["세팅점검표_할일"]], ["하루 예산이 없는 캠페인"])
+        top = p["광고비큰키워드"][0]
+        self.assertEqual((top["키워드"], top["클릭률%"], top["클릭당비용"], top["제안입찰가"]), ("꽃배달", 2.0, 500, 500))
+        self.assertEqual(p["새키워드후보"][0]["term"], "꽃배달당일")
+        self.assertEqual(p["기기별"], [{"key": "PC", "cost": 10000, "clk": 20}])
+
     def test_ai_keyword_filter_drops_unknown_groups_and_existing(self):
         import ai
         from unittest import mock

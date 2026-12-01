@@ -29,7 +29,9 @@ LAG_DAYS = 2              # 전환이 늦게 잡히는 최근 일수
 #   exclude: 최근 2일을 판정에서 뺌   none: 아무것도 안 함
 LAG_MODE = "correct"
 EXT_IDEA_GROUPS = 3       # AI 확장소재 문구를 쓸 광고그룹 수
-AI_KW_GROUPS = 6          # AI 키워드 발굴에 보낼 잘 되는 광고그룹 수
+AI_KW_GROUPS = 8          # AI 키워드 발굴에 보낼 광고그룹 수
+AI_KW_REL_PER_GROUP = 25  # 그룹마다 AI 에 보여 줄 네이버 연관 검색어 수 (검색수 많은 순)
+AI_KW_MAX = 20            # 리포트에 올릴 새 키워드 후보 최대 수
 AI_KW_MIN_MONTHLY = 50    # 네이버 키워드 도구 월간 검색수(PC+모바일)가 이 이상인 제안만
 AI_KW_EST_CTR = 0.02      # 새 키워드 하루 광고비 어림에 쓰는 클릭률 (보수적으로 높게)
 AI_KW_FALLBACK_CPC = 500  # 그룹 클릭 단가를 모를 때
@@ -541,27 +543,59 @@ def _extras(api, cid, s, result, daily, camp_name, group_names, product_items, t
 
 
 def ai_keywords(api, cid, items, text_ads, brand, ai_flag) -> list[dict]:
-    """잘 되는(증액·유지) 광고그룹마다 AI 가 새 키워드를 제안 → 네이버 키워드 도구 검색수로 걸러 새 키워드 후보 모양으로."""
-    groups: dict[str, dict] = {}
-    for it in sorted(items, key=lambda i: -i.profit):
-        if it.level != "keyword" or not it.adgroup_id or it.verdict not in ("증액", "유지"):
+    """광고그룹마다 새 키워드 후보: 네이버 키워드 도구의 연관 검색어(실제 검색수 있음)를 AI 에 보여 주고
+    그 그룹 상품을 살 사람의 말만 고르게 + AI 가 직접 떠올린 말 → 검색수 확인된 것만 새 키워드 후보 모양으로.
+    예전에는 '이익 큰 그룹'만 골랐는데, 전환 추적이 없는 계정은 이익이 전부 0 이라 그룹 고르기가 사실상 무작위였고
+    AI 가 상상만으로 제안해 검색수 확인에서 대부분 떨어졌음."""
+    profit_mode = any(i.profit for i in items)
+    score: dict[str, float] = {}
+    good: set[str] = set()
+    for it in items:
+        if it.level != "keyword" or not it.adgroup_id or it.verdict == "중단 검토":
             continue
-        g = groups.setdefault(it.adgroup_id, {"adgroupId": it.adgroup_id, "campaign": it.campaign, "adgroup": it.adgroup, "keywords": []})
-        if len(g["keywords"]) < 10:
-            g["keywords"].append(it.name)
-    picked = list(groups.values())[:AI_KW_GROUPS]
+        score[it.adgroup_id] = score.get(it.adgroup_id, 0) + (it.profit if profit_mode else it.clk)
+        if it.verdict in ("증액", "유지"):
+            good.add(it.adgroup_id)
+    gids = sorted(score, key=lambda g: (g not in good, -score[g]))[:AI_KW_GROUPS]   # 잘 되는 그룹 먼저, 그 안에서 이익(없으면 클릭) 큰 순
+    groups: dict[str, dict] = {}
+    for gid in gids:
+        mine = sorted((i for i in items if i.level == "keyword" and i.adgroup_id == gid), key=lambda i: -i.clk)
+        groups[gid] = {"adgroupId": gid, "campaign": mine[0].campaign, "adgroup": mine[0].adgroup,
+                       "keywords": [i.name for i in mine[:10]]}
+    picked = list(groups.values())
+    if not picked:
+        return []
     for g in picked:
         ad = next((a for a in text_ads if a.get("adgroupId") == g["adgroupId"]), None)
         if ad:
             g["headline"], g["description"] = ad.get("headline", ""), ad.get("description", "")
     existing = {it.name.replace(" ", "").lower() for it in items if it.level == "keyword"}
+    vol: dict[str, float] = {}
+    comp: dict[str, str] = {}
+
+    def remember(rows):
+        for r in rows:
+            k = str(r.get("relKeyword", "")).replace(" ", "")
+            if k:
+                vol[k] = to_num(r.get("monthlyPcQcCnt")) + to_num(r.get("monthlyMobileQcCnt"))
+                comp[k] = str(r.get("compIdx") or "")
+    # 1) 그룹의 클릭 많은 키워드 5개로 네이버 연관 검색어를 받아 둠 (실제로 검색되는 말 + 검색수)
+    for g in picked:
+        try:
+            rows = api.related_keywords(cid, g["keywords"][:5])
+        except Exception:  # noqa: BLE001 — 한 그룹 실패해도 나머지는 진행
+            rows = []
+        remember(rows)
+        rel = [(str(r.get("relKeyword", "")).replace(" ", "")) for r in rows]
+        rel = [k for k in dict.fromkeys(rel) if k and k.lower() not in existing and vol.get(k, 0) >= AI_KW_MIN_MONTHLY]
+        g["네이버연관검색어"] = [{"keyword": k, "월검색수": round(vol[k])} for k in sorted(rel, key=lambda k: -vol[k])[:AI_KW_REL_PER_GROUP]]
     cands = [c for c in suggest_keywords(picked, existing, brand) if c["keyword"] not in ai_flag]
     if not cands:
         return []
-    vol: dict[str, float] = {}
-    for i in range(0, len(cands), 5):                    # 키워드 도구는 한 번에 힌트 5개
-        for r in api.related_keywords(cid, [c["keyword"] for c in cands[i:i + 5]]):
-            vol[str(r.get("relKeyword", "")).replace(" ", "")] = to_num(r.get("monthlyPcQcCnt")) + to_num(r.get("monthlyMobileQcCnt"))
+    # 2) AI 가 직접 떠올린 말은 검색수를 따로 확인
+    missing = [c["keyword"] for c in cands if c["keyword"] not in vol]
+    for i in range(0, len(missing), 5):                  # 키워드 도구는 한 번에 힌트 5개
+        remember(api.related_keywords(cid, missing[i:i + 5]))
     meta = {g["adgroupId"]: g for g in picked}
     # 등록하면 하루에 얼마나 쓸지 어림 (자동 운영의 광고비 한도용): 월 검색수/30 × 클릭률 2% × 그 그룹 평균 클릭 단가
     cpc: dict[str, float] = {}
@@ -571,9 +605,10 @@ def ai_keywords(api, cid, items, text_ads, brand, ai_flag) -> list[dict]:
         cpc[gid] = cost / clk if clk else AI_KW_FALLBACK_CPC
     out = [{"term": c["keyword"], "adgroupId": c["adgroupId"], "campaign": meta[c["adgroupId"]]["campaign"],
             "adgroup": meta[c["adgroupId"]]["adgroup"], "clk": 0, "cost": 0, "source": "ai", "monthly": round(vol[c["keyword"]]),
+            **({"comp": comp[c["keyword"]]} if comp.get(c["keyword"]) else {}),
             "estDaily": round(vol[c["keyword"]] / 30 * AI_KW_EST_CTR * cpc[c["adgroupId"]])}
            for c in cands if vol.get(c["keyword"], 0) >= AI_KW_MIN_MONTHLY]
-    return sorted(out, key=lambda x: -x["monthly"])[:10]
+    return sorted(out, key=lambda x: -x["monthly"])[:AI_KW_MAX]
 
 
 def alert_causes(api, cid, alerts, camp_name, yday: dt.date, s, use_ai: bool) -> None:
