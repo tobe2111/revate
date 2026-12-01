@@ -2789,3 +2789,26 @@ class ProbeShapeTest(unittest.TestCase):
         self.assertIn("CODE:WEB_SITE", txt)
         self.assertIn("CODE:TIME_WEEKLY_TARGET", txt)
         self.assertIn("pcNetworkBidWeight", txt)
+
+
+class SetupDraftTest(unittest.TestCase):
+    class Api:
+        def related_keywords(self, cid, hints):
+            return [{"relKeyword": "이대만화카페", "monthlyPcQcCnt": 120, "monthlyMobileQcCnt": 880, "compIdx": "중간"},
+                    {"relKeyword": "만화카페", "monthlyPcQcCnt": 2000, "monthlyMobileQcCnt": 9000, "compIdx": "높음"},
+                    {"relKeyword": "강아지분양", "monthlyPcQcCnt": 500, "monthlyMobileQcCnt": 500, "compIdx": "높음"},
+                    {"relKeyword": "이대카페", "monthlyPcQcCnt": 5, "monthlyMobileQcCnt": 10, "compIdx": "낮음"}]
+        def position_bids_kw(self, cid, t):
+            return {k: 900 for k in t}
+
+    def test_draft_filters_groups_and_fits_budget(self):
+        from plan_setup import build_setup_draft
+        d = build_setup_draft(self.Api(), "1", {"business": "만화카페", "region": "이대", "budget": 200}, {"만화카페"})
+        kws = [k["keyword"] for g in d["groups"] for k in g["keywords"]]
+        self.assertEqual(kws, ["이대만화카페"])                 # 엉뚱한 말 · 검색 적은 말 · 이미 있는 말은 뺌
+        self.assertLess(d["groups"][0]["keywords"][0]["bid"], 900)   # 하루 예산에 맞춰 입찰가를 낮춤
+        self.assertTrue(d["groups"][0]["keywords"][0]["local"])
+
+    def test_no_business_no_draft(self):
+        from plan_setup import build_setup_draft
+        self.assertIsNone(build_setup_draft(self.Api(), "1", {"business": ""}, set()))
