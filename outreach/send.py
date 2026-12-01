@@ -55,10 +55,21 @@ SUBJECT = "[제휴 제안] 네이버 광고 예산 페이백 제휴 제안의 �
 SMTP_HOST, SMTP_PORT = "smtp.gmail.com", 465
 IMAP_HOST, IMAP_PORT = "imap.gmail.com", 993
 
-# 워밍업: 새로 인증한 도메인의 평판을 쌓기 위해 조금씩 늘림 (메일함 1개당 하루 50통이 상한)
-# 시작일로부터 몇 주째인지에 따라 하루 발송 수가 정해짐
-WARMUP_START = "2026-12-07"
-WARMUP_STEPS = [20, 30, 40, 50]   # 1주차 20통 → 2주차 30통 → 3주차 40통 → 4주차부터 50통
+# 워밍업: 시작일로부터 몇 주째인지에 따라 하루 발송 수가 정해짐 (하루 기준)
+# (몇 주 동안, 하루 몇 통) 순서. 마지막 줄 이후로는 마지막 값 유지.
+# 구글 워크스페이스 계정 1개의 하루 발송 한도는 약 2,000통이라 최종 1,950통.
+WARMUP_START = "2026-12-02"
+WARMUP_STEPS = [
+    (1, 100),    # 1주차
+    (1, 150),    # 2주차
+    (1, 200),    # 3주차
+    (2, 300),    # 4~5주차
+    (2, 500),    # 6~7주차
+    (2, 750),    # 8~9주차
+    (2, 1000),   # 10~11주차
+    (2, 1500),   # 12~13주차
+    (1, 1950),   # 14주차부터 계속
+]
 
 # 자동 예약 실행은 평일(월~금)에만. 아래 날짜도 쉼 (공휴일·쉬고 싶은 날을 "YYYY-MM-DD" 로 추가)
 OFF_DATES = {
@@ -68,7 +79,9 @@ OFF_DATES = {
     "2027-03-01",  # 삼일절
 }
 
-DELAY_RANGE = (30.0, 90.0)      # 메일 사이 쉬는 시간(초) — 사람이 보내듯 띄엄띄엄
+MAX_DELAY = 60.0                # 메일 사이 평균 쉬는 시간(초) 상한 — 적게 보내는 날은 띄엄띄엄
+SEND_WINDOW_SEC = 4 * 3600      # 하루 발송을 이 시간 안에 끝냄 (GitHub 실행 시간 제한 5시간 안쪽)
+STOP_AFTER_SEC = 4.5 * 3600     # 이 시간이 지나면 남은 건 다음 날로 넘기고 보고
 RECORD_EVERY = 10               # 몇 통마다 시트에 기록할지
 RECONNECT_EVERY = 50            # 몇 통마다 메일 서버에 다시 접속할지
 MAX_CONSECUTIVE_ERRORS = 3      # 연속 오류가 이만큼 나면 그날은 중단
@@ -93,7 +106,17 @@ def today_limit(today: dt.date) -> int:
         return int(override)
     start = dt.date.fromisoformat(os.environ.get("WARMUP_START", "").strip() or WARMUP_START)
     week = max((today - start).days, 0) // 7
-    return WARMUP_STEPS[min(week, len(WARMUP_STEPS) - 1)]
+    for weeks, n in WARMUP_STEPS:
+        if week < weeks:
+            return n
+        week -= weeks
+    return WARMUP_STEPS[-1][1]
+
+
+def delay_range(count: int) -> tuple[float, float]:
+    """하루 발송 수에 맞춰 메일 사이 간격을 정함 (평균의 0.5~1.5배 사이에서 무작위)."""
+    avg = min(MAX_DELAY, SEND_WINDOW_SEC / max(count, 1))
+    return (avg * 0.5, avg * 1.5)
 
 
 # ───────── 시트(Apps Script) 연결 ─────────
@@ -365,7 +388,11 @@ def main() -> None:
     ok = fail = 0
     consecutive = 0
     stop_reason = ""
+    gap = delay_range(len(targets))
     for i, t in enumerate(targets, 1):
+        if time.time() - started > STOP_AFTER_SEC:
+            stop_reason = f"시간 제한으로 {i - 1}통에서 멈춤 (남은 곳은 다음 날 발송)"
+            break
         ts = dt.datetime.now(KST).strftime("%Y-%m-%d %H:%M")
         try:
             msg = build_message(t["email"], html, text, t.get("name", ""))
@@ -397,7 +424,7 @@ def main() -> None:
         if i % 50 == 0:
             log(f"진행 {i}/{len(targets)} (성공 {ok}, 실패 {fail})")
         if i < len(targets):
-            time.sleep(random.uniform(*DELAY_RANGE))
+            time.sleep(random.uniform(*gap))
     sheet.record(pending)
     mailer.close()
 
