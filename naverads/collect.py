@@ -14,7 +14,7 @@ from insights import (winning_ads, breakdown_rows, low_ctr_ads, negative_candida
 from conversions import BASIS_NAMES, aggregate, parse_rows as parse_conv, trustworthy
 from conversions import apply as apply_conv
 from naver_api import NaverAds, NaverAdsError, to_num
-from optimize import (competition_alert, silent_audit, review_audit, review_block, extension_audit, brand_audit, structure_audit, ab_tests, assign_experiment, backtest, budget_exhaustion, low_quality, optimize_bids,
+from optimize import (competition_alert, silent_audit, review_audit, review_block, extension_audit, brand_audit, structure_audit, ab_tests, assign_experiment, backtest, budget_exhaustion, sim_tune, low_quality, optimize_bids,
                       positive_candidates)
 from tracking import assess
 
@@ -514,6 +514,9 @@ def _extras(api, cid, s, result, daily, camp_name, group_names, product_items, t
         bt = soft("과거 데이터 검증", lambda: backtest(api, cid, result["items"], s, today))
         if bt:
             out["backtest"] = bt
+        sim = soft("과거 데이터 시뮬레이션", lambda: sim_tune(api, cid, result["items"], s, today))
+        if sim:
+            out["simTune"] = sim
     return out
 
 

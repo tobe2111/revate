@@ -22,6 +22,11 @@ on:
         description: "월말 보고서를 지금 만들 달 (예: 2026-11). 비워두면 매월 1일에만 자동으로 지난달"
         required: false
         default: ""
+      learn:
+        description: "과거 데이터 시뮬레이션 학습을 오늘 바로 (보통은 월요일마다 자동)"
+        required: false
+        default: false
+        type: boolean
       resend:
         description: "오늘 이미 받은 고객에게도 다시 보내기 (보통은 끄고 — 못 받은 고객에게만 보냄)"
         required: false
@@ -145,6 +150,7 @@ jobs:
           ANTHROPIC_ORGANIZATION_ID: ${{ vars.ANTHROPIC_ORGANIZATION_ID || '3f407877-f315-4c21-8d5e-ad2db8c7f624' }}
           ANTHROPIC_WORKSPACE_ID: ${{ vars.ANTHROPIC_WORKSPACE_ID || 'wrkspc_01MUuPjkwunNH86fARK6xZDZ' }}
           AI_MODEL: ${{ vars.AI_MODEL }}
+          BACKTEST: ${{ inputs.learn && '1' || '' }}
           # 선택: 다른 매체 (없으면 건너뜀)
           META_ACCESS_TOKEN: ${{ secrets.META_ACCESS_TOKEN }}
           GOOGLE_ADS_DEVELOPER_TOKEN: ${{ secrets.GOOGLE_ADS_DEVELOPER_TOKEN }}
