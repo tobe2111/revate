@@ -63,6 +63,7 @@ jobs:
           NAVER_CUSTOMER_ID: ${{ secrets.NAVER_CUSTOMER_ID }}
           NAVER_ACCOUNTS: ${{ secrets.NAVER_ACCOUNTS }}
           DASHBOARD_URL: ${{ secrets.DASHBOARD_URL }}
+          REPORT_LINK_BASE: ${{ vars.REPORT_LINK_BASE }}
           DASHBOARD_TOKEN: ${{ secrets.DASHBOARD_TOKEN }}
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
           # AI 연결 — ID 페더레이션. 아래 번호는 비밀이 아닙니다 (규칙이 이 저장소 main 의 실행만 받아 줌).
@@ -142,6 +143,7 @@ jobs:
           NAVER_CUSTOMER_ID: ${{ secrets.NAVER_CUSTOMER_ID }}
           NAVER_ACCOUNTS: ${{ secrets.NAVER_ACCOUNTS }}   # 광고 계정마다 키 (선택)
           DASHBOARD_URL: ${{ secrets.DASHBOARD_URL }}
+          REPORT_LINK_BASE: ${{ vars.REPORT_LINK_BASE }}
           DASHBOARD_TOKEN: ${{ secrets.DASHBOARD_TOKEN }}
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
           # AI 연결 — ID 페더레이션. 아래 번호는 비밀이 아닙니다 (규칙이 이 저장소 main 의 실행만 받아 줌).
@@ -210,6 +212,7 @@ jobs:
           SHARDS: 4
           REPORT_RESULT: ${{ needs.report.result }}   # 묶음 중 하나라도 실패 · 끊김이면 결과 없는 묶음을 메일에 적음
           DASHBOARD_URL: ${{ secrets.DASHBOARD_URL }}
+          REPORT_LINK_BASE: ${{ vars.REPORT_LINK_BASE }}
           SMTP_USER: ${{ secrets.SMTP_USER }}
           SMTP_PASS: ${{ secrets.SMTP_PASS }}
           REPORT_TO: ${{ secrets.REPORT_TO }}
