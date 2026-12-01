@@ -438,3 +438,25 @@ ALERT_SYSTEM = """당신은 네이버 검색광고 운영 담당자입니다. �
 
 def explain_alert(payload: dict) -> str | None:
     return _ask_text(ALERT_SYSTEM, "경고와 캠페인별 비교입니다.", payload)
+
+
+# ───────── 검색 의도 점수 (전환 추적 없는 계정의 '가상 전환') ─────────
+INTENT_SYSTEM = """당신은 한국 검색광고 분석가입니다. 키워드마다 '이 말로 검색한 사람이 곧 구매 · 예약 · 방문 · 상담으로
+이어질 가능성'을 0~100 점으로 매깁니다. 광고주 업종을 기준으로 판단합니다.
+- 높음(70~100): 지역+업종, 가격 · 예약 · 후기 · 위치 · 상호명, 구체적 상품명
+- 중간(40~69): 업종 일반어
+- 낮음(0~39): 뜻 · 정보 · 무료 · 만들기 · 채용 · 중고 · 다른 업종으로 읽히는 말
+점수만 매기고 키워드 글자를 바꾸지 않습니다."""
+INTENT_SCHEMA = {"type": "object", "properties": {"items": {"type": "array", "items": {"type": "object", "properties": {
+    "keyword": {"type": "string"}, "score": {"type": "integer"}}, "required": ["keyword", "score"], "additionalProperties": False}}},
+    "required": ["items"], "additionalProperties": False}
+
+
+def intent_scores(keywords: list[str], business: str = "") -> dict[str, int]:
+    """{키워드: 0~100}. 실패하면 {} (판단은 그대로)."""
+    if not keywords:
+        return {}
+    data = _ask_json(INTENT_SYSTEM, "광고주: " + business + "\n키워드: " + json.dumps(keywords, ensure_ascii=False), INTENT_SCHEMA)
+    want = set(keywords)
+    return {str(x["keyword"]): max(0, min(100, int(x["score"]))) for x in (data or {}).get("items", [])
+            if str(x.get("keyword")) in want and isinstance(x.get("score"), int)}

@@ -75,6 +75,15 @@ def setup_plan(report: dict) -> dict:
     add("제외 키워드", "todo" if n else "ok", n[0]["title"] if n else "새는 검색어가 크지 않습니다",
         n[0].get("detail", "") if n else "", auto=bool(n), impact=3)
 
+    # 6-1) 검색 의도 (전환 추적이 없을 때 AI 가 가늠한 '손님이 될 클릭')
+    it = report.get("intent") or {}
+    if it.get("scored"):
+        share = float(it.get("lowShare") or 0)
+        add("검색 의도", "todo" if share >= 0.15 else "ok",
+            f"손님이 되기 어려운 검색에 광고비 {share:.0%}" if share >= 0.15 else "광고비 대부분이 손님이 될 만한 검색에 쓰입니다",
+            "뜻 · 정보 · 무료 · 채용처럼 사러 오지 않는 검색입니다. 리포트의 '감액' 추천과 제외 키워드로 줄이고, "
+            "그 돈을 지역+업종 · 예약 · 가격처럼 의도가 강한 키워드로 옮기세요." if share >= 0.15 else "", auto=share >= 0.15, impact=4)
+
     # 7) 기기별 입찰 (PC / 모바일)
     dev = {r["key"]: r for r in bd.get("device") or [] if r.get("clk")}
     if len(dev) >= 2:

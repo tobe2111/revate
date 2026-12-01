@@ -147,7 +147,7 @@ class Item:
             "rank": round(self.rank, 1), "bid": round(self.bid),
             "campaignId": self.campaign_id, "adgroupId": self.adgroup_id, "useGroupBid": self.use_group_bid,
             "suggestedBid": round(self.suggested_bid),
-            **{k: self.extra[k] for k in ("rawRoas", "qi", "maxCpc", "experiment") if self.extra.get(k) is not None},
+            **{k: self.extra[k] for k in ("rawRoas", "qi", "maxCpc", "experiment", "intent") if self.extra.get(k) is not None},
             "verdict": self.verdict, "action": self.action, "note": self.note,
         }
 
@@ -442,3 +442,29 @@ def rule_summary(result: dict, s: Settings, label: str = "항목") -> list[str]:
             lines.append(f"{msg} {label} {len(group)}개 (광고비 {won(sum(i.cost for i in group))}) 예) {names}")
     # '아낄 수 있는 돈'은 메일·대시보드가 따로 강조해서 보여주므로 요약에는 넣지 않음 (중복 방지)
     return lines
+
+
+INTENT_LOW, INTENT_HIGH = 30, 80
+
+
+def apply_intent(items: list[Item], scores: dict[str, int], s: Settings) -> dict:
+    """전환 추적이 없을 때 AI 검색 의도 점수로 판단을 다듬음 ('가상 전환').
+    - 의도가 약한데(30 미만) 클릭이 충분하고 그 그룹 평균만큼 비싸게 사는 키워드 → 감액
+    - 의도가 강한(80 이상) 키워드는 클릭 단가가 높다는 이유만으로 감액하지 않음 (손님이 될 사람의 클릭)
+    돌려주는 것: 의도가 약한 키워드에 쓴 광고비 비중 등 요약."""
+    kw = [it for it in items if it.level == "keyword"]
+    total = sum(it.cost for it in kw) or 0
+    low_cost = 0.0
+    for it in kw:
+        sc = scores.get(it.name)
+        if sc is None:
+            continue
+        it.extra["intent"] = sc
+        if sc < INTENT_LOW:
+            low_cost += it.cost
+        if it.verdict == "유지" and sc < INTENT_LOW and it.clk >= s.min_clicks and it.cost > 0:
+            set_verdict(it, "감액", s, f"검색 의도가 약함 (AI 점수 {sc}) — 손님이 될 클릭이 적음")
+        elif it.verdict == "감액" and sc >= INTENT_HIGH:
+            set_verdict(it, "유지", s, f"구매 · 방문 의도가 강함 (AI 점수 {sc}) — 비싸도 지킴")
+    return {"scored": sum(1 for it in kw if "intent" in it.extra), "lowShare": round(low_cost / total, 3) if total else 0,
+            "lowCost": round(low_cost)}
