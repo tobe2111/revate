@@ -259,7 +259,7 @@ def attach(report: dict, conf: dict, s: Settings, opener=None, store: dict | Non
                                        "광고 전환에 허수(중복·다른 경로 구매)가 섞여 있다는 뜻입니다."})
         if st.get("cancelRate", 0) >= 0.03:
             insights.append({"type": "store", "title": f"취소·반품 {pct(st['cancelRate'])}",
-                             "detail": f"같은 기간 결제 {won(st['totals']['sales'])} 중 {won(st['totals']['canceled'])}가 "
+                             "detail": f"같은 기간 결제 {won(st['totals']['sales'])} 중 {won(st['totals']['canceled'])}이 "
                                        "취소·반품되었습니다. 광고 이익 계산에 이 비율을 빼서 반영했습니다."})
         insights.append({"type": "store", "title": f"광고비는 실제 매출의 {pct(st['adShare'])}",
                          "detail": f"같은 기간 스토어 실제 결제 {won(st['totals']['sales'])} "

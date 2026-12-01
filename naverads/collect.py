@@ -521,6 +521,7 @@ def _extras(api, cid, s, result, daily, camp_name, group_names, product_items, t
 
     # 이익이 가장 큰 입찰가 (네이버 입찰가별 예상 성과)
     # 문의 기준(leads) 계정도 입찰가 최적화 — 클릭 1번의 값 = 그 키워드의 문의율 × 계정 평균 문의당 비용(가상의 문의 가치)
+    mark_brand(result["items"], brand)
     if profit_mode or result["mode"] == "leads":
         soft("입찰가 최적화", lambda: optimize_bids(api, cid, result["items"], s, diagnostics, leads=result["mode"] == "leads"))
     elif result["mode"] == "efficiency":
@@ -722,9 +723,21 @@ def expansion_audit(terms: list[dict], items, exp_groups: set[str], group_names:
             "terms": [{"term": k, "cost": round(v[0]), "clk": round(v[1])} for k, v in top],
             "title": f"확장 검색으로 등록 안 한 검색어에 광고비 {share:.0%}",
             "detail": f"확장 검색 · AI 확장이 켜진 광고그룹({', '.join(names)}{' 등' if len(groups) > 3 else ''})에서 등록하지 않은 검색어로 "
-                      f"{won(agg['out'][2])}가 나갔습니다" + (f" — {', '.join(worse)}" if worse else "") + ". "
+                      f"{won(agg['out'][2])}이 나갔습니다" + (f" — {', '.join(worse)}" if worse else "") + ". "
                       f"예) {', '.join(k for k, _ in top[:3])}. 잘 되는 검색어는 키워드로 등록하고, 엉뚱한 말은 제외 키워드로 막으세요. "
                       "그래도 새면 광고그룹 설정에서 확장 검색을 끄는 것을 검토하세요."}
+
+
+def mark_brand(items, brand: str) -> None:
+    """업체명이 들어간 키워드 표시 — 입찰가 최적화가 이미 1~2위 밖인 업체명 키워드를 더 내리지 않게."""
+    from optimize import BRAND_SUFFIXES
+    b = "".join(ch for ch in str(brand or "").lower() if ch.isalnum())
+    if len(b) < 2:
+        return
+    core = next((b[:-len(x)] for x in BRAND_SUFFIXES if b.endswith(x) and len(b) - len(x) >= 2), b)
+    for it in items:
+        if it.level == "keyword" and core in it.name.replace(" ", "").lower():
+            it.extra["brand"] = True
 
 
 def landing_order(urls: list[str], by_group: list[tuple[str, str]], items) -> tuple[list[str], dict[str, list[str]]]:

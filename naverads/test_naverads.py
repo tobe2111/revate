@@ -3717,3 +3717,21 @@ class PlanConsistencyTest(unittest.TestCase):
         self.assertEqual(brand_audit(kws, "유어팀 텀블러샵"), [])
         self.assertEqual(brand_audit(kws, "유어팀"), [])
         self.assertTrue(brand_audit([Item(id="2", name="텀블러", level="keyword")], "유어팀 텀블러샵"))
+
+
+class BrandGuardTest(unittest.TestCase):
+    def test_brand_keyword_below_top_is_not_lowered_and_gets_one_plan_line(self):
+        from optimize import brand_guard
+        from plan import build_plan
+        it = Item(id="b", name="유어팀 텀블러", level="keyword", rank=4.2)
+        it.extra["brand"] = True
+        self.assertTrue(brand_guard(it))
+        top = Item(id="c", name="유어팀", level="keyword", rank=1.1)
+        top.extra["brand"] = True
+        self.assertFalse(brand_guard(top))                                    # 이미 1위권이면 평소대로
+        rep = {"mode": "efficiency", "period": {"days": 10}, "settings": {"minClicks": 20}, "totals": {"cost": 1, "clk": 1},
+               "items": [{"level": "keyword", "id": "b", "name": "유어팀 텀블러", "adgroup": "g", "cost": 5000, "clk": 50, "imp": 900,
+                          "rank": 4.2, "verdict": "유지", "brand": True}]}
+        p = build_plan(rep)
+        self.assertEqual([x["id"] for x in p], ["brand:b"])
+        self.assertIn("1위 지키기", p[0]["title"])

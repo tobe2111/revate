@@ -48,7 +48,7 @@ def find_alerts(daily: list[dict], *, has_conversion: bool, bizmoney: float | No
             spent = sum(d["cost"] for d in recent)
             alerts.append({
                 "level": "높음", "title": f"최근 {DRY_DAYS}일 전환 0건",
-                "detail": f"그동안 광고비 {won(spent)}가 나갔지만 구매가 없습니다. 홈페이지·결제 오류나 전환 추적 스크립트가 빠졌는지 확인해보세요.",
+                "detail": f"그동안 광고비 {won(spent)}이 나갔지만 구매가 없습니다. 홈페이지·결제 오류나 전환 추적 스크립트가 빠졌는지 확인해보세요.",
             })
 
     # 4) 비즈머니 잔액 부족
