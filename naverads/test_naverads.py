@@ -2655,3 +2655,50 @@ class NothingEnabledTest(unittest.TestCase):
             _, note = dashboard_accounts({"DASHBOARD_URL": "https://s", "DASHBOARD_TOKEN": "t"})
         self.assertIn("HTTP 401", note)
         self.assertIn("새로 발급", note)
+
+
+class TestModeAllClientsTest(unittest.TestCase):
+    """시험 실행은 발송 꺼진 고객도 처리 (메일은 REPORT_TO 로만), 실제 발송(send)은 켠 고객만."""
+
+    def _run(self, mode):
+        import run
+        puts, mails, urls = [], [], []
+
+        class FakeDash:
+            url = "https://site"
+            def __init__(self, *a): pass
+            def sync_clients(self, clients):
+                return {"added": 0, "clients": {"111": {"enabled": False, "email": "boss@x.kr", "token": "t", "margin": 25},
+                                                 "222": {"enabled": False, "email": "", "token": "t2", "margin": 25, "name": "직접"}}}
+            def put_report(self, cid, rep): puts.append(cid)
+            def __getattr__(self, n): return lambda *a, **k: {}
+
+        class FakeMailer:
+            def __init__(self, *a): pass
+            def send(self, msg, to): mails.append(to)
+            def close(self): pass
+
+        def fake_web(env=None, everyone=False):
+            urls.append(everyone)
+            return [], ""
+        envs = {"MODE": mode, "NAVER_API_KEY": "k", "NAVER_SECRET_KEY": "s", "NAVER_CUSTOMER_ID": "1", "DASHBOARD_URL": "u",
+                "DASHBOARD_TOKEN": "t", "SMTP_USER": "u", "SMTP_PASS": "p", "REPORT_TO": "me@ur.kr"}
+        with mock.patch.dict(os.environ, envs), mock.patch.object(run, "NaverAds", lambda *a, **k: FakeAPI()), \
+                mock.patch.object(run, "dashboard_accounts", fake_web), mock.patch.object(run, "Dashboard", FakeDash), \
+                mock.patch.object(run, "Mailer", FakeMailer), mock.patch.object(run.time, "sleep", lambda s: None), mock.patch("builtins.print"):
+            try:
+                run.main()
+            except SystemExit:
+                pass
+        return puts, mails, urls
+
+    def test_test_mode_covers_disabled_clients_mail_only_to_operator(self):
+        puts, mails, urls = self._run("test")
+        self.assertEqual(sorted(puts), ["111", "222"])
+        self.assertTrue(mails and all(m == ["me@ur.kr"] for m in mails))
+        self.assertEqual(urls, [True])
+
+    def test_send_mode_only_enabled(self):
+        puts, mails, urls = self._run("send")
+        self.assertEqual(puts, [])
+        self.assertEqual(urls, [False])

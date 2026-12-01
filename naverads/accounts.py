@@ -67,13 +67,14 @@ def parse_accounts(raw: str) -> tuple[list[dict], list[str]]:
     return out, notes
 
 
-def dashboard_accounts(env=os.environ) -> tuple[list[dict], str]:
+def dashboard_accounts(env=os.environ, everyone: bool = False) -> tuple[list[dict], str]:
     """홈페이지에 저장한 광고 계정별 키 [{customerId, name, apiKey, secret}]. 실패하면 ([], 이유) — 키 값은 남기지 않음."""
     url, token = env.get("DASHBOARD_URL", "").strip().rstrip("/"), env.get("DASHBOARD_TOKEN", "").strip()
     if not (url and token):
         return [], ""
     try:
-        req = urllib.request.Request(url + "/ads/api/credentials", headers={"Authorization": f"Bearer {token}",
+        # everyone: 시험 실행 — 발송을 아직 안 켠 계정의 키도 받음 (메일은 운영사에게만 가고 광고는 안 바꿈)
+        req = urllib.request.Request(url + "/ads/api/credentials" + ("?all=1" if everyone else ""), headers={"Authorization": f"Bearer {token}",
                                                                              "User-Agent": "ads-report-bot"})
         with urllib.request.urlopen(req, timeout=30) as r:
             data = json.loads(r.read().decode() or "{}")
