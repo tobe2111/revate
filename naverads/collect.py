@@ -460,8 +460,9 @@ def _extras(api, cid, s, result, daily, camp_name, group_names, product_items, t
                                    + f" (낮은 키워드 광고비 합계 {won(sum(q['cost'] for q in lq))})"})
 
     # 이익이 가장 큰 입찰가 (네이버 입찰가별 예상 성과)
-    if profit_mode:
-        soft("입찰가 최적화", lambda: optimize_bids(api, cid, result["items"], s, diagnostics))
+    # 문의 기준(leads) 계정도 입찰가 최적화 — 클릭 1번의 값 = 그 키워드의 문의율 × 계정 평균 문의당 비용(가상의 문의 가치)
+    if profit_mode or result["mode"] == "leads":
+        soft("입찰가 최적화", lambda: optimize_bids(api, cid, result["items"], s, diagnostics, leads=result["mode"] == "leads"))
 
     # 예산 소진
     if campaigns:

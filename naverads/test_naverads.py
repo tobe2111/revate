@@ -3239,3 +3239,40 @@ class LinkBaseTest(unittest.TestCase):
         with mock.patch.dict(os.environ, {}, clear=False):
             os.environ.pop("REPORT_LINK_BASE", None)
             self.assertEqual(link_base(dash), dash.url)
+
+
+class LeadBidOptimizerTest(unittest.TestCase):
+    def test_leads_mode_note_talks_about_inquiries_not_profit(self):
+        from optimize import optimize_bids
+
+        class Api:
+            def performance(self, cid, kid, bids, device="MOBILE"):
+                return [{"bid": b, "clicks": 100 + (b - 1000) * 0.5, "cost": (100 + (b - 1000) * 0.5) * b * 0.6, "impressions": 0} for b in bids]
+        up = Item(id="u", name="u", level="keyword", bid=1000, clk=100, cost=60000, verdict="증액", real_roas=8.0)
+        optimize_bids(Api(), "1", [up], Settings(), [], leads=True)
+        self.assertEqual(up.suggested_bid, 1300)
+        self.assertIn("문의", up.note)
+        self.assertNotIn("이익", up.note)
+
+    def test_build_report_runs_optimizer_in_leads_mode(self):
+        calls = []
+        orig = T_optimize = __import__("collect").optimize_bids
+        def spy(api, cid, items, s, diag, leads=False):
+            calls.append(leads)
+            return 0
+        class NoConv(FakeAPI):
+            def get(self, path, customer_id=None, **params):
+                res = super().get(path, customer_id, **params)
+                if path == "/stats":
+                    for row in res.get("data", []):
+                        for k in ("ccnt", "convAmt"):
+                            row.pop(k, None)
+                        for sub in row.get("breakdowns", []):
+                            sub["ccnt"] = sub["convAmt"] = 0
+                return res
+        d = LeadTrackingTest().data([{"id": "kw-good", "name": "유어팀 텀블러", "visits": 190, "leads": 12, "value": 0},
+                                     {"id": "kw-bad", "name": "텀블러", "visits": 280, "leads": 1, "value": 0}])
+        with mock.patch("collect.optimize_bids", spy):
+            rep = build_report(NoConv(), {"id": "1", "name": "샵"}, Settings(), dt.date(2026, 11, 30), leads=lambda a, b: d)
+        self.assertEqual(rep["mode"], "leads")
+        self.assertEqual(calls, [True])
