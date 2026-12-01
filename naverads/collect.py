@@ -92,6 +92,7 @@ class ConvBasis:
 
     def __init__(self, api, cid, s: Settings, since, until, last_day, kind, diagnostics):
         self.basis = "all"
+        self.fallback = ""            # 'failed' = 구매만 보려 했는데 자료를 못 받아 모든 전환으로 계산 · 'nodata' = 원래 구매 전환 없음
         self.window = None
         self.by_date = {}
         if s.conv_basis == "all" or kind != "daily":
@@ -101,6 +102,7 @@ class ConvBasis:
             reports = api.stat_reports(cid, "AD_CONVERSION_DETAIL", days)
         except Exception as e:  # noqa: BLE001
             diagnostics.append(f"전환 상세 보고서 실패: {type(e).__name__} — 모든 전환 기준으로 판단")
+            self.fallback = "failed"
             return
         rows = [r for rows in reports.values() for r in parse_conv(rows)]
         lo, hi = since.strftime("%Y%m%d"), until.strftime("%Y%m%d")
@@ -119,12 +121,14 @@ class ConvBasis:
             if not self._days_ok or not trustworthy(self._window, stats_total):
                 self._diag.append(f"전환 상세 보고서가 통계와 맞지 않음(보고서 {self._window['total']['all']['conv']:.0f}건 "
                                   f"vs 통계 {stats_total:.0f}건) — 모든 전환 기준으로 판단")
+                self.fallback = "failed"      # 홈페이지가 이 날은 광고비를 늘리는 조치를 하지 않음
                 del self._want
                 return
             tot = self._window["total"]
             if tot[self._want]["conv"] == 0 and tot["all"]["conv"] > 0:
                 # 구매 전환이 하나도 없고 다른 전환(회원가입·상담 신청 등)만 있는 계정 — '구매만'으로 보면 전부 0이 됨
                 self._diag.append("구매 전환이 없고 다른 종류 전환만 있는 계정 — 모든 전환 기준으로 판단")
+                self.fallback = "nodata"      # 원래 그런 계정 — 자료 실패가 아님
                 del self._want
                 return
             self.window = self._window
@@ -850,7 +854,7 @@ def build_report(api: NaverAds, client: dict, s: Settings, today: dt.date, *,
         "generatedAt": dt.datetime.now(dt.timezone(dt.timedelta(hours=9))).isoformat(timespec="minutes"),
         "kind": kind,
         "period": {"since": d(since), "until": d(until), "days": days, "lagDays": lag},
-        "convBasis": {"basis": conv.basis, "name": BASIS_NAMES[conv.basis]},
+        "convBasis": {"basis": conv.basis, "name": BASIS_NAMES[conv.basis], **({"fallback": conv.fallback} if conv.fallback else {})},
         **({"lagCorrection": lag_info} if lag_info else {}),
         "settings": {"margin": s.margin, "organic": s.organic, "minClicks": s.min_clicks, "vat": s.vat,
                      "upRatio": s.up_ratio, "downRatio": s.down_ratio, "step": s.step, "goal": s.goal},
