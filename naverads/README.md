@@ -92,7 +92,7 @@ revate 저장소 → **Settings → Secrets and variables → Actions → Secret
 | `DASHBOARD_TOKEN` | 3단계 연동 키 |
 
 `SMTP_USER`, `SMTP_PASS`, `REPORT_TO`는 제휴 메일 발송 때 이미 넣어둔 값을 그대로 씁니다.
-**Variables** 탭 (비밀 아님):
+**Variables** 탭 (비밀 아님 · 유어팀 번호는 매일 실행 설정에 이미 들어 있어 **비워 둬도 됩니다**. 다른 조직으로 옮길 때만 넣음):
 
 | 이름 | 값 |
 |---|---|

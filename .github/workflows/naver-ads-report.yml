@@ -60,10 +60,11 @@ jobs:
           DASHBOARD_URL: ${{ secrets.DASHBOARD_URL }}
           DASHBOARD_TOKEN: ${{ secrets.DASHBOARD_TOKEN }}
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
-          # AI 연결 — ID 페더레이션 (비밀 아님, Variables 탭). 키(ANTHROPIC_API_KEY)가 있으면 키가 우선입니다.
-          ANTHROPIC_FEDERATION_RULE_ID: ${{ vars.ANTHROPIC_FEDERATION_RULE_ID }}
-          ANTHROPIC_ORGANIZATION_ID: ${{ vars.ANTHROPIC_ORGANIZATION_ID }}
-          ANTHROPIC_WORKSPACE_ID: ${{ vars.ANTHROPIC_WORKSPACE_ID }}
+          # AI 연결 — ID 페더레이션. 아래 번호는 비밀이 아닙니다 (규칙이 이 저장소 main 의 실행만 받아 줌).
+          # Variables 탭에 같은 이름을 넣으면 그 값이 우선. 키(ANTHROPIC_API_KEY)가 있으면 키가 우선입니다.
+          ANTHROPIC_FEDERATION_RULE_ID: ${{ vars.ANTHROPIC_FEDERATION_RULE_ID || 'fdrl_01M8GoKiQyGzXw3ux1quLbMd' }}
+          ANTHROPIC_ORGANIZATION_ID: ${{ vars.ANTHROPIC_ORGANIZATION_ID || '3f407877-f315-4c21-8d5e-ad2db8c7f624' }}
+          ANTHROPIC_WORKSPACE_ID: ${{ vars.ANTHROPIC_WORKSPACE_ID || 'wrkspc_01MUuPjkwunNH86fARK6xZDZ' }}
           SMTP_USER: ${{ secrets.SMTP_USER }}
           SMTP_PASS: ${{ secrets.SMTP_PASS }}
           REPORT_TO: ${{ secrets.REPORT_TO }}
@@ -138,10 +139,11 @@ jobs:
           DASHBOARD_URL: ${{ secrets.DASHBOARD_URL }}
           DASHBOARD_TOKEN: ${{ secrets.DASHBOARD_TOKEN }}
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
-          # AI 연결 — ID 페더레이션 (비밀 아님, Variables 탭). 키(ANTHROPIC_API_KEY)가 있으면 키가 우선입니다.
-          ANTHROPIC_FEDERATION_RULE_ID: ${{ vars.ANTHROPIC_FEDERATION_RULE_ID }}
-          ANTHROPIC_ORGANIZATION_ID: ${{ vars.ANTHROPIC_ORGANIZATION_ID }}
-          ANTHROPIC_WORKSPACE_ID: ${{ vars.ANTHROPIC_WORKSPACE_ID }}
+          # AI 연결 — ID 페더레이션. 아래 번호는 비밀이 아닙니다 (규칙이 이 저장소 main 의 실행만 받아 줌).
+          # Variables 탭에 같은 이름을 넣으면 그 값이 우선. 키(ANTHROPIC_API_KEY)가 있으면 키가 우선입니다.
+          ANTHROPIC_FEDERATION_RULE_ID: ${{ vars.ANTHROPIC_FEDERATION_RULE_ID || 'fdrl_01M8GoKiQyGzXw3ux1quLbMd' }}
+          ANTHROPIC_ORGANIZATION_ID: ${{ vars.ANTHROPIC_ORGANIZATION_ID || '3f407877-f315-4c21-8d5e-ad2db8c7f624' }}
+          ANTHROPIC_WORKSPACE_ID: ${{ vars.ANTHROPIC_WORKSPACE_ID || 'wrkspc_01MUuPjkwunNH86fARK6xZDZ' }}
           AI_MODEL: ${{ vars.AI_MODEL }}
           # 선택: 다른 매체 (없으면 건너뜀)
           META_ACCESS_TOKEN: ${{ secrets.META_ACCESS_TOKEN }}
