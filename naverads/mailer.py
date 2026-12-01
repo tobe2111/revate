@@ -69,7 +69,8 @@ def build_html(report: dict, link: str, comment_lines: list[str], variant: str =
         f'<span style="font-size:11px;font-weight:700;padding:2px 6px;border-radius:4px;background:{BG[it["verdict"]]};color:{COLORS[it["verdict"]]}">{it["verdict"]}</span>'
         f'<div style="font-size:11px;color:#64748b">{_e(it["action"])}</div></td></tr>'
         for it in actions)
-    comment = "".join(f'<p style="margin:0 0 8px">{_e(l)}</p>' for l in comment_lines if l.strip())
+    from ai import plain_text      # 예전에 저장된 코멘트 · 다른 경로로 온 글도 기호 없이
+    comment = "".join(f'<p style="margin:0 0 8px">{_e(plain_text(l))}</p>' for l in comment_lines if l.strip())
     alerts = "".join(
         f'<div style="background:{"#fee2e2" if a["level"] == "높음" else "#fef3c7"};border-radius:10px;padding:10px 12px;margin-top:8px">'
         f'<div style="font-weight:700;font-size:14px;color:{"#991b1b" if a["level"] == "높음" else "#92400e"}">⚠️ {_e(a["title"])}</div>'
@@ -138,13 +139,14 @@ def build_monthly_text(report: dict, link: str) -> str:
 
 
 def build_text(report: dict, link: str, comment_lines: list[str]) -> str:
+    from ai import plain_text
     t = report["totals"]
     alert_lines = [f"⚠️ {a['title']} — {a['detail']}" for a in report.get("alerts", [])]
     return "\n".join([
         f"[유어팀 광고 리포트] {report['client']['name']} 님", *alert_lines,
         f"기간 {report['period']['since']} ~ {report['period']['until']}",
         f"광고비 {won(t['cost'])}" + ("" if report.get("mode") == "efficiency" else f" / 실제 남은 돈 {won(t['profit'])}"),
-        "", *comment_lines, "", f"전체 대시보드: <{link}>", "",
+        "", *[plain_text(l) for l in comment_lines], "", f"전체 대시보드: <{link}>", "",
     ])
 
 
