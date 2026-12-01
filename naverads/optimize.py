@@ -80,7 +80,7 @@ def optimize_bids(api, cid: str, items: list[Item], s: Settings, diagnostics: li
             continue
         bids = sorted({int(bid_in_range(it.bid, g)) for g in BID_GRID})
         try:
-            est = api.performance(cid, it.id, bids)
+            est = api.performance(cid, it.id, bids, it.extra.get("device") or "MOBILE")
         except NaverAdsError:
             continue
         rows = [e for e in est if e["bid"] > 0 and e["clicks"] >= 0]
@@ -160,7 +160,7 @@ def efficiency_bids(api, cid: str, items: list[Item], s: Settings, diagnostics: 
             continue
         bids = sorted({int(bid_in_range(it.bid, x)) for x in BID_GRID})
         try:
-            est = api.performance(cid, it.id, bids)
+            est = api.performance(cid, it.id, bids, it.extra.get("device") or "MOBILE")
         except NaverAdsError:
             continue
         rows = sorted((e for e in est if e["bid"] > 0 and e["clicks"] >= 0), key=lambda e: e["bid"])

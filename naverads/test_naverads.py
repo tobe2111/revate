@@ -1442,6 +1442,43 @@ class EffectivenessTest(unittest.TestCase):
         self.assertEqual(assess(["http://old.example.com/"], True, opener)["status"], "ok")
         self.assertEqual(assess([], True)["status"], "unknown")
 
+    def test_landing_contact_and_keyword_check(self):
+        """광고 페이지에 연락 수단(전화 · 폼 · 카톡)이 있는지, 광고 키워드 내용이 보이는지."""
+        from tracking import keyword_match, page_text
+        from setup_plan import setup_plan
+        pad = "<p>" + "가" * 2100 + "</p>"
+
+        class Resp(io.BytesIO):
+            status = 200
+            def __enter__(self): return self
+            def __exit__(self, *a): pass
+        pages = {"https://a.kr/": f'<h1>강남 피부과 상담</h1><a href="tel:0212345678">전화</a>{pad}'.encode(),
+                 "https://b.kr/": f'<h1>회사 소개</h1><form><input></form>{pad}'.encode(),
+                 "https://c.kr/": f'<h1>회사 소개</h1>{pad}'.encode(),
+                 "https://d.kr/": b'<div id="app"></div>'}                    # 스크립트로 그리는 페이지 — 판단 안 함
+        opener = lambda req, timeout: Resp(pages[req.full_url])
+        kw = {u: ["강남피부과추천"] for u in pages}
+        r = assess(list(pages), kw, False, opener)
+        by = {p["url"]: p for p in r["pages"]}
+        self.assertEqual((by["https://a.kr/"]["contact"], by["https://a.kr/"]["keywordMatch"]), (["tel"], True))
+        self.assertEqual((by["https://b.kr/"]["contact"], by["https://b.kr/"]["keywordMatch"]), (["form"], False))
+        self.assertEqual(by["https://c.kr/"]["contact"], [])
+        self.assertNotIn("contact", by["https://d.kr/"])
+        self.assertEqual(r["landing"], {"checked": 4, "noContact": 1, "noTel": 1, "offTopic": 2})
+        self.assertTrue(keyword_match(page_text("<b>강남</b> 피부과"), "강남피부과추천"))
+        rows = setup_plan({"tracking": r, "client": {"name": "가게"}, "insights": []})["items"]
+        lp = next(x for x in rows if x["area"] == "광고 페이지")
+        self.assertEqual((lp["status"], lp["impact"]), ("todo", 5))
+        self.assertIn("연락 버튼이 없는 페이지 1곳", lp["title"])
+
+    def test_landing_order_puts_costly_pages_first(self):
+        from collect import landing_order
+        items = [Item(id="1", name="싼말", level="keyword", adgroup_id="g1", cost=100),
+                 Item(id="2", name="비싼말", level="keyword", adgroup_id="g2", cost=9000)]
+        order, kws = landing_order(["https://x/1", "https://x/2"], [("https://x/1", "g1"), ("https://x/2", "g2")], items)
+        self.assertEqual(order, ["https://x/2", "https://x/1"])
+        self.assertEqual(kws["https://x/2"], ["비싼말"])
+
     def test_baseline(self):
         from collect import add_baseline
         api = FakeAPI()
@@ -3481,14 +3518,19 @@ class ActionPlanTest(unittest.TestCase):
 class EfficiencyBidTest(unittest.TestCase):
     """전환 추적 없는 계정의 가성비 입찰가 — 한계 클릭 단가가 평균의 1.5배를 넘기 직전."""
 
-    def _run(self, est, bid=1000, clk=100, cost=50000):
+    def _run(self, est, bid=1000, clk=100, cost=50000, pc=False):
         from optimize import efficiency_bids
         it = Item(id="k", name="꽃배달", level="keyword", adgroup="g", adgroup_id="g1", campaign="c",
                   bid=bid, clk=clk, cost=cost, verdict="유지")
 
         class Api:
-            def performance(self, cid, kid, bids):
+            def performance(self, cid, kid, bids, device="MOBILE"):
+                asked.append(device)
                 return [{"bid": b, **est[b]} for b in bids if b in est]
+        asked = []
+        self.asked = asked
+        if pc:
+            it.extra["device"] = "PC"
         diag = []
         n = efficiency_bids(Api(), "1", [it], Settings(vat=False, min_clicks=30), diag)
         return n, it
@@ -3507,6 +3549,11 @@ class EfficiencyBidTest(unittest.TestCase):
                1150: {"clicks": 130, "cost": 54000}, 1300: {"clicks": 135, "cost": 62000}}
         n, it = self._run(est, cost=42000)
         self.assertEqual((n, it.verdict, it.suggested_bid), (1, "증액", 1150))   # 1000→1150: 클릭 1번 400원 < 평균 420원
+
+    def test_asks_estimate_for_the_device_with_most_clicks(self):
+        est = {700: {"clicks": 80, "cost": 32000}, 850: {"clicks": 95, "cost": 40000}, 1000: {"clicks": 100, "cost": 47500}}
+        self._run(est, pc=True)
+        self.assertEqual(self.asked, ["PC"])
 
     def test_keeps_bid_when_already_at_knee(self):
         est = {700: {"clicks": 80, "cost": 32000}, 850: {"clicks": 95, "cost": 40000}, 1000: {"clicks": 100, "cost": 47000},

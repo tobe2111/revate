@@ -315,6 +315,16 @@ def _extras(api, cid, s, result, daily, camp_name, group_names, product_items, t
         if dev:
             breakdown["device"] = breakdown_rows(scaled(dev), s, "device")
     out["breakdown"] = breakdown
+    # 키워드마다 클릭이 많은 기기 — 입찰가 예상치(네이버 추정)를 그 기기 기준으로 물어봄 (PC 손님이 많은 키워드를 휴대폰 기준으로 재지 않게)
+    top_kw = [it for it in sorted(result["items"], key=lambda i: -i.cost) if it.level == "keyword" and it.bid > 0][:100]
+    if top_kw:
+        kdev = soft("키워드 기기 분석", lambda: api.stats_breakdown_by_id(cid, [i.id for i in top_kw], since, until, "pcMblTp")) or {}
+        for it in top_kw:
+            rows = kdev.get(it.id) or {}
+            pc = sum(to_num(v.get("clkCnt")) for k, v in rows.items() if str(k).upper() in ("P", "PC"))
+            mo = sum(to_num(v.get("clkCnt")) for k, v in rows.items() if str(k).upper() in ("M", "MO", "MOBILE"))
+            if pc + mo > 0:
+                it.extra["device"] = "PC" if pc > mo else "MOBILE"
     if profit_mode:
         for k in ("device", "weekday", "hour"):
             if breakdown.get(k):
@@ -545,6 +555,25 @@ def _extras(api, cid, s, result, daily, camp_name, group_names, product_items, t
     return out
 
 
+def landing_order(urls: list[str], by_group: list[tuple[str, str]], items) -> tuple[list[str], dict[str, list[str]]]:
+    """광고 페이지를 그 페이지로 보내는 광고그룹의 광고비 큰 순으로 세우고, 페이지마다 광고비 큰 키워드 3개를 붙임
+    (점검은 앞 몇 곳만 하므로, 돈이 가장 많이 가는 페이지가 빠지지 않게)."""
+    gcost: dict[str, float] = {}
+    gkw: dict[str, list] = {}
+    for it in items:
+        if it.level == "keyword" and it.adgroup_id:
+            gcost[it.adgroup_id] = gcost.get(it.adgroup_id, 0) + it.cost
+            gkw.setdefault(it.adgroup_id, []).append(it)
+    ucost: dict[str, float] = {}
+    kws: dict[str, list[str]] = {}
+    for u, gid in by_group:
+        ucost[u] = ucost.get(u, 0) + gcost.get(gid, 0)
+        top = [i.name for i in sorted(gkw.get(gid, []), key=lambda i: -i.cost)[:3]]
+        kws[u] = list(dict.fromkeys(kws.get(u, []) + top))[:5]
+    order = sorted(dict.fromkeys(urls), key=lambda u: -ucost.get(u, 0))
+    return order, kws
+
+
 def ai_keywords(api, cid, items, text_ads, brand, ai_flag) -> list[dict]:
     """광고그룹마다 새 키워드 후보: 네이버 키워드 도구의 연관 검색어(실제 검색수 있음)를 AI 에 보여 주고
     그 그룹 상품을 살 사람의 말만 고르게 + AI 가 직접 떠올린 말 → 검색수 확인된 것만 새 키워드 후보 모양으로.
@@ -700,6 +729,7 @@ def build_report(api: NaverAds, client: dict, s: Settings, today: dt.date, *,
     product_items: list[Item] = []
     text_ads: list[dict] = []
     landing_urls: list[str] = []
+    landing_group: list[tuple[str, str]] = []   # (페이지 주소, 광고그룹) — 광고비 큰 페이지부터 점검하고, 그 그룹 키워드가 페이지에 있는지 봄
     ads_failed = False
     diagnostics: list[str] = []
     blocked: list[dict] = []           # 네이버 검수 보류로 노출 안 되는 키워드·소재
@@ -719,9 +749,10 @@ def build_report(api: NaverAds, client: dict, s: Settings, today: dt.date, *,
                             blocked.append({"kind": "ad", "name": a.get("nccAdId", ""), "adgroup": gname})
                             continue
                         ad, ref = a.get("ad") or {}, a.get("referenceData") or {}
-                        for dev in ("pc", "mobile"):          # 광고가 연결된 페이지 (전환 추적 점검용)
+                        for dev in ("pc", "mobile"):          # 광고가 연결된 페이지 (전환 추적 · 연락 수단 점검용)
                             if isinstance(ad.get(dev), dict) and ad[dev].get("final"):
                                 landing_urls.append(ad[dev]["final"])
+                                landing_group.append((ad[dev]["final"], g["nccAdgroupId"]))
                         if "SHOPPING" in str(a.get("type", "")).upper():
                             product_items.append(Item(
                                 id=a["nccAdId"], name=ref.get("productName") or ad.get("productName") or a["nccAdId"],
@@ -927,7 +958,7 @@ def build_report(api: NaverAds, client: dict, s: Settings, today: dt.date, *,
                         camp_items=camp_items, do_backtest=backtest_today, today=today, lag_info=lag_info,
                         brand=brand_name(client.get("name", "")), blocked=blocked, silent=silent)
         try:
-            extra["tracking"] = assess(landing_urls, result["mode"] == "profit")
+            extra["tracking"] = assess(*landing_order(landing_urls, landing_group, result["items"]), result["mode"] == "profit")
         except Exception as e:  # noqa: BLE001
             diagnostics.append(f"전환 추적 점검 실패: {type(e).__name__}")
         if lead_info and lead_info["used"]:
