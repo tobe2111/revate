@@ -50,8 +50,8 @@ def compare_table(this: dict, prev: dict, this_label: str, prev_label: str, effi
     td = 'style="padding:7px 6px;border-top:1px solid #dfe3e8;text-align:right"'
     body = "".join(
         f'<tr><td style="padding:7px 6px;border-top:1px solid #dfe3e8">{name}</td>'
-        f'<td {td}>{fmt(prev.get(k, 0))}</td><td {td}><b>{fmt(this.get(k, 0))}</b></td>'
-        f'<td {td}>{_delta(this.get(k, 0), prev.get(k, 0), good)}</td></tr>'
+        f'<td {td}>{"-" if prev.get(k, 0) is None else fmt(prev.get(k, 0))}</td><td {td}><b>{fmt(this.get(k, 0))}</b></td>'
+        f'<td {td}>{_delta(this.get(k, 0), prev.get(k) or 0, good)}</td></tr>'
         for name, k, good, fmt in rows)
     return (f'<table style="width:100%;border-collapse:collapse;font-size:13px;margin-top:8px">'
             f'<tr style="color:#646b75;font-size:12px"><td></td><td style="text-align:right;padding:0 6px">{prev_label}</td>'

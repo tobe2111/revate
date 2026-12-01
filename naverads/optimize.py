@@ -181,11 +181,12 @@ def budget_shift(limited: list[dict], camp_items: list, campaigns: list[dict], d
     for w in winners:
         if not donors:
             break
-        d = donors.pop(0)
+        d = donors[0]
         per_day = d.cost / max(1, days)
         amount = int(min(budget[d.id] * SHIFT_CUT, per_day * SHIFT_CUT * 1.5, w["budget"] * SHIFT_CUT) // 1000 * 1000)
         if amount < SHIFT_MIN:
-            continue
+            continue          # 이 짝은 너무 작음 — 줄일 쪽은 다음 캠페인을 위해 남겨 둠
+        donors.pop(0)
         why_from = (f"광고비에 비해 문의가 적게 나는 캠페인" if mode == "leads"
                     else f"실제 ROAS {round(d.real_roas * 100)}%로 손해 나는 캠페인")
         out.append({"from": d.name, "fromId": d.id, "to": w["campaign"], "toId": w["campaignId"], "amount": amount,

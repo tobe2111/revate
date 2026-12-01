@@ -217,6 +217,10 @@ def build_monthly(api: NaverAds, client: dict, s: Settings, year: int, month: in
         "conv": round(sum(to_num(v.get("ccnt")) for v in pst.values()), 1),
         "profit": 0 if not naver_profit(rep) else round(daily_profit(cost, sales, s)),
     }
+    li = rep.get("leads") or {}
+    if li.get("used") and not li.get("naverConv"):
+        # 이번 달 매출 · 이익은 문의 추적 기준인데 지난달은 네이버 기준(0) — 견주면 '0원 → X원'으로 오해. 그 두 줄은 비교하지 않음
+        rep["prevMonth"]["sales"] = rep["prevMonth"]["profit"] = None
     rep["month"] = f"{year}-{month:02d}"
     return rep
 
@@ -792,9 +796,19 @@ def build_report(api: NaverAds, client: dict, s: Settings, today: dt.date, *,
     if lead_info and lead_info["used"]:
         from analyze import set_verdict
         kw_camps = {it.campaign_id for it in result["items"] if it.level == "keyword"}
+        # 광고비의 30% 넘게가 추적 코드 없는 페이지로 가는 캠페인은 '손해'가 아니라 '못 셈' — 판단 보류 (예산 옮기기의 줄일 쪽에서도 빠짐)
+        blind_cost: dict[str, float] = {}
+        kw_cost: dict[str, float] = {}
+        for it in result["items"]:
+            if it.level == "keyword":
+                kw_cost[it.campaign_id] = kw_cost.get(it.campaign_id, 0) + it.cost
+                if it.extra.get("untracked"):
+                    blind_cost[it.campaign_id] = blind_cost.get(it.campaign_id, 0) + it.cost
         for c in camp_items:
             if c.id not in kw_camps and c.cost > 0:
                 set_verdict(c, "판단 보류", s, "문의 추적은 키워드 광고만 셉니다")
+            elif kw_cost.get(c.id) and blind_cost.get(c.id, 0) > kw_cost[c.id] * 0.3:
+                set_verdict(c, "판단 보류", s, "광고비 상당 부분이 추적 코드 없는 페이지로 감 — 문의를 다 세지 못함")
     camp_items = sorted([c for c in camp_items if _has_activity(c)], key=lambda c: c.cost, reverse=True)
 
     # 일별 추이 (캠페인 합계)

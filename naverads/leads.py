@@ -194,7 +194,7 @@ def health(info: dict, kw_clicks: float, now=None, kw_cost: float = 0) -> list[d
     if rv >= REPEAT_ALERT_VISITS and ad_v and rv >= ad_v * REPEAT_ALERT_SHARE:
         cpc = kw_cost / kw_clicks if kw_clicks else 0
         out.append({"level": "주의", "title": f"같은 곳에서 반복된 광고 클릭 의심 {rv:,}회",
-                    "detail": f"같은 인터넷 주소에서 하루에 광고를 3번 넘게 누르고 문의는 한 번도 하지 않은 경우가 {int(rep.get('sources') or 0)}곳 · {rv:,}회 있었습니다"
+                    "detail": f"같은 인터넷 주소에서 하루에 광고를 3번 이상 누르고 문의는 한 번도 하지 않은 경우가 {int(rep.get('sources') or 0)}곳 · {rv:,}회 있었습니다"
                               + (f" (광고비 약 {round(rv * cpc):,}원 어림)" if cpc else "")
                               + f". 경쟁 업체나 자동 프로그램일 수 있습니다. 날짜: {', '.join(rep.get('days') or [])}. "
                               "네이버 광고 고객센터에 해당 날짜의 부정클릭 조사를 요청하고, 계속되면 노출 지역 · 시간을 좁혀 보세요."})
@@ -318,6 +318,6 @@ def lead_positive_queries(info: dict, items: list[Item], group_names: dict, exis
             continue
         camp, gname = group_names[gid]
         out.append({"term": term, "campaign": camp, "adgroup": gname, "adgroupId": gid, "clk": int(q.get("visits") or 0),
-                    "cost": 0, "ctr": 0, "leads": int(q["leads"]),
+                    "cost": 0, "ctr": 0, "leads": int(q["leads"]), "kind": "lead",   # 사람이 확인 후 등록 (자동 운영의 새 키워드 시험에서 뺌 — 바깥 신호라서)
                     "reason": f"광고로 {int(q.get('visits') or 0)}번 들어와 문의 {int(q['leads'])}건 — 키워드로 등록하면 입찰가를 따로 걸 수 있음"})
     return sorted(out, key=lambda x: (-x["leads"], -x["clk"]))[:10]

@@ -3320,3 +3320,33 @@ class RepeatClickTest(unittest.TestCase):
         self.assertIn("2026-11-28", r["detail"])
         few = {**info, "repeat": {"visits": 6, "sources": 1, "days": []}}
         self.assertFalse([x for x in health(few, 500, now, kw_cost=250000) if "반복" in x["title"]])
+
+
+class ReviewFixes2Test(unittest.TestCase):
+    def test_lead_keyword_candidates_are_marked_for_human_check(self):
+        from leads import lead_positive_queries
+        items = [LeadTrackingTest.kw("nkw-a", "a", 100, 50000, "grp-1")]
+        out = lead_positive_queries({"_queries": [{"q": "대출", "adgroupId": "grp-1", "visits": 3, "leads": 2}]}, items, {"grp-1": ("c", "g")}, set())
+        self.assertEqual(out[0]["kind"], "lead")
+
+    def test_small_shift_does_not_use_up_the_donor(self):
+        from optimize import budget_shift
+        camps = [{"nccCampaignId": "w1", "useDailyBudget": True, "dailyBudget": 5000},
+                 {"nccCampaignId": "w2", "useDailyBudget": True, "dailyBudget": 40000},
+                 {"nccCampaignId": "l", "useDailyBudget": True, "dailyBudget": 50000}]
+        lim = [{"campaignId": "w1", "campaign": "작은", "budget": 5000, "stopHour": 15, "verdict": "증액", "steady": True},
+               {"campaignId": "w2", "campaign": "큰", "budget": 40000, "stopHour": 15, "verdict": "증액", "steady": True}]
+        lose = Item(id="l", name="안됨", level="campaign", cost=28 * 40000, verdict="중단 검토", real_roas=1)
+        out = budget_shift(lim, [lose], camps, 28, "profit")
+        self.assertEqual([o["to"] for o in out], ["큰"])
+
+    def test_untracked_items_are_flagged_for_autopilot(self):
+        it = LeadTrackingTest.kw("nkw-a", "a", 100, 50000)
+        it.extra["untracked"] = True
+        self.assertTrue(it.to_dict()["untracked"])
+
+    def test_monthly_compare_hides_sales_rows_when_prev_unknown(self):
+        from mailer import compare_table
+        html = compare_table({"cost": 100, "clk": 10, "sales": 500, "profit": 50}, {"cost": 90, "clk": 9, "sales": None, "profit": None}, "11월", "10월", False)
+        self.assertIn(">-</td>", html)
+        self.assertNotIn("0원</td>", html.split("전환매출")[1].split("</tr>")[0])
