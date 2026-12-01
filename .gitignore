@@ -36,3 +36,6 @@ logs/
 # Python
 __pycache__/
 *.pyc
+
+# 메타 리포트 결과 (고객 데이터)
+metaads-out/
