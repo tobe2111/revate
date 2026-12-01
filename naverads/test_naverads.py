@@ -2447,3 +2447,22 @@ class ThirdReviewFixesTest(unittest.TestCase):
     def test_conv_fallback_flag(self):
         rep = build_report(FakeAPI(), {"id": "1", "name": "샵"}, Settings(margin=25), dt.date(2026, 11, 30))
         self.assertIn(rep["convBasis"].get("fallback", ""), ("", "failed", "nodata"))
+
+
+class ClientTimeBudgetTest(unittest.TestCase):
+    def test_no_more_calls_after_deadline(self):
+        from naver_api import NaverAdsError
+        import time as _t
+        calls = []
+
+        def opener(req, timeout):
+            calls.append(req.full_url)
+            raise AssertionError("부르면 안 됨")
+        api = NaverAds("K", "S", "1", min_interval=0, opener=opener)
+        api.deadline = _t.time() - 1
+        with self.assertRaises(NaverAdsError) as cm:
+            api.campaigns("1")
+        self.assertEqual(cm.exception.status, 0)
+        self.assertEqual(calls, [])                 # 시간이 다 된 계정은 네이버를 더 부르지 않고 바로 다음 고객으로
+        api.deadline = None
+        self.assertIn("CLIENT_BUDGET_S", Path(__file__).with_name("run.py").read_text())

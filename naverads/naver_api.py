@@ -45,6 +45,9 @@ class NaverAds:
         self._last = 0.0
         self._open = opener or urllib.request.urlopen
         self.calls = 0
+        # 고객 한 곳에 쓸 수 있는 시각(초 단위 time.time()). 넘으면 더 부르지 않고 바로 실패 —
+        # 응답이 없는 계정 하나가 묶음의 3시간을 다 써서 뒤 고객들이 그날 리포트를 못 받는 일을 막음
+        self.deadline: float | None = None
 
     # ───────── 기본 요청 ─────────
     def request(self, method: str, path: str, customer_id: str | None = None,
@@ -56,6 +59,8 @@ class NaverAds:
                  for k, v in params.items() if v is not None})
         data = json.dumps(body).encode() if body is not None else None
         for attempt in range(retries + 1):
+            if self.deadline and time.time() > self.deadline:
+                raise NaverAdsError(0, "이 광고 계정에 쓸 시간이 다 됨 — 예비 실행이 다시 시도")
             wait = self.min_interval - (time.time() - self._last)
             if wait > 0:
                 time.sleep(wait)
