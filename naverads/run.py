@@ -12,7 +12,8 @@
   DASHBOARD_URL      유어팀 홈페이지 주소 (예: https://ur-team.com)
   DASHBOARD_TOKEN    홈페이지 운영사 콘솔 → 광고 자동화(/super/ads) 에서 발급한 연동 키
   SMTP_USER, SMTP_PASS, REPORT_TO   (제휴 메일과 같은 값)
-  ANTHROPIC_API_KEY  (없으면 AI 코멘트 없이 기본 요약만)
+  AI 연결: ANTHROPIC_FEDERATION_RULE_ID + ANTHROPIC_ORGANIZATION_ID (ID 페더레이션) 또는 ANTHROPIC_API_KEY
+                     (없으면 AI 코멘트 없이 기본 요약만)
 선택
   MODE   send(기본) | dry-run(분석만, 업로드·메일 없음) | test(메일을 모두 REPORT_TO 로)
   ONLY   특정 고객 번호만 실행 (쉼표로 여러 개)

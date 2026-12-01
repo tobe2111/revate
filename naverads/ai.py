@@ -1,16 +1,67 @@
 """Claude 로 보고서 코멘트 쓰기. 분석·추천만 하고, 광고 계정은 바꾸지 않습니다.
 
-ANTHROPIC_API_KEY 가 없거나 호출이 실패하면 None 을 돌려주고, 그때는 규칙 기반 요약만 보냅니다.
+AI 연결은 두 가지 중 하나로 합니다 (둘 다 있으면 키가 우선).
+- ID 페더레이션: GitHub Actions 가 매번 받는 몇 분짜리 출입증을 Anthropic 에 보여 줍니다. 샐 키가 없습니다.
+  ANTHROPIC_FEDERATION_RULE_ID · ANTHROPIC_ORGANIZATION_ID (+ 필요하면 ANTHROPIC_WORKSPACE_ID)
+- ANTHROPIC_API_KEY
+연결이 없거나 호출이 실패하면 None 을 돌려주고, 그때는 규칙 기반 요약만 보냅니다.
 """
 
 from __future__ import annotations
 
 import json
 import os
+import urllib.request
 
 from numcheck import unknown_numbers
 
-MODEL = os.environ.get("AI_MODEL", "").strip() or "claude-opus-5-5"
+MODEL = os.environ.get("AI_MODEL", "").strip() or "claude-sonnet-5-5"
+
+
+# ───────── AI 연결 ─────────
+FED_VARS = ("ANTHROPIC_FEDERATION_RULE_ID", "ANTHROPIC_ORGANIZATION_ID")
+OIDC_AUDIENCE = "https://api.anthropic.com"
+_fed_client = None
+
+
+def _env(name: str) -> str:
+    return os.environ.get(name, "").strip()
+
+
+def federation_ready() -> bool:
+    """ID 페더레이션에 필요한 번호가 다 있고, 출입증을 받을 곳(GitHub Actions 또는 토큰 파일)이 있는지."""
+    return all(_env(v) for v in FED_VARS) and bool(
+        _env("ACTIONS_ID_TOKEN_REQUEST_URL") or _env("ANTHROPIC_IDENTITY_TOKEN_FILE") or _env("ANTHROPIC_IDENTITY_TOKEN"))
+
+
+def ai_ready() -> bool:
+    return bool(_env("ANTHROPIC_API_KEY")) or federation_ready()
+
+
+def github_identity_token() -> str:
+    """GitHub Actions 출입증(JWT)을 새로 받습니다. 한 장은 한 번만 쓸 수 있고 약 5분 뒤 만료되므로 매번 새로 받습니다."""
+    url = os.environ["ACTIONS_ID_TOKEN_REQUEST_URL"]
+    url += ("&" if "?" in url else "?") + "audience=" + urllib.request.quote(OIDC_AUDIENCE, safe="")
+    req = urllib.request.Request(url, headers={"Authorization": "Bearer " + os.environ["ACTIONS_ID_TOKEN_REQUEST_TOKEN"]})
+    with urllib.request.urlopen(req, timeout=20) as r:
+        return json.load(r)["value"]
+
+
+def client():
+    """AI 클라이언트. 키가 있으면 키로, GitHub Actions 안이면 출입증으로 (작업이 몇 시간 걸려도 SDK 가 알아서 새로 교환)."""
+    global _fed_client
+    import anthropic
+    if _env("ANTHROPIC_API_KEY") or not federation_ready() or not _env("ACTIONS_ID_TOKEN_REQUEST_URL"):
+        return anthropic.Anthropic()       # 키, 또는 토큰 파일을 쓰는 페더레이션은 SDK 가 스스로 알아봄
+    if _fed_client is None:
+        creds = anthropic.WorkloadIdentityCredentials(
+            identity_token_provider=github_identity_token,
+            federation_rule_id=_env("ANTHROPIC_FEDERATION_RULE_ID"),
+            organization_id=_env("ANTHROPIC_ORGANIZATION_ID"),
+            workspace_id=_env("ANTHROPIC_WORKSPACE_ID") or None,
+            service_account_id=_env("ANTHROPIC_SERVICE_ACCOUNT_ID") or None)
+        _fed_client = anthropic.Anthropic(credentials=creds)
+    return _fed_client
 
 SYSTEM = """당신은 한국 온라인 광고 대행사의 시니어 퍼포먼스 마케터입니다.
 광고주(쇼핑몰·소상공인 사장님)에게 보내는 '오늘의 광고 코멘트'를 씁니다.
@@ -69,10 +120,10 @@ def _fallback_args() -> dict:
 def write_comment(report: dict) -> str | None:
     """코멘트를 쓰고, 데이터에 없는 금액·비율이 있으면 한 번 고쳐 쓰게 합니다.
     그래도 틀리면 None (→ 규칙 기반 요약을 대신 보냄)."""
-    if not os.environ.get("ANTHROPIC_API_KEY"):
+    if not ai_ready():
         return None
     try:
-        import anthropic
+        import anthropic  # noqa: F401  (설치 안 돼 있으면 AI 없이)
     except ImportError:
         return None
     payload = _payload(report)
@@ -82,9 +133,9 @@ def write_comment(report: dict) -> str | None:
                    "사장님께 보낼 코멘트를 써주세요.\n\n" + json.dumps(payload, ensure_ascii=False),
     }]
     try:
-        client = anthropic.Anthropic()
+        cli = client()
         for attempt in range(2):
-            resp = client.beta.messages.create(
+            resp = cli.beta.messages.create(
                 model=MODEL,
                 max_tokens=4000,
                 output_config={"effort": "medium"},
@@ -144,10 +195,10 @@ HEADLINE_MAX, DESC_MAX = 15, 45
 
 def suggest_ad_copy(candidates: list[dict], winners: list[dict] | None = None) -> dict[str, list[dict]]:
     """{adId: [{headline, description}, ...]} — 글자 수를 넘는 제안은 버립니다. 실패하면 {}."""
-    if not candidates or not os.environ.get("ANTHROPIC_API_KEY"):
+    if not candidates or not ai_ready():
         return {}
     try:
-        import anthropic
+        import anthropic  # noqa: F401  (설치 안 돼 있으면 AI 없이)
     except ImportError:
         return {}
     brief = [{"adId": c["adId"], "캠페인": c["campaign"], "광고그룹": c["adgroup"],
@@ -157,7 +208,7 @@ def suggest_ad_copy(candidates: list[dict], winners: list[dict] | None = None) -
              for c in candidates]
     examples = [{"제목": w["headline"], "설명": w["description"], "클릭률": f"{w['ctr'] * 100:.2f}%"} for w in (winners or [])[:5]]
     try:
-        resp = anthropic.Anthropic().beta.messages.create(
+        resp = client().beta.messages.create(
             model=MODEL, max_tokens=4000, system=AD_COPY_SYSTEM,
             output_config={"effort": "low", "format": {"type": "json_schema", "schema": AD_COPY_SCHEMA}},
             **_fallback_args(),
@@ -207,15 +258,15 @@ def classify_search_terms(terms: list[str], keywords: list[str], business: str =
     """{검색어: {intent, why}} — info · unrelated 만 돌려줌 (사람이 보고 제외 키워드로 막을지 정하는 후보).
     키가 없거나 실패하면 {}. 받은 목록에 없는 검색어는 버림."""
     terms = [t for t in dict.fromkeys(terms) if t][:INTENT_MAX_TERMS]
-    if not terms or not os.environ.get("ANTHROPIC_API_KEY"):
+    if not terms or not ai_ready():
         return {}
     try:
-        import anthropic
+        import anthropic  # noqa: F401  (설치 안 돼 있으면 AI 없이)
     except ImportError:
         return {}
     brief = {"광고주": business, "광고주가 산 키워드(예)": keywords[:40], "검색어": terms}
     try:
-        resp = anthropic.Anthropic().beta.messages.create(
+        resp = client().beta.messages.create(
             model=MODEL, max_tokens=4000, system=INTENT_SYSTEM,
             output_config={"effort": "low", "format": {"type": "json_schema", "schema": INTENT_SCHEMA}},
             **_fallback_args(),
@@ -237,11 +288,10 @@ def classify_search_terms(terms: list[str], keywords: list[str], business: str =
 # 모두 실패하면 조용히 빈 값을 돌려주고, 리포트는 AI 없이도 그대로 나감.
 
 def _ask_json(system: str, user: str, schema: dict, effort: str = "low") -> dict | None:
-    if not os.environ.get("ANTHROPIC_API_KEY"):
+    if not ai_ready():
         return None
     try:
-        import anthropic
-        resp = anthropic.Anthropic().beta.messages.create(
+        resp = client().beta.messages.create(
             model=MODEL, max_tokens=4000, system=system,
             output_config={"effort": effort, "format": {"type": "json_schema", "schema": schema}},
             **_fallback_args(), messages=[{"role": "user", "content": user}])
@@ -255,14 +305,13 @@ def _ask_json(system: str, user: str, schema: dict, effort: str = "low") -> dict
 
 def _ask_text(system: str, user: str, payload: dict) -> str | None:
     """글을 쓰고, 데이터에 없는 숫자가 있으면 한 번 고쳐 쓰게 함. 그래도 틀리면 None."""
-    if not os.environ.get("ANTHROPIC_API_KEY"):
+    if not ai_ready():
         return None
     try:
-        import anthropic
-        client = anthropic.Anthropic()
+        cli = client()
         messages = [{"role": "user", "content": user + "\n\n" + json.dumps(payload, ensure_ascii=False)}]
         for _ in range(2):
-            resp = client.beta.messages.create(model=MODEL, max_tokens=3000, system=system,
+            resp = cli.beta.messages.create(model=MODEL, max_tokens=3000, system=system,
                                                output_config={"effort": "medium"}, **_fallback_args(), messages=messages)
             if resp.stop_reason == "refusal":
                 return None
@@ -306,26 +355,6 @@ def suggest_keywords(groups: list[dict], existing: set[str], business: str = "")
             seen.add(k)
             out.append({"adgroupId": x["adgroupId"], "keyword": k})
     return out[:20]
-
-
-# ───────── 2. 랜딩 페이지 점검 ─────────
-LANDING_SYSTEM = """당신은 네이버 검색광고 품질지수 컨설턴트입니다. 품질지수가 낮은 키워드와, 그 광고를 누르면 가는
-페이지의 글을 보고, 검색한 사람이 기대한 내용과 페이지가 어떻게 어긋나는지 짚고 고칠 점을 씁니다.
-- 페이지 글에 실제로 있는 것만 근거로. 40~80자 한국어 한두 문장. 바로 할 수 있는 고칠 점 위주."""
-LANDING_SCHEMA = {"type": "object", "properties": {"pages": {"type": "array", "items": {
-    "type": "object", "properties": {"keyword": {"type": "string"}, "advice": {"type": "string"}},
-    "required": ["keyword", "advice"], "additionalProperties": False}}},
-    "required": ["pages"], "additionalProperties": False}
-
-
-def landing_advice(pages: list[dict]) -> dict[str, str]:
-    """pages: [{keyword, url, text}] → {키워드: 고칠 점}"""
-    if not pages:
-        return {}
-    data = _ask_json(LANDING_SYSTEM, json.dumps(pages, ensure_ascii=False), LANDING_SCHEMA)
-    want = {p["keyword"] for p in pages}
-    return {x["keyword"]: str(x["advice"]).strip()[:200] for x in (data or {}).get("pages", [])
-            if x.get("keyword") in want and str(x.get("advice", "")).strip()}
 
 
 # ───────── 3. 확장소재 문구 ─────────

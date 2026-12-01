@@ -5,7 +5,7 @@ from __future__ import annotations
 import datetime as dt
 
 from alerts import find_alerts
-from ai import (classify_search_terms, explain_alert, extension_ideas, landing_advice, suggest_ad_copy,
+from ai import (classify_search_terms, explain_alert, extension_ideas, suggest_ad_copy,
                 suggest_keywords)
 from analyze import (TARGET_CPC_SHARE, Item, bid_in_range, Settings, analyze, evaluate, judge_efficiency, rule_summary, shrink_and_judge,
                      verdict_summary, won)
@@ -16,7 +16,7 @@ from conversions import apply as apply_conv
 from naver_api import NaverAds, NaverAdsError, to_num
 from optimize import (competition_alert, silent_audit, review_audit, review_block, extension_audit, brand_audit, structure_audit, ab_tests, assign_experiment, backtest, budget_exhaustion, low_quality, optimize_bids,
                       positive_candidates)
-from tracking import assess, page_text
+from tracking import assess
 
 KEYWORD_CAMPAIGN_TYPES = {"WEB_SITE", "POWER_CONTENTS", "BRAND_SEARCH", "PLACE"}
 HISTORY_DAYS = 28         # 판정 기간 바로 앞 기간 — '클릭 1번이 버는 돈'만 반쯤 믿고 보탬 (입찰가와 무관한 값이라)
@@ -27,7 +27,6 @@ LAG_DAYS = 2              # 전환이 늦게 잡히는 최근 일수
 #   correct: 최근 2일도 쓰되, 그 계정에서 최근 며칠 클릭당 매출이 평소보다 덜 잡힌 비율만큼 보정
 #   exclude: 최근 2일을 판정에서 뺌   none: 아무것도 안 함
 LAG_MODE = "correct"
-LANDING_PAGES = 3         # AI 가 하루에 읽어 볼 랜딩 페이지 수
 EXT_IDEA_GROUPS = 3       # AI 확장소재 문구를 쓸 광고그룹 수
 AI_KW_GROUPS = 6          # AI 키워드 발굴에 보낼 잘 되는 광고그룹 수
 AI_KW_MIN_MONTHLY = 50    # 네이버 키워드 도구 월간 검색수(PC+모바일)가 이 이상인 제안만
@@ -268,8 +267,7 @@ def _extras(api, cid, s, result, daily, camp_name, group_names, product_items, t
             since: str, until: str, until_date: dt.date, use_ai: bool, diagnostics: list[str],
             campaigns: list[dict] | None = None, conv=None, camp_items=None, do_backtest: bool = False,
             today: dt.date | None = None, lag_info: dict | None = None, brand: str = "",
-            blocked: list[dict] | None = None, silent: list[Item] | None = None,
-            group_url: dict[str, str] | None = None) -> dict:
+            blocked: list[dict] | None = None, silent: list[Item] | None = None) -> dict:
     """요일·시간대·기기 / 쇼핑 상품 / 광고 문구 / 제외 키워드. 하나가 실패해도 나머지는 계속."""
     profit_mode = result["mode"] == "profit"
     insights: list[dict] = []
@@ -446,19 +444,6 @@ def _extras(api, cid, s, result, daily, camp_name, group_names, product_items, t
 
     # 품질지수
     lq = low_quality(result["items"], text_ads)
-    if lq and use_ai and group_url:
-        def landing():
-            pages = []
-            for q in [q for q in lq if q.get("cause") == "landing"][:LANDING_PAGES]:
-                url = group_url.get(q.get("adgroupId", ""))
-                text = page_text(url) if url else ""
-                if text:
-                    pages.append({"keyword": q["name"], "url": url, "text": text})
-            return landing_advice(pages)
-        adv = soft("AI 랜딩 점검", landing) or {}
-        for q in lq:
-            if q["name"] in adv:
-                q["landingAdvice"] = adv[q["name"]]
     if lq:
         out["lowQuality"] = lq
         insights.append({"type": "quality", "title": f"품질지수가 낮은 키워드 {len(lq)}개",
@@ -654,7 +639,6 @@ def build_report(api: NaverAds, client: dict, s: Settings, today: dt.date, *,
     product_items: list[Item] = []
     text_ads: list[dict] = []
     landing_urls: list[str] = []
-    group_url: dict[str, str] = {}    # 광고그룹 → 광고를 누르면 가는 페이지 (AI 랜딩 점검용)
     ads_failed = False
     diagnostics: list[str] = []
     blocked: list[dict] = []           # 네이버 검수 보류로 노출 안 되는 키워드·소재
@@ -677,7 +661,6 @@ def build_report(api: NaverAds, client: dict, s: Settings, today: dt.date, *,
                         for dev in ("pc", "mobile"):          # 광고가 연결된 페이지 (전환 추적 점검용)
                             if isinstance(ad.get(dev), dict) and ad[dev].get("final"):
                                 landing_urls.append(ad[dev]["final"])
-                                group_url.setdefault(g["nccAdgroupId"], ad[dev]["final"])
                         if "SHOPPING" in str(a.get("type", "")).upper():
                             product_items.append(Item(
                                 id=a["nccAdId"], name=ref.get("productName") or ad.get("productName") or a["nccAdId"],
@@ -822,7 +805,7 @@ def build_report(api: NaverAds, client: dict, s: Settings, today: dt.date, *,
         extra = _extras(api, cid, s, result, daily, camp_name, group_names, product_items, text_ads,
                         d(since), d(until), last_day, use_ai, diagnostics, campaigns=campaigns, conv=conv,
                         camp_items=camp_items, do_backtest=backtest_today, today=today, lag_info=lag_info,
-                        brand=client.get("name", ""), blocked=blocked, silent=silent, group_url=group_url)
+                        brand=client.get("name", ""), blocked=blocked, silent=silent)
         try:
             extra["tracking"] = assess(landing_urls, result["mode"] == "profit")
         except Exception as e:  # noqa: BLE001
