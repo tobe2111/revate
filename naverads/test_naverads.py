@@ -562,11 +562,47 @@ class FrequencyMonthlyTest(unittest.TestCase):
         self.assertIn("지난주와 비교", build_html(rep, "https://x", ["a"], "weekly"))
         self.assertNotIn("지난주와 비교", build_html(rep, "https://x", ["a"]))
 
+    def test_no_email_when_sent_mark_cannot_be_saved(self):
+        """'오늘 보냄'을 못 남기면 메일을 보내지 않음 — 보낸 뒤 기록이 실패해 예비 실행이 같은 메일을 또 보내던 것."""
+        import run
+        from unittest import mock
+        sent = []
+
+        class FakeDash:
+            url = "https://site"
+            def __init__(self, *a): pass
+            def sync_clients(self, clients, *_a, **_k):
+                return {"added": 0, "clients": {"111": {"enabled": True, "email": "a@b.c", "token": "tok", "margin": 25}}}
+            def put_report(self, cid, rep): pass
+            def put_monthly(self, cid, m, rep): pass
+            def mark_sent(self, cid, day): raise RuntimeError("down")
+
+        class FakeMailer:
+            def __init__(self, *a): pass
+            def send(self, msg, to): sent.append(msg["Subject"])
+            def close(self): pass
+        envs = {"MODE": "send", "NAVER_API_KEY": "k", "NAVER_SECRET_KEY": "s", "NAVER_CUSTOMER_ID": "1",
+                "DASHBOARD_URL": "u", "DASHBOARD_TOKEN": "t", "SMTP_USER": "u", "SMTP_PASS": "p",
+                "REPORT_TO": "", "MONTH": "", "MONTHLY": "", "ONLY": "", "ANTHROPIC_API_KEY": ""}
+
+        class Wed(dt.datetime):
+            @classmethod
+            def now(cls, tz=None): return dt.datetime(2026, 12, 2, 7, 20, tzinfo=tz)
+        with mock.patch.dict("os.environ", envs), mock.patch.object(run, "NaverAds", lambda *a, **k: FakeAPI()), \
+                mock.patch.object(run, "Dashboard", FakeDash), mock.patch.object(run, "Mailer", FakeMailer), \
+                mock.patch.object(run.dt, "datetime", Wed), mock.patch.object(run.time, "sleep", lambda s: None), \
+                mock.patch("builtins.print"):
+            try:
+                run.main()
+            except SystemExit:
+                pass
+        self.assertEqual([x for x in sent if "님 ·" in x], [])            # 고객 메일은 한 통도 안 나감
+
     def test_full_run_with_monthly(self):
         """실행 전체: 주기·월말 보고서가 업로드·메일까지 이어지는지 (가짜 네이버·홈페이지·메일)."""
         import run
         from unittest import mock
-        puts, sent = [], []
+        puts, sent, marks = [], [], []
 
         class FakeDash:
             url = "https://site"
@@ -576,6 +612,7 @@ class FrequencyMonthlyTest(unittest.TestCase):
                                                          "frequency": "weekly", "margin": 25}}}
             def put_report(self, cid, rep): puts.append(("daily", cid))
             def put_monthly(self, cid, m, rep): puts.append(("monthly", cid, m))
+            def mark_sent(self, cid, day): marks.append((cid, day, len(sent)))
 
         class FakeMailer:
             def __init__(self, *a): pass
@@ -598,6 +635,7 @@ class FrequencyMonthlyTest(unittest.TestCase):
         self.assertEqual(len(sent), 2)
         self.assertIn("확인 필요", sent[0])
         self.assertIn("2026년 11월", sent[1])
+        self.assertEqual(marks, [("111", "2026-12-01", 0)])         # '오늘 보냄'은 메일을 보내기 전에 (보낸 메일 0통일 때)
 
 
 class InsightsTest(unittest.TestCase):
@@ -2503,7 +2541,7 @@ class StickyControlAndSentTest(unittest.TestCase):
     def test_run_skips_clients_already_sent_today(self):
         src = Path(__file__).with_name("run.py").read_text()
         self.assertIn('conf.get("sentOn") == today.isoformat()', src)
-        self.assertIn("dash.mark_sent(client[\"id\"], today.isoformat())", src)
+        self.assertIn("mark_sent_safely(dash, client[\"id\"], today.isoformat())", src)
 
 
 class ThirdReviewFixesTest(unittest.TestCase):
@@ -3873,3 +3911,26 @@ class AuditNumbersAndLeadsTest(unittest.TestCase):
         self.assertIn("하루 평균", html)
         self.assertIn("10,000원", html)
         self.assertNotIn("▼", html.split("광고비")[1].split("</tr>")[0])   # 같은 하루 광고비면 줄었다고 하지 않음
+
+
+class WatchPausedTest(unittest.TestCase):
+    def test_paused_campaigns_are_not_watched(self):
+        import watch
+        seen = {}
+
+        class Api:
+            def campaigns(self, cid):
+                return [{"nccCampaignId": "cmp-a", "status": "PAUSED"}, {"nccCampaignId": "cmp-b", "userLock": True},
+                        {"nccCampaignId": "cmp-c", "status": "ELIGIBLE"}]
+
+            def stats_breakdown(self, cid, ids, *a, **k):
+                seen["ids"] = list(ids)
+                return {}
+
+            def __getattr__(self, n):
+                return lambda *a, **k: {}
+        try:
+            watch.check_client(Api(), "1", dt.datetime(2026, 12, 2, 15, 0))
+        except Exception:
+            pass
+        self.assertEqual(seen.get("ids"), ["cmp-c"])

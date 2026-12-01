@@ -50,7 +50,9 @@ def typical_until(hourly: dict[str, dict], hour: int, days: int) -> tuple[float,
 
 
 def check_client(api: NaverAds, cid: str, now: dt.datetime) -> list[dict]:
-    camps = [c["nccCampaignId"] for c in api.campaigns(cid) if str(c.get("status", "")).upper() != "DELETED"]
+    # 고객이 직접 멈춘 캠페인(PAUSED · userLock)은 빼고 봄 — 예전엔 일부러 멈춘 고객에게 '클릭 0' 긴급 메일이 매일 감
+    camps = [c["nccCampaignId"] for c in api.campaigns(cid)
+             if str(c.get("status", "")).upper() not in ("DELETED", "PAUSED") and not c.get("userLock")]
     if not camps:
         return []
     today = now.date()
@@ -122,8 +124,11 @@ def main() -> None:
         if report_to:
             body = "\n\n".join(f"[{c.get('name') or cid}] {a['title']}\n{a['detail']}\n{_base(dash)}/ads/r/{c.get('token', '')}"
                                for cid, c, a in found)
-            mailer.send(message(report_to, f"[광고 긴급 알림] {now:%m/%d %H}시 — {len(found)}건",
-                                f"<pre>{html.escape(body)}</pre>", body), [report_to])
+            try:
+                mailer.send(message(report_to, f"[광고 긴급 알림] {now:%m/%d %H}시 — {len(found)}건",
+                                    f"<pre>{html.escape(body)}</pre>", body), [report_to])
+            except Exception as e:  # noqa: BLE001 — 공개 로그에 받는 주소가 찍히는 오류 내용을 남기지 않게 (종류만)
+                log(f"운영사 알림 메일 실패 {type(e).__name__}")
         for cid, c, a in found:
             emails = [e.strip() for e in str(c.get("email", "")).replace(";", ",").split(",") if e.strip()]
             if a["level"] == "높음" and emails:

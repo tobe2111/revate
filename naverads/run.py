@@ -142,6 +142,25 @@ def carry_plan(report: dict, carried) -> None:
             p["pendingDays"] = int(c.get("pendingDays") or 0)
 
 
+def mark_sent_safely(dash, cid: str, day: str) -> bool:
+    """'오늘 보냄' 기록 — 한 번 다시 해 보고, 그래도 안 되면 False."""
+    for i in range(2):
+        try:
+            dash.mark_sent(cid, day)
+            return True
+        except Exception:  # noqa: BLE001
+            time.sleep(2 * (i + 1))
+    return False
+
+
+def unmark_sent_safely(dash, cid: str) -> None:
+    """메일을 못 보냈을 때 '오늘 보냄'을 되돌림 (오래된 날짜로 덮어 다음 실행이 다시 보내게)."""
+    try:
+        dash.mark_sent(cid, "2000-01-01")
+    except Exception:  # noqa: BLE001
+        pass
+
+
 def is_mail_day(freq: str, today: dt.date, alerts: list[dict]) -> bool:
     """매일 / 주 1회(월요일) / 월 1회(월말 보고서만). 급한 이상 신호(높음)는 주기와 상관없이 바로 보냅니다."""
     if freq not in FREQUENCIES or freq == "daily":
@@ -216,7 +235,13 @@ def main() -> None:
     acts: list[dict] = []
     if dash:
         mine = {c["id"] for c in pick_shard(clients, *shard_of(os.environ))}   # 기준값 조정도 내 묶음 고객만 (겹쳐 쓰지 않게)
-        acts = auto_tune(dash, {k: v for k, v in configs.items() if k in mine}, today, all_configs=configs)
+        if mode == "send":     # 시험 실행이 다음 날 자동 운영 기준값을 바꾸지 않게
+            acts = auto_tune(dash, {k: v for k, v in configs.items() if k in mine}, today, all_configs=configs)
+        else:                  # 시험은 조치 기록만 읽음 (주간 보고 미리보기용)
+            try:
+                acts = dash.actions((today - dt.timedelta(days=120)).isoformat())
+            except Exception:  # noqa: BLE001
+                acts = []
 
     only = {x.strip() for x in os.environ.get("ONLY", "").split(",") if x.strip()}
     if only:
@@ -255,7 +280,9 @@ def main() -> None:
                         line += " · 학습 (기준 그대로)"
                 except Exception as e:  # noqa: BLE001
                     line += f" · 학습 실패({type(e).__name__})"
-            if month and os.environ.get("MONTH", "").strip():
+            # month 칸으로 월말 보고서를 다시 만들 때 — 이미 오늘 받은 고객에게는 ONLY 로 고른 고객만 다시 보냄
+            # (예전: 한 곳만 실패해도 다시 돌리면 이미 받은 모든 고객에게 월말 보고서가 또 감)
+            if month and os.environ.get("MONTH", "").strip() and client["id"] in only:
                 try:
                     mapi = accounts.api_for(client["id"])
                     mapi.deadline = time.time() + CLIENT_BUDGET_S
@@ -294,7 +321,8 @@ def main() -> None:
                 except NaverAdsError:
                     report.setdefault("diagnostics", []).append("서비스 전 기준값 조회 실패")
             report.pop("_campaign_ids", None)
-            apply_sim_tune(dash, client["id"], conf, report.get("simTune"))
+            if mode == "send":
+                apply_sim_tune(dash, client["id"], conf, report.get("simTune"))
             if os.environ.get("NAVER_DATALAB_ID") and (today.weekday() == 0 or mode == "test"):   # 수요 예측 — 주 1회
                 try:
                     from demand import demand_for
@@ -316,7 +344,9 @@ def main() -> None:
                         report["setupDraft"] = draft
                 except Exception as e:  # noqa: BLE001
                     report.setdefault("diagnostics", []).append(f"세팅안 실패: {type(e).__name__}")
-            if mode in ("test", "send") and not probed and os.environ.get("PROBE", "1") != "0":   # 읽기만 · 하루 한 계정
+            # API 모양 확인은 손으로 켤 때만 (PROBE=1) — 공개 로그에 한 계정의 작은 숫자(입찰가 등)가 찍혀서 기본은 끔.
+            # 매일 필요한 모양 확인은 운영사만 보는 점검 메모(collect.shape_probe)로 옮겼음
+            if mode in ("test", "send") and not probed and os.environ.get("PROBE", "0") == "1":
                 probed = True
                 try:
                     import json as _json
@@ -365,28 +395,41 @@ def main() -> None:
             alert_n = len(report.get("alerts", []))
             mail_day = mode == "test" or is_mail_day(freq, today, report.get("alerts", []))
             note = ""
-            if emails and report["totals"]["cost"] > 0 and mail_day:
+            will_mail = bool(emails and report["totals"]["cost"] > 0 and mail_day)
+            # 메일 · 알림톡을 보내기 '전에' 오늘 보냄을 먼저 남김 — 보낸 뒤 기록이 실패하면 예비 실행이 같은 메일 · 유료 알림톡을 또 보냄.
+            # 기록을 못 하면 이번엔 보내지 않음(다음 실행이 보냄). 보내다 실패하면 기록을 되돌림.
+            reserved = False
+            if will_mail and mode == "send" and dash:
+                reserved = mark_sent_safely(dash, client["id"], today.isoformat())
+                if not reserved:
+                    will_mail = False
+                    note = "보냄 기록 실패로 이번엔 메일을 보내지 않음 (다음 실행이 보냄) · "
+                    failed_partial += 1
+            if will_mail:
                 weekly = freq == "weekly" and not any(a.get("level") == "높음" for a in report.get("alerts", []))
                 kind = "주간 광고 리포트" if weekly else "광고 리포트"
                 subj = f"[{kind}{' ⚠️ 확인 필요' if alert_n else ''}] {client['name']} 님 · {today:%m월 %d일}"
-                mailer.send(message(", ".join(emails), subj,
-                                    build_html(report, link, lines, "weekly" if weekly else "daily"),
-                                    build_text(report, link, lines)), emails)
+                try:
+                    mailer.send(message(", ".join(emails), subj,
+                                        build_html(report, link, lines, "weekly" if weekly else "daily"),
+                                        build_text(report, link, lines)), emails)
+                except Exception:
+                    if reserved:
+                        unmark_sent_safely(dash, client["id"])     # 못 보냈으니 다음 실행이 다시 보내게
+                    raise
                 note = f"메일 {len(emails)}통" + (" (주간)" if weekly else "")
                 note += send_alimtalk(dash, client["id"], conf, mode,
                                       "alert" if alert_n else ("weekly" if weekly else "daily"),
                                       subj, alimtalk_lines(report, lines), link)
                 time.sleep(3)
-            else:
+            elif not note:
                 note = ("메일 생략: " + ("주소 없음" if not emails else "광고비 0" if report["totals"]["cost"] <= 0
                                        else f"발송 주기({freq})가 아님"))
 
-            # 일일 메일 · 알림톡까지 나갔으면 바로 '오늘 보냄' — 뒤의 월간 보고서가 실패해도 예비 실행이 메일을 다시 보내지 않게
-            if mode == "send" and dash:
-                try:
-                    dash.mark_sent(client["id"], today.isoformat())
-                except Exception as e:  # noqa: BLE001 — 기록 실패가 다른 고객을 막지 않게
-                    log(f"{n}번째: 보냄 기록 실패 {type(e).__name__}")
+            # 메일을 안 보내는 날도 '오늘 처리함'을 남김 (예비 실행이 같은 고객을 다시 처리하지 않게)
+            if mode == "send" and dash and not reserved and not note.startswith("보냄 기록 실패"):
+                if not mark_sent_safely(dash, client["id"], today.isoformat()):
+                    log(f"{n}번째: 보냄 기록 실패")
 
             if month:   # 월말 보고서 — 실패해도 이 고객의 일일 처리는 성공으로 둠 (실패는 따로 세어 알림)
                 mnote = send_monthly(dash, mailer, api, client, conf, s, month, emails)
@@ -455,7 +498,7 @@ def send_monthly(dash, mailer, api, client, conf, s, month, emails) -> str:
             return " · 월간 보고서 메일"
         return " · 월간 보고서 저장"
     except Exception as e:  # noqa: BLE001
-        return f" · 월간 보고서 실패({type(e).__name__}) — Actions 의 month 칸으로 다시 만들 수 있음"
+        return f" · 월간 보고서 실패({type(e).__name__}) — Actions 의 month 칸과 only 칸(이 고객 번호)으로 다시 만들 수 있음"
 
 
 def shard_of(environ) -> tuple[int, int]:
@@ -511,6 +554,8 @@ def summarize(folder: str) -> None:
         m = Mailer(env("SMTP_USER"), env("SMTP_PASS"))
         try:
             m.send(message(report_to, f"[광고 리포트 결과] {today}", f"<pre>{html.escape(body)}</pre>", body), [report_to])
+        except Exception as e:  # noqa: BLE001 — 공개 로그에 받는 주소가 찍히지 않게 (종류만)
+            print(f"결과 메일 실패 {type(e).__name__}")
         finally:
             m.close()
 
