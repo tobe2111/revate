@@ -161,6 +161,13 @@ def previous_month(today: dt.date) -> tuple[int, int]:
     return last.year, last.month
 
 
+def naver_profit(report: dict) -> bool:
+    """날짜별 · 서비스 전후 '이익'을 네이버 전환매출로 계산해도 되는가.
+    문의 추적으로 판단하는 계정(네이버 전환 없음)은 날짜별 매출이 네이버에 없어 이익이 '광고비만큼 손해'로 잘못 보임."""
+    li = report.get("leads") or {}
+    return report.get("mode") == "profit" and not (li.get("used") and not li.get("naverConv"))
+
+
 def add_baseline(api: NaverAds, report: dict, started_at: str, s: Settings) -> None:
     """성과 증명: 서비스 시작 전 30일 하루 평균 vs 최근 기간 하루 평균."""
     try:
@@ -175,7 +182,7 @@ def add_baseline(api: NaverAds, report: dict, started_at: str, s: Settings) -> N
     ns = report.get("naverShown") or {"cost": t["cost"], "sales": t["sales"], "clk": t["clk"]}
     report["recentPerDay"] = {k: round(ns[k] / days) for k in ("cost", "sales", "clk")}
     raw_cost = ns["cost"] / (1.1 if s.vat else 1)
-    report["recentPerDay"]["profit"] = (0 if report.get("mode") in ("efficiency", "leads")
+    report["recentPerDay"]["profit"] = (0 if not naver_profit(report)
                                         else round(daily_profit(raw_cost, ns["sales"], s) / days))
     if not ids or start > dt.date.fromisoformat(p["since"]):
         # 시작한 지 아직 14일이 안 됐으면 비교하지 않음 (같은 기간이 섞임)
@@ -189,7 +196,7 @@ def add_baseline(api: NaverAds, report: dict, started_at: str, s: Settings) -> N
     report["baseline"] = {
         "since": since.isoformat(), "until": until.isoformat(), "days": 30,
         "perDay": {"cost": round(cost * (1.1 if s.vat else 1) / 30), "sales": round(sales / 30), "clk": round(clk / 30),
-                   "profit": 0 if report.get("mode") in ("efficiency", "leads") else round(daily_profit(cost, sales, s) / 30)},
+                   "profit": 0 if not naver_profit(report) else round(daily_profit(cost, sales, s) / 30)},
     }
 
 
@@ -208,7 +215,7 @@ def build_monthly(api: NaverAds, client: dict, s: Settings, year: int, month: in
         "cost": round(cost * (1.1 if s.vat else 1)), "sales": round(sales),
         "clk": round(sum(to_num(v.get("clkCnt")) for v in pst.values())),
         "conv": round(sum(to_num(v.get("ccnt")) for v in pst.values()), 1),
-        "profit": 0 if rep["mode"] in ("efficiency", "leads") else round(daily_profit(cost, sales, s)),
+        "profit": 0 if not naver_profit(rep) else round(daily_profit(cost, sales, s)),
     }
     rep["month"] = f"{year}-{month:02d}"
     return rep
@@ -748,6 +755,8 @@ def build_report(api: NaverAds, client: dict, s: Settings, today: dt.date, *,
         for it in result["items"]:
             if it.level != "keyword" and it.cost > 0:
                 set_verdict(it, "판단 보류", s, "문의 추적은 키워드 광고만 셉니다")
+            elif it.extra.get("untracked") and it.cost > 0:
+                set_verdict(it, "판단 보류", s, "이 광고그룹은 추적 코드가 없는 페이지로 가는 것 같음 (클릭 대비 잡힌 방문이 너무 적음)")
         result.update(verdict_summary(result["items"], s, result["mode"]))
     if kind == "daily" and use_ai and result.get("mode") == "efficiency":
         # 전환 추적이 없으면 AI 가 검색 의도로 '손님이 될 클릭'을 가늠해 판단을 다듬음 (광고비 큰 키워드부터)
@@ -823,7 +832,8 @@ def build_report(api: NaverAds, client: dict, s: Settings, today: dt.date, *,
             alert_causes(api, cid, alerts, camp_name, dt.date.fromisoformat(daily[-1]["date"]), s, use_ai)
         except Exception as e:  # noqa: BLE001 — 원인 추리가 실패해도 경고는 그대로 나감
             diagnostics.append(f"경고 원인 분석 실패: {type(e).__name__}")
-    if result["mode"] in ("efficiency", "leads"):   # 이익을 모르는 계정은 일별 이익도 표시하지 않음
+    lead_based = bool(lead_info and lead_info["used"] and not lead_info["naverConv"])
+    if result["mode"] in ("efficiency", "leads") or lead_based:   # 날짜별 이익을 모르는 계정은 일별 이익도 표시하지 않음
         for row in daily:
             row["profit"] = 0
     if lead_info:
@@ -840,7 +850,7 @@ def build_report(api: NaverAds, client: dict, s: Settings, today: dt.date, *,
             if r.get("partial") and comp < 1:
                 sales = r["sales"] / comp
                 out.append({**r, "sales": sales, "conv": r.get("conv", 0) / comp,
-                            "profit": 0 if result["mode"] in ("efficiency", "leads")
+                            "profit": 0 if result["mode"] in ("efficiency", "leads") or lead_based
                             else daily_profit(r["cost"] / (1.1 if s.vat else 1), sales, s)})
             else:
                 out.append(r)
@@ -860,6 +870,12 @@ def build_report(api: NaverAds, client: dict, s: Settings, today: dt.date, *,
             extra["tracking"] = assess(landing_urls, result["mode"] == "profit")
         except Exception as e:  # noqa: BLE001
             diagnostics.append(f"전환 추적 점검 실패: {type(e).__name__}")
+        if lead_info and lead_info["used"]:
+            # 쇼핑검색 상품은 문의 추적이 못 셈 — '안 팔림'으로 판단해 자동 운영이 끄지 않게
+            for p in extra.get("shoppingProducts") or []:
+                if p.get("cost"):
+                    p["verdict"], p["action"] = "판단 보류", s.action_text("판단 보류")
+                    p["note"] = "문의 추적은 키워드 광고만 셉니다"
         if lead_info:
             from leads import segment_leads
             seg = segment_leads(lead_info, extra.get("breakdown") or {})

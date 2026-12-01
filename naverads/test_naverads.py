@@ -2981,8 +2981,8 @@ class LeadTrackingTest(unittest.TestCase):
         from leads import apply_leads
         items = self.items()
         info = apply_leads(items, self.data([
-            {"id": "nkw-cheap", "adgroupId": "grp-1", "name": "신촌 만화카페", "visits": 50, "leads": 10, "value": 0},
-            {"id": "", "adgroupId": "grp-1", "name": "만화 카페", "visits": 40, "leads": 2, "value": 0},   # ID 없음 → 글자로 붙임
+            {"id": "nkw-cheap", "adgroupId": "grp-1", "name": "신촌 만화카페", "visits": 180, "leads": 10, "value": 0},
+            {"id": "", "adgroupId": "grp-1", "name": "만화 카페", "visits": 250, "leads": 2, "value": 0},   # ID 없음 → 글자로 붙임
             {"id": "nkw-gone", "name": "없는 키워드", "visits": 3, "leads": 1, "value": 0}]), 0, 25)
         self.assertTrue(info["used"] and info["implied"])
         self.assertEqual((info["matched"], info["unmatched"]), (12, 1))
@@ -2998,7 +2998,7 @@ class LeadTrackingTest(unittest.TestCase):
     def test_known_lead_value_gives_real_profit(self):
         from leads import apply_leads
         items = self.items()
-        info = apply_leads(items, self.data([{"id": "nkw-cheap", "name": "신촌 만화카페", "visits": 50, "leads": 10, "value": 0}]), 50000, 25)
+        info = apply_leads(items, self.data([{"id": "nkw-cheap", "name": "신촌 만화카페", "visits": 400, "leads": 10, "value": 0}]), 50000, 25)
         self.assertTrue(info["used"])
         self.assertFalse(info["implied"])
         self.assertEqual(items[0].sales, 500000)
@@ -3088,10 +3088,11 @@ class LeadWinsHealthTest(unittest.TestCase):
     def test_contract_records_set_lead_value_and_per_keyword_quality(self):
         from leads import apply_leads
         items = [self.kw("nkw-a", "a", 200, 100000), self.kw("nkw-b", "b", 200, 100000)]
-        wins = {"leads": 40, "won": 8, "value": 4000000,
-                "keywords": {"nkw-a": {"leads": 20, "won": 8, "value": 4000000}, "nkw-b": {"leads": 20, "won": 0, "value": 0}}}
-        info = apply_leads(items, self.data([{"id": "nkw-a", "name": "a", "visits": 30, "leads": 5, "value": 0},
-                                             {"id": "nkw-b", "name": "b", "visits": 30, "leads": 5, "value": 0}], wins=wins), 0, 25)
+        wins = {"leads": 60, "marked": 40, "won": 8, "priced": 8, "value": 4000000,
+                "keywords": {"nkw-a": {"leads": 30, "marked": 20, "won": 8, "priced": 8, "value": 4000000},
+                             "nkw-b": {"leads": 30, "marked": 20, "won": 0, "priced": 0, "value": 0}}}
+        info = apply_leads(items, self.data([{"id": "nkw-a", "name": "a", "visits": 150, "leads": 5, "value": 0},
+                                             {"id": "nkw-b", "name": "b", "visits": 150, "leads": 5, "value": 0}], wins=wins), 0, 25)
         self.assertEqual(info["valueSource"], "wins")
         self.assertFalse(info["implied"])
         self.assertEqual(info["perLead"], 100000)
@@ -3104,8 +3105,8 @@ class LeadWinsHealthTest(unittest.TestCase):
     def test_few_wins_keep_manual_or_implied(self):
         from leads import apply_leads
         items = [self.kw("nkw-a", "a", 200, 100000)]
-        info = apply_leads(items, self.data([{"id": "nkw-a", "name": "a", "visits": 30, "leads": 5, "value": 0}],
-                                            wins={"leads": 5, "won": 1, "value": 100000}), 0, 25)
+        info = apply_leads(items, self.data([{"id": "nkw-a", "name": "a", "visits": 150, "leads": 5, "value": 0}],
+                                            wins={"leads": 5, "marked": 5, "won": 1, "priced": 1, "value": 100000}), 0, 25)
         self.assertEqual(info["valueSource"], "implied")
 
     def test_health_alerts(self):
@@ -3169,3 +3170,57 @@ class LeadSegmentsTest(unittest.TestCase):
         html = build_monthly_html(mrep, "https://x")
         self.assertIn("광고로 온 문의 <b>9건</b>", html)
         self.assertNotIn("전환 추적이 설정되지 않아", html)
+
+
+
+class LeadReviewFixesTest(unittest.TestCase):
+    """독립 검토에서 나온 것들."""
+    kw = staticmethod(LeadTrackingTest.kw)
+    data = LeadWinsHealthTest.data
+
+    def test_unmarked_and_unpriced_do_not_drag_value_down(self):
+        from leads import apply_leads
+        items = [self.kw("nkw-a", "a", 100, 100000)]
+        # 문의 50건 중 12건만 표시 · 계약 3건 중 금액은 2건만 적음 → 평균 계약 금액 300,000 × 계약률 3/12
+        wins = {"leads": 50, "marked": 12, "won": 3, "priced": 2, "value": 600000, "keywords": {}}
+        info = apply_leads(items, self.data([{"id": "nkw-a", "name": "a", "visits": 90, "leads": 5, "value": 0}], wins=wins), 0, 25)
+        self.assertEqual(info["valueSource"], "wins")
+        self.assertEqual(info["perLead"], 75000)
+
+    def test_buy_value_from_site_is_not_trusted_for_judgement(self):
+        from leads import apply_leads
+        items = [self.kw("nkw-a", "a", 100, 100000)]
+        apply_leads(items, self.data([{"id": "nkw-a", "name": "a", "visits": 90, "leads": 3, "value": 99000000}]), 20000, 25)
+        self.assertEqual(items[0].sales, 60000)
+
+    def test_groups_landing_on_untracked_pages_are_held(self):
+        from leads import apply_leads
+        items = [self.kw("nkw-a", "a", 200, 100000, "grp-1"), self.kw("nkw-b", "b", 300, 200000, "grp-2")]
+        info = apply_leads(items, self.data([{"id": "nkw-a", "name": "a", "visits": 180, "leads": 6, "value": 0},
+                                             {"id": "nkw-b", "name": "b", "visits": 10, "leads": 0, "value": 0}]), 0, 25)
+        self.assertTrue(items[1].extra.get("untracked"))
+        self.assertFalse(items[0].extra.get("untracked"))
+        self.assertEqual(info["untrackedGroups"], 1)
+        self.assertEqual(info["cpl"], round(100000 / 6))     # 못 세는 그룹의 광고비는 문의당 비용에서 뺌
+
+    def test_lead_valued_profit_account_hides_daily_profit_and_holds_shopping(self):
+        class NoConv(FakeAPI):
+            def get(self, path, customer_id=None, **params):
+                res = super().get(path, customer_id, **params)
+                if path == "/stats":
+                    for row in res.get("data", []):
+                        for k in ("ccnt", "convAmt"):
+                            row.pop(k, None)
+                        for sub in row.get("breakdowns", []):
+                            sub["ccnt"] = sub["convAmt"] = 0
+                return res
+        d = LeadTrackingTest().data([{"id": "kw-good", "name": "유어팀 텀블러", "visits": 190, "leads": 12, "value": 0},
+                                     {"id": "kw-bad", "name": "텀블러", "visits": 280, "leads": 1, "value": 0}])
+        rep = build_report(NoConv(), {"id": "1", "name": "샵"}, Settings(lead_value=50000), dt.date(2026, 11, 30), leads=lambda a, b: d)
+        self.assertEqual(rep["mode"], "profit")
+        self.assertTrue(all(r["profit"] == 0 for r in rep["daily"]))
+        self.assertTrue(all(p["verdict"] == "판단 보류" for p in rep.get("shoppingProducts", []) if p.get("cost")))
+        from collect import naver_profit
+        self.assertFalse(naver_profit(rep))
+        html = build_html({**rep, "mode": "leads"}, "https://x", ["a"])
+        self.assertIn("문의 ", html)

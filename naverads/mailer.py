@@ -61,10 +61,15 @@ def build_html(report: dict, link: str, comment_lines: list[str], variant: str =
     t, y = report["totals"], report["yesterday"]
     prof_color = "#059669" if t["profit"] >= 0 else "#dc2626"
     actions = [it for it in report["items"] if it["verdict"] in ("중단 검토", "감액", "증액")][:6]
+    mode = report.get("mode")
+    # 추천 조치 줄의 숫자 칸 — 이익을 모르는 계정에 '이익'을 쓰지 않음 (문의 기준은 문의 수, 효율 기준은 클릭당 비용)
+    cell = ((lambda it: f'문의 {it.get("leads", 0):,}건') if mode == "leads"
+            else (lambda it: f'클릭당 {won(it["cost"] / it["clk"] if it.get("clk") else 0)}') if mode == "efficiency"
+            else (lambda it: won(it["profit"])))
     rows = "".join(
         f'<tr><td style="padding:8px 6px;border-top:1px solid #f1f5f9">{_e(it["name"])}'
         f'<div style="font-size:11px;color:#94a3b8">{_e(it["campaign"])}</div></td>'
-        f'<td style="padding:8px 6px;border-top:1px solid #f1f5f9;text-align:right;white-space:nowrap">{won(it["profit"])}</td>'
+        f'<td style="padding:8px 6px;border-top:1px solid #f1f5f9;text-align:right;white-space:nowrap">{cell(it)}</td>'
         f'<td style="padding:8px 6px;border-top:1px solid #f1f5f9;white-space:nowrap">'
         f'<span style="font-size:11px;font-weight:700;padding:2px 6px;border-radius:4px;background:{BG[it["verdict"]]};color:{COLORS[it["verdict"]]}">{it["verdict"]}</span>'
         f'<div style="font-size:11px;color:#64748b">{_e(it["action"])}</div></td></tr>'
