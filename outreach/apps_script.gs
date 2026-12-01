@@ -8,8 +8,9 @@
  *  - 매일 보낼 대상(통신판매 · 이메일 있음 · 아직 안 보냄 · 대행사 아님 · 수신거부 아님)을 골라서 알려줌
  *  - 보낸 결과를 "자동발송_로그" 탭과 "발송기록" 탭에 기록
  *  - 수신거부 / 반송된 주소를 "수신거부" 탭에 모아서 다음부터 제외
+ *  - 파트너 풀 대상을 다 보내면 "예전 발송 명단" 시트(RESEND_SHEET_ID)에서 이어서 고름
  *
- * 메일을 직접 보내지는 않습니다(발송은 GitHub 에서 다음 메일 서버로 함).
+ * 메일을 직접 보내지는 않습니다(발송은 GitHub 에서 구글 워크스페이스 메일 서버로 함).
  */
 
 const TAB_POOL = 'pool';
@@ -29,6 +30,11 @@ const TARGET_SUBTYPE = '통신판매';
 const AGENCY_TYPE = '대행사';
 const AGENCY_NAME_RE = /마케팅|광고|애드|바이럴|에이전시|대행|브랜딩|퍼포먼스|홍보|미디어|marketing|agency|media/i;
 const EMAIL_RE = /^[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}$/;
+
+// 파트너 풀을 다 쓴 뒤 이어서 보낼 "예전 발송 명단" (회사명,이메일 저장본 DB (발송 완료 유무))
+// 첫 탭 A열 업체명, B열 이메일. 이 명단에서 보낸 곳은 로그에 pool ID 대신 "R행번호" 로 기록됨.
+const RESEND_SHEET_ID = '1UXRpxDOkq_10uT4_wRLyYCk9nEwCztkGb9AU0dRTaKk';
+const RESEND_SKIP_DOMAINS = ['smartstore.naver.com'];   // 실제 메일함이 아닌 주소
 
 /* ───────────────────── 처음 한 번만 실행 ───────────────────── */
 
@@ -155,7 +161,37 @@ function computeTargets_(limit) {
     remaining++;
     if (targets.length < limit) targets.push({ id: id, name: name, email: pick });
   }
-  return { ok: true, targets: targets, remaining: remaining };
+
+  // 파트너 풀이 모자라면 예전 발송 명단에서 이어서 고름
+  let resendRemaining = 0;
+  if (targets.length < limit && RESEND_SHEET_ID) {
+    const r = resendTargets_(limit - targets.length, doneEmails, picked);
+    r.targets.forEach(function (t) { targets.push(t); });
+    resendRemaining = r.remaining;
+  }
+  return { ok: true, targets: targets, remaining: remaining + resendRemaining,
+           poolRemaining: remaining, resendRemaining: resendRemaining };
+}
+
+function resendTargets_(limit, doneEmails, picked) {
+  const sh = SpreadsheetApp.openById(RESEND_SHEET_ID).getSheets()[0];
+  const n = sh.getLastRow() - 1;
+  if (n <= 0) return { targets: [], remaining: 0 };
+  const vals = sh.getRange(2, 1, n, 2).getValues();
+  const targets = [];
+  let remaining = 0;
+  for (let i = 0; i < n; i++) {
+    const em = String(vals[i][1] || '').trim().toLowerCase();
+    if (!EMAIL_RE.test(em)) continue;
+    if (RESEND_SKIP_DOMAINS.indexOf(em.split('@')[1]) >= 0) continue;
+    if (doneEmails.has(em) || picked.has(em)) continue;
+    const name = String(vals[i][0] || '');
+    if (AGENCY_NAME_RE.test(name)) continue;
+    picked.add(em);
+    remaining++;
+    if (targets.length < limit) targets.push({ id: 'R' + (i + 2), name: name, email: em });
+  }
+  return { targets: targets, remaining: remaining };
 }
 
 function splitEmails_(cell) {
