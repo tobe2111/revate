@@ -58,12 +58,25 @@
    - **비밀키**
    - **CUSTOMER_ID** (대행사 계정의 고객 번호)
 
-### 2단계 — Claude API 키 받기 (AI 코멘트용)
-1. [console.anthropic.com](https://console.anthropic.com)에 가입하고 결제 수단을 등록합니다.
-2. **API Keys → Create Key**로 키를 만들고 적어둡니다.
-3. 비용은 고객사 1곳당 하루 약 50~80원 정도입니다. 고객사 100곳이면 한 달 약 15~25만 원입니다.
-   - 더 아끼고 싶으면 아래 Variables에 `AI_MODEL` = `claude-sonnet-5-5`를 넣습니다.
-   - 키를 안 넣어도 동작합니다. 그때는 AI 코멘트 대신 기본 요약이 나갑니다.
+### 2단계 — AI 연결 (선택 · 키 없이 "ID 페더레이션")
+AI 코멘트·제안용입니다. 안 하면 리포트는 AI 없이 기본 요약으로 나갑니다.
+키를 보관하지 않고, 매일 실행 때마다 GitHub 이 받는 **몇 분짜리 출입증**을 Anthropic 에 보여 주는 방식입니다. 샐 키가 없습니다.
+
+1. [platform.claude.com](https://platform.claude.com) 에 **관리자(admin)** 계정으로 로그인합니다.
+2. **Settings → Workload identity**(주소 `platform.claude.com/settings/workload-identity-federation`) → **Connect workload** → **GitHub Actions** 를 고릅니다.
+3. 마법사가 묻는 값:
+   - 저장소: `tobe2111/revate`, 브랜치: `main` (조건은 `repo:tobe2111/revate:ref:refs/heads/main`)
+   - audience(받는 쪽): `https://api.anthropic.com`
+   - 워크스페이스: 이 서비스용 워크스페이스 하나 (권한은 기본값 developer 그대로)
+4. 마법사가 끝나면 나오는 **규칙 번호**(`fdrl_`로 시작)를 적어 둡니다.
+5. **Settings → Organization**(`platform.claude.com/settings/organization`) 에서 **조직 번호**(긴 영문·숫자 UUID)를 적어 둡니다.
+6. 이 두 번호는 비밀번호가 아니므로 4단계의 **Variables** 탭에 넣습니다.
+
+- 기본 모델은 **Claude Sonnet 5.5**입니다 (값과 성능의 균형). 고객사 1곳당 한 달 약 8~10달러로 추정합니다
+  (실제 사용량은 콘솔의 사용량 화면에서 확인하세요).
+  - 더 똑똑한 모델을 쓰려면 Variables에 `AI_MODEL` = `claude-opus-5-5`를 넣습니다 (약 2배 비용).
+- 예전처럼 API 키(`ANTHROPIC_API_KEY` Secret)를 넣어도 됩니다. 둘 다 있으면 **키가 우선**이니, 페더레이션으로 바꿨다면 키는 지우세요.
+- 연결이 거절되면 콘솔 Workload identity → **History(인증 기록)** 에 이유가 나옵니다. 대개 저장소·브랜치 이름이 안 맞는 경우입니다.
 
 ### 3단계 — 홈페이지에서 연동 키 발급
 1. 유어팀 홈페이지에 **운영사(슈퍼 관리자) 계정**으로 로그인합니다.
@@ -75,12 +88,18 @@ revate 저장소 → **Settings → Secrets and variables → Actions → Secret
 
 | 이름 | 값 |
 |---|---|
-| `ANTHROPIC_API_KEY` | 2단계 키 |
 | `DASHBOARD_URL` | 유어팀 홈페이지 주소 (예: `https://ur-team.com`, 끝에 `/` 없이) |
 | `DASHBOARD_TOKEN` | 3단계 연동 키 |
 
 `SMTP_USER`, `SMTP_PASS`, `REPORT_TO`는 제휴 메일 발송 때 이미 넣어둔 값을 그대로 씁니다.
-(선택) **Variables** 탭에 `AI_MODEL`을 넣을 수 있습니다. 비워두면 가장 똑똑한 모델을 씁니다.
+**Variables** 탭 (비밀 아님):
+
+| 이름 | 값 |
+|---|---|
+| `ANTHROPIC_FEDERATION_RULE_ID` | 2단계 규칙 번호 (`fdrl_...`) |
+| `ANTHROPIC_ORGANIZATION_ID` | 2단계 조직 번호 |
+| `ANTHROPIC_WORKSPACE_ID` | (보통 비움) 규칙이 워크스페이스 여러 개에 걸칠 때만 `wrkspc_...` |
+| `AI_MODEL` | (선택) 비워두면 Claude Sonnet 5.5 |
 
 > **네이버 키는 GitHub 에 넣지 않아도 됩니다.** 홈페이지 운영사 콘솔 → **설정 · 보안 → 열쇠 칸**에
 > 1단계의 세 값(API 키 · 비밀키 · CUSTOMER_ID)을 넣으면, 매일 자동 실행이 연동 키로 받아 갑니다.
@@ -155,7 +174,7 @@ python naverads/consult.py --report 키워드보고서.xlsx --margin 25 --name "
 
 ## 키를 넣은 뒤 가장 먼저: 연결 점검
 Actions → '네이버 광고 AI 리포트' → Run workflow → mode **check**.
-아무것도 바꾸거나 보내지 않고, 설정값·네이버 키·광고 계정별 캠페인/성과/전환 상세 보고서/비즈머니·홈페이지 연동·메일 로그인·AI 키를
+아무것도 바꾸거나 보내지 않고, 설정값·네이버 키·광고 계정별 캠페인/성과/전환 상세 보고서/비즈머니·홈페이지 연동·메일 로그인·AI 연결을
 ✅/⚠️/❌ 로 점검해 실행 화면(Summary)에 '고칠 방법'과 함께 적습니다. 모두 ✅ 면 dry-run → test → send 순서로.
 
 ## 고객사 광고 계정 키 넣는 가장 쉬운 방법

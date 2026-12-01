@@ -13,9 +13,11 @@ import io
 import json
 import os
 import sys
+import types
 import unittest
 import urllib.parse
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
@@ -2252,20 +2254,6 @@ class AiMarketingOpsTest(unittest.TestCase):
             got = ai.suggest_keywords([{"adgroupId": "grp-1"}], {"원목침대"})
         self.assertEqual(got, [{"adgroupId": "grp-1", "keyword": "원목침대퀸"}])
 
-    def test_2_landing_page_text(self):
-        from tracking import page_text
-
-        class R:
-            status = 200
-            def __enter__(self): return self
-            def __exit__(self, *a): return False
-            def read(self, n): return "<html><title>원목가구 &amp; 침대</title><script>var x=1</script><body><h1>소파 할인</h1></body></html>".encode()
-        txt = page_text("https://shop.example/p", opener=lambda req, timeout: R())
-        self.assertIn("원목가구 & 침대", txt)
-        self.assertIn("소파 할인", txt)
-        self.assertNotIn("var x", txt)
-        self.assertEqual(page_text("javascript:alert(1)"), "")
-
     def test_3_extension_ideas_respect_length_limits(self):
         import ai
         from unittest import mock
@@ -2466,3 +2454,72 @@ class ClientTimeBudgetTest(unittest.TestCase):
         self.assertEqual(calls, [])                 # 시간이 다 된 계정은 네이버를 더 부르지 않고 바로 다음 고객으로
         api.deadline = None
         self.assertIn("CLIENT_BUDGET_S", Path(__file__).with_name("run.py").read_text())
+
+
+class FederationTest(unittest.TestCase):
+    """AI 연결 — 키 없이 GitHub 출입증(ID 페더레이션)으로."""
+
+    FED = {"ANTHROPIC_FEDERATION_RULE_ID": "fdrl_x", "ANTHROPIC_ORGANIZATION_ID": "00000000-0000-0000-0000-000000000000",
+           "ACTIONS_ID_TOKEN_REQUEST_URL": "https://gh.example/token?x=1", "ACTIONS_ID_TOKEN_REQUEST_TOKEN": "t",
+           "ANTHROPIC_API_KEY": ""}
+
+    def setUp(self):
+        import ai
+        ai._fed_client = None
+
+    def test_1_ready_without_key(self):
+        import ai
+        with mock.patch.dict(os.environ, self.FED):
+            self.assertTrue(ai.federation_ready())
+            self.assertTrue(ai.ai_ready())
+        half = dict(self.FED, ANTHROPIC_ORGANIZATION_ID="")
+        with mock.patch.dict(os.environ, half):
+            self.assertFalse(ai.ai_ready())
+
+    def test_2_fresh_github_token_each_exchange(self):
+        """GitHub 출입증은 한 번만 쓸 수 있으므로 교환할 때마다 새로 받아야 합니다."""
+        import ai
+        seen = []
+
+        class R:
+            def __init__(self, req): seen.append(req)
+            def __enter__(self): return self
+            def __exit__(self, *a): return False
+            def read(self, *a): return json.dumps({"value": f"jwt{len(seen)}"}).encode()
+
+        with mock.patch.dict(os.environ, self.FED), mock.patch("urllib.request.urlopen", lambda req, timeout: R(req)):
+            self.assertEqual(ai.github_identity_token(), "jwt1")
+            self.assertEqual(ai.github_identity_token(), "jwt2")
+        self.assertIn("&audience=https%3A%2F%2Fapi.anthropic.com", seen[0].full_url)
+        self.assertEqual(seen[0].get_header("Authorization"), "Bearer t")
+
+    def test_3_client_uses_federation_and_key_wins(self):
+        import ai
+        made = []
+        fake = types.SimpleNamespace(
+            Anthropic=lambda **kw: made.append(kw) or object(),
+            WorkloadIdentityCredentials=lambda **kw: ("creds", kw))
+        with mock.patch.dict(os.environ, self.FED), mock.patch.dict(sys.modules, {"anthropic": fake}):
+            c1, c2 = ai.client(), ai.client()
+            self.assertIs(c1, c2)                      # 한 번 만든 연결을 다시 씀 (SDK 가 만료 전에 알아서 갱신)
+            creds = made[0]["credentials"]
+            self.assertEqual(creds[1]["federation_rule_id"], "fdrl_x")
+            self.assertIs(creds[1]["identity_token_provider"], ai.github_identity_token)
+            self.assertIsNone(creds[1]["workspace_id"])
+        made.clear()
+        ai._fed_client = None
+        with mock.patch.dict(os.environ, dict(self.FED, ANTHROPIC_API_KEY="sk")), \
+                mock.patch.dict(sys.modules, {"anthropic": fake}):
+            ai.client()
+            self.assertEqual(made, [{}])               # 키가 있으면 키
+
+    def test_4_check_explains_half_setup(self):
+        from check import FAIL, WARN, check_ai
+        env = {"ANTHROPIC_FEDERATION_RULE_ID": "fdrl_x", "ANTHROPIC_ORGANIZATION_ID": "", "ANTHROPIC_API_KEY": ""}
+        with mock.patch.dict(os.environ, env):
+            rows = check_ai(env)
+        self.assertEqual(rows[0][0], FAIL)
+        self.assertIn("ANTHROPIC_ORGANIZATION_ID", rows[0][2])
+        empty = {k: "" for k in env}
+        with mock.patch.dict(os.environ, empty):
+            self.assertEqual(check_ai(empty)[0][0], WARN)

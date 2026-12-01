@@ -31,6 +31,7 @@ on:
 permissions:
   contents: read
   actions: write   # 하루 1회 표시(캐시) + 60일 무활동 시 예약 꺼짐 방지
+  id-token: write  # AI 연결(ID 페더레이션) — 실행마다 몇 분짜리 출입증을 받아 Anthropic 에 보여 줌 (키 보관 없음)
 
 concurrency:
   group: naver-ads-report
@@ -59,6 +60,10 @@ jobs:
           DASHBOARD_URL: ${{ secrets.DASHBOARD_URL }}
           DASHBOARD_TOKEN: ${{ secrets.DASHBOARD_TOKEN }}
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          # AI 연결 — ID 페더레이션 (비밀 아님, Variables 탭). 키(ANTHROPIC_API_KEY)가 있으면 키가 우선입니다.
+          ANTHROPIC_FEDERATION_RULE_ID: ${{ vars.ANTHROPIC_FEDERATION_RULE_ID }}
+          ANTHROPIC_ORGANIZATION_ID: ${{ vars.ANTHROPIC_ORGANIZATION_ID }}
+          ANTHROPIC_WORKSPACE_ID: ${{ vars.ANTHROPIC_WORKSPACE_ID }}
           SMTP_USER: ${{ secrets.SMTP_USER }}
           SMTP_PASS: ${{ secrets.SMTP_PASS }}
           REPORT_TO: ${{ secrets.REPORT_TO }}
@@ -133,6 +138,10 @@ jobs:
           DASHBOARD_URL: ${{ secrets.DASHBOARD_URL }}
           DASHBOARD_TOKEN: ${{ secrets.DASHBOARD_TOKEN }}
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          # AI 연결 — ID 페더레이션 (비밀 아님, Variables 탭). 키(ANTHROPIC_API_KEY)가 있으면 키가 우선입니다.
+          ANTHROPIC_FEDERATION_RULE_ID: ${{ vars.ANTHROPIC_FEDERATION_RULE_ID }}
+          ANTHROPIC_ORGANIZATION_ID: ${{ vars.ANTHROPIC_ORGANIZATION_ID }}
+          ANTHROPIC_WORKSPACE_ID: ${{ vars.ANTHROPIC_WORKSPACE_ID }}
           AI_MODEL: ${{ vars.AI_MODEL }}
           # 선택: 다른 매체 (없으면 건너뜀)
           META_ACCESS_TOKEN: ${{ secrets.META_ACCESS_TOKEN }}

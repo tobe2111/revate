@@ -27,7 +27,6 @@ OK, WARN, FAIL = "✅", "⚠️", "❌"
 REQUIRED = {
     "DASHBOARD_URL": "https://website.tobe211167.workers.dev",
     "DASHBOARD_TOKEN": "홈페이지 /super/ads 에서 '연동 키 발급'",
-    "ANTHROPIC_API_KEY": "console.anthropic.com → API Keys",
     "SMTP_USER": "보내는 Gmail 주소",
     "SMTP_PASS": "Gmail 앱 비밀번호(16자리)",
     "REPORT_TO": "리포트를 받아볼 내 메일",
@@ -152,16 +151,27 @@ def check_mail(env) -> list[tuple[str, str, str]]:
 
 
 def check_ai(env) -> list[tuple[str, str, str]]:
-    if not env.get("ANTHROPIC_API_KEY", "").strip():
-        return []
+    """AI 연결 확인 (글을 쓰지 않는 조회라 비용 없음). 없어도 리포트는 나갑니다."""
+    import ai
+    fed = ai.federation_ready() and not env.get("ANTHROPIC_API_KEY", "").strip()
+    name = "AI 연결 (ID 페더레이션)" if fed else "AI 키"
+    if not ai.ai_ready():
+        half = [v for v in ai.FED_VARS if env.get(v, "").strip()]
+        if half:
+            miss = [v for v in ai.FED_VARS if v not in half]
+            return [(FAIL, "AI 연결 (ID 페더레이션)", f"{', '.join(miss)} 가 비어 있습니다 — GitHub Variables 에 넣어 주세요")]
+        return [(WARN, "AI 연결", "없음 — 리포트는 AI 코멘트·제안 없이 나갑니다")]
     try:
-        import anthropic
-        anthropic.Anthropic().models.list(limit=1)          # 글을 쓰지 않는 조회 — 비용 없음
-        return [(OK, "AI 키", "됩니다")]
+        ai.client().models.list(limit=1)
+        return [(OK, name, "됩니다")]
     except Exception as e:  # noqa: BLE001
-        name = type(e).__name__
-        return [(FAIL, "AI 키", "키가 틀렸습니다 — console.anthropic.com 에서 새로 만들어 넣어 주세요"
-                 if "Authentication" in name else f"확인 실패({name}) — 리포트는 AI 코멘트 없이도 나갑니다")]
+        kind = type(e).__name__
+        if fed and ("Authentication" in kind or "WorkloadIdentity" in kind or "IdentityToken" in kind):
+            return [(FAIL, name, "Anthropic 이 출입증을 거절했습니다 — 콘솔 Workload identity → 인증 기록(History)에서 이유를 보세요. "
+                                 "대개 규칙의 저장소 이름이 tobe2111/revate, 브랜치가 main 이 아니거나 조직 번호가 틀린 경우입니다")]
+        if "Authentication" in kind:
+            return [(FAIL, name, "키가 틀렸습니다 — console.anthropic.com 에서 새로 만들어 넣어 주세요")]
+        return [(FAIL, name, f"확인 실패({kind}) — 리포트는 AI 코멘트 없이도 나갑니다")]
 
 
 def render(rows: list[tuple[str, str, str]]) -> str:
