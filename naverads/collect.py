@@ -815,6 +815,9 @@ def build_report(api: NaverAds, client: dict, s: Settings, today: dt.date, *,
 
     alerts = (find_alerts(daily, has_conversion=result["mode"] == "profit", bizmoney=api.bizmoney(cid))
               if kind == "daily" else [])
+    if lead_info:
+        from leads import health
+        alerts.extend(health(lead_info, sum(it.clk for it in result["items"] if it.level == "keyword")))
     if any(a.get("level") == "높음" for a in alerts) and camp_name and daily:
         try:
             alert_causes(api, cid, alerts, camp_name, dt.date.fromisoformat(daily[-1]["date"]), s, use_ai)
@@ -857,6 +860,16 @@ def build_report(api: NaverAds, client: dict, s: Settings, today: dt.date, *,
             extra["tracking"] = assess(landing_urls, result["mode"] == "profit")
         except Exception as e:  # noqa: BLE001
             diagnostics.append(f"전환 추적 점검 실패: {type(e).__name__}")
+        if lead_info:
+            from leads import negative_queries
+            have = {n["term"].replace(" ", "") for n in extra.get("negativeKeywords") or []}
+            nq = negative_queries(lead_info, result["items"], group_names, have)
+            if nq:
+                extra["negativeKeywords"] = (extra.get("negativeKeywords") or []) + nq
+                extra.setdefault("insights", []).append({
+                    "type": "negative", "title": f"문의 없이 돈만 쓰는 검색어 {len(nq)}개",
+                    "detail": "광고로 여러 번 들어왔지만 전화 · 카톡 · 신청이 한 번도 없었던 검색어입니다. 제외 키워드로 막는 것을 검토해 주세요. "
+                              f"예) {', '.join(n['term'] for n in nq[:3])}"})
         tr = extra.get("tracking") or {}
         if tr.get("status") in ("missing", "broken") and not lead_info:   # 우리 문의 추적이 돌고 있으면 '미설치' 경고는 뺌
             extra.setdefault("insights", []).insert(0, {
@@ -892,7 +905,7 @@ def build_report(api: NaverAds, client: dict, s: Settings, today: dt.date, *,
         "period": {"since": d(since), "until": d(until), "days": days, "lagDays": lag},
         "convBasis": {"basis": conv.basis, "name": BASIS_NAMES[conv.basis], **({"fallback": conv.fallback} if conv.fallback else {})},
         **({"lagCorrection": lag_info} if lag_info else {}),
-        **({"leads": lead_info} if lead_info else {}),
+        **({"leads": {k: v for k, v in lead_info.items() if not k.startswith("_")}} if lead_info else {}),
         "settings": {"margin": s.margin, "organic": s.organic, "minClicks": s.min_clicks, "vat": s.vat,
                      "upRatio": s.up_ratio, "downRatio": s.down_ratio, "step": s.step, "goal": s.goal, "targetRoas": s.target_roas},
         **result,
