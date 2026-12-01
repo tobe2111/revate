@@ -189,10 +189,21 @@ def html_to_text(html: str) -> str:
     return re.sub(r"\n{3,}", "\n\n", t).strip()
 
 
+def clean_name(name: str) -> str:
+    """메일에 넣을 업체명 다듬기: 괄호 속 영문·법인 표기를 빼서 사람이 쓴 것처럼.
+    예) 주식회사에이치제이인터내셔널(HJInternationalCo.LTD.) → 에이치제이인터내셔널"""
+    n = re.sub(r"\s+", " ", (name or "")).strip()
+    n = re.sub(r"\s*[\(\[（【][^)\]）】]*[\)\]）】]\s*", " ", n)        # 괄호 내용
+    n = re.sub(r"주식회사|유한회사|유한책임회사|농업회사법인|영농조합법인|㈜|\(주\)|\(유\)", " ", n)
+    n = re.sub(r"\b(co\.?,?\s*ltd\.?|inc\.?|corp\.?|llc)\b", " ", n, flags=re.I)
+    n = re.sub(r"\s+", " ", n).strip(" -_.,·")
+    return n if 1 < len(n) <= 20 else ""
+
+
 def personalize(template: str, name: str, is_html: bool) -> str:
     """첫 줄 '안녕하세요 {업체명} 담당자님' — 업체명이 없거나 이상하면 '안녕하세요 담당자님'."""
-    name = re.sub(r"\s+", " ", (name or "")).strip()
-    if not name or len(name) > 30:
+    name = clean_name(name)
+    if not name:
         return template.replace("{{NAME}} ", "").replace("{{NAME}}", "")
     return template.replace("{{NAME}}", html_escape(name) if is_html else name)
 
@@ -200,10 +211,10 @@ def personalize(template: str, name: str, is_html: bool) -> str:
 def pick_variant(to_addr: str, name: str) -> tuple[str, str]:
     """받는 주소로 정해지는 제목·첫 문단 (같은 곳은 늘 같은 조합, 전체로는 고르게 섞임)."""
     h = sum(ord(c) for c in to_addr.lower())
-    clean = re.sub(r"\s+", " ", (name or "")).strip()
+    clean = clean_name(name)
     subj = SUBJECTS[h % len(SUBJECTS)]
     if "{{NAME}}" in subj:
-        subj = subj.replace("{{NAME}}", clean) if clean and len(clean) <= 30 else SUBJECTS[0]
+        subj = subj.replace("{{NAME}}", clean) if clean else SUBJECTS[0]
     return subj, OPENINGS[(h // len(SUBJECTS)) % len(OPENINGS)]
 
 
