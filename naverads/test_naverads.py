@@ -3735,3 +3735,14 @@ class BrandGuardTest(unittest.TestCase):
         p = build_plan(rep)
         self.assertEqual([x["id"] for x in p], ["brand:b"])
         self.assertIn("1위 지키기", p[0]["title"])
+
+
+class BudgetWordingTest(unittest.TestCase):
+    def test_efficiency_account_never_talks_about_profit(self):
+        from optimize import budget_exhaustion
+        camps = [{"nccCampaignId": "c1", "name": "캠", "useDailyBudget": True, "dailyBudget": 10000}]
+        hourly = {"c1": {str(h): {"impCnt": 10, "salesAmt": 600, "clkCnt": 2} for h in range(0, 17)}}
+        for mode, bad in (("efficiency", "이익"), ("leads", "이익")):
+            out = budget_exhaustion(camps, hourly, {"c1": 10000}, {"c1": "감액"}, {"c1": 9500}, mode)
+            self.assertNotIn(bad, out[0]["detail"])
+        self.assertIn("이익이 나지 않는", budget_exhaustion(camps, hourly, {"c1": 10000}, {"c1": "감액"}, {"c1": 9500})[0]["detail"])

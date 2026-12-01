@@ -541,7 +541,7 @@ def _extras(api, cid, s, result, daily, camp_name, group_names, product_items, t
             wk = (until_date - dt.timedelta(days=BUDGET_WEEK - 1)).isoformat()
             week = {k: to_num(v.get("salesAmt")) / BUDGET_WEEK for k, v in api.stats(cid, ids, wk, day).items()}
             verdicts = {c.id: c.verdict for c in (camp_items or [])}
-            return budget_exhaustion(campaigns, hourly, ycost, verdicts, week)
+            return budget_exhaustion(campaigns, hourly, ycost, verdicts, week, result["mode"])
         b = soft("예산 소진 확인", budget) or []
         if b:
             out["budgetLimited"] = b
