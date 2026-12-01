@@ -25,7 +25,7 @@ from analyze import won                                      # noqa: E402
 from mailer import Mailer, message                           # noqa: E402
 from naver_api import NaverAds, NaverAdsError, to_num         # noqa: E402
 from run import KST, Dashboard, env, log                     # noqa: E402
-from accounts import dashboard_accounts, load_accounts       # noqa: E402
+from accounts import dashboard_accounts, load_accounts, nothing_enabled       # noqa: E402
 
 SPIKE_RATIO, SPIKE_MIN = 2.0, 20_000
 STOP_MIN_CLICKS = 20
@@ -81,8 +81,14 @@ def main() -> None:
     sent_today = set(state.get(today, []))
 
     dash = Dashboard(env("DASHBOARD_URL"), env("DASHBOARD_TOKEN"))
+    web, note = dashboard_accounts()
+    if note:
+        log(note)
+    if nothing_enabled(os.environ, web, note):
+        log("발송 켜진 광고 계정이 아직 없어 점검할 곳이 없습니다")
+        return
     try:
-        accounts = load_accounts(make=NaverAds, extra=dashboard_accounts()[0])
+        accounts = load_accounts(make=NaverAds, extra=web)
         configs = (dash.sync_clients([{k: c[k] for k in ("id", "name", "loginId")} for c in accounts.clients])
                    or {}).get("clients", {})
     except (NaverAdsError, RuntimeError) as e:

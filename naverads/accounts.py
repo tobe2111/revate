@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import json
 import os
+import urllib.error
 import urllib.request
 
 from naver_api import NaverAds, NaverAdsError
@@ -81,8 +82,17 @@ def dashboard_accounts(env=os.environ) -> tuple[list[dict], str]:
         if isinstance(ag, dict) and ag.get("apiKey") and ag.get("secret") and ag.get("customerId"):
             out.append({**ag, "agency": True})   # 콘솔 '열쇠 칸'의 대행사 키 — GitHub 에 네이버 키를 안 넣어도 되게
         return out, ""
+    except urllib.error.HTTPError as e:     # 상태 번호만 (응답 본문은 공개 로그에 남기지 않음)
+        hint = " — 연동 키(DASHBOARD_TOKEN)가 지금 발급된 키와 다릅니다. 광고 화면에서 새로 발급해 GitHub 에 넣어 주세요" if e.code == 401 else ""
+        return [], f"홈페이지에 저장한 계정 키를 못 가져옴 (HTTP {e.code}){hint}"
     except Exception as e:  # noqa: BLE001 — 홈페이지에 없어도 GitHub 키로는 돌 수 있게
         return [], f"홈페이지에 저장한 계정 키를 못 가져옴 ({type(e).__name__})"
+
+
+def nothing_enabled(env, web: list[dict], note: str) -> bool:
+    """GitHub 에 네이버 키가 없고, 홈페이지에서는 잘 받아 왔는데 발송 켜진 계정이 하나도 없음 → 할 일 없음 (오류 아님)."""
+    gh = any(env.get(k, "").strip() for k in ("NAVER_API_KEY", "NAVER_ACCOUNTS"))
+    return not gh and not note and not web
 
 
 def load_accounts(env=os.environ, make=NaverAds, extra: list[dict] | None = None) -> Accounts:
