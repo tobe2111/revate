@@ -68,7 +68,7 @@ def neighbor_avg(rows: list[dict]) -> list[dict]:
     return out
 
 
-def optimize_bids(api, cid: str, items: list[Item], s: Settings, diagnostics: list[str]) -> int:
+def optimize_bids(api, cid: str, items: list[Item], s: Settings, diagnostics: list[str], leads: bool = False) -> int:
     """입찰가별 예상 클릭·비용(네이버 추정)으로 '예상 이익 = 클릭 × 클릭당 이익 − 비용'이 가장 큰 입찰가를 고릅니다.
     한 번에 ±30% 안에서만. 고른 개수를 돌려줍니다."""
     cands = sorted([it for it in items if it.level == "keyword" and it.bid > 0 and it.clk >= 10
@@ -95,8 +95,9 @@ def optimize_bids(api, cid: str, items: list[Item], s: Settings, diagnostics: li
         if it.profit < 0:
             # 지금 손해 중인 키워드는 네이버 예상치가 '올려라'라고 해도 올리지 않음 (예상치 오차로 손해를 키우지 않게)
             rows = [e for e in rows if e["bid"] <= it.bid * 1.01] or rows
-        if s.growth:
-            # 매출 성장: 손해 보지 않는(예상 이익 ≥ 0) 입찰가 중 클릭이 가장 많은 것. 없으면 이익이 가장 큰 것
+        if s.growth or leads:
+            # 매출 성장 · 문의 기준: 손해 보지 않는(예상 이익 ≥ 0 = 문의를 계정 평균 단가 안에서 받는) 입찰가 중 클릭이 가장 많은 것.
+            # 문의를 받는 업종은 '남는 돈'보다 '감당할 수 있는 단가 안에서 문의 수'가 목표라서. 없으면 이익이 가장 큰 것
             ok = [e for e in rows if profit(e) >= 0]
             best = max(ok, key=lambda e: (e["clicks"], profit(e))) if ok else max(rows, key=profit)
         else:
@@ -104,16 +105,20 @@ def optimize_bids(api, cid: str, items: list[Item], s: Settings, diagnostics: li
         cur = min(rows, key=lambda e: abs(e["bid"] - it.bid))
         gain = profit(best) - profit(cur)
         it.extra["maxCpc"] = round(vpc)
-        if (abs(best["bid"] - it.bid) / it.bid >= 0.05 and (gain > 0 or (s.growth and profit(best) >= 0
+        grow = s.growth or leads
+        if (abs(best["bid"] - it.bid) / it.bid >= 0.05 and (gain > 0 or (grow and profit(best) >= 0
                                                                         and best["clicks"] > cur["clicks"]))
-                and (s.growth or gain >= MIN_GAIN_SHARE * abs(profit(cur)))
+                and (grow or gain >= MIN_GAIN_SHARE * abs(profit(cur)))
                 and best["bid"] != it.bid):
             # 판정 이름을 실제로 움직일 방향에 맞춤 (이익이 나도 낮추면 더 남으면 '감액')
             up = best["bid"] > it.bid
             notes = []
-            if not up and it.verdict in ("증액", "유지") and it.profit >= 0:
+            if not up and it.verdict in ("증액", "유지") and it.profit >= 0 and not leads:
                 notes.append("이익은 나지만 입찰가를 낮추면 더 남음")
-            if s.growth:
+            if leads:
+                # 문의 기준 계정 — 이익 금액은 가상의 값이라 말하지 않고, 문의를 계정 평균 단가 안에서 받는 최대 클릭 단가만 알려 줌
+                notes.append(f"문의를 계정 평균 문의당 비용 안에서 가장 많이 받는 입찰가 (네이버 추정 기준, 이 키워드의 최대 클릭 단가 {won(vpc)})")
+            elif s.growth:
                 notes.append(f"손해 없이 클릭이 가장 많은 입찰가 (매출 성장 목표 · 네이버 추정 기준, 손익분기 클릭 단가 {won(vpc)})")
             else:
                 notes.append(f"예상 이익이 가장 큰 입찰가 (네이버 추정 기준 약 {won(gain)} 더 남음, 손익분기 클릭 단가 {won(vpc)})")
