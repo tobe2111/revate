@@ -30,6 +30,7 @@ class Accounts:
         self._apis = apis
         self._default = default
         self.notes = notes
+        self.agency: dict = {}      # 대행사 키의 주인 계정 {customerId, loginId} — 콘솔 표시용
 
     @property
     def has_default(self) -> bool:
@@ -106,6 +107,7 @@ def load_accounts(env=os.environ, make=NaverAds, extra: list[dict] | None = None
     clients: list[dict] = []
     apis: dict[str, NaverAds] = {}
     default = None
+    agency_info: dict = {}
 
     key, sec, mid = (env.get("NAVER_API_KEY", "").strip(), env.get("NAVER_SECRET_KEY", "").strip(),
                      env.get("NAVER_CUSTOMER_ID", "").strip())
@@ -123,6 +125,10 @@ def load_accounts(env=os.environ, make=NaverAds, extra: list[dict] | None = None
                 raise
             notes.append(f"대행사 키로 광고주 목록을 못 받음 (HTTP {e.status}) — 고객별 키가 있는 곳만 진행")
             default, linked = None, None
+        if default is not None:
+            m = getattr(default, "manager", None) or {}
+            agency_info = {"customerId": m.get("customerId") or "".join(ch for ch in mid if ch.isdigit()),
+                           "loginId": m.get("loginId", ""), "keys": m.get("keys", [])}
         if linked:
             clients += linked
         elif default is not None:
@@ -151,4 +157,6 @@ def load_accounts(env=os.environ, make=NaverAds, extra: list[dict] | None = None
     if default is None and not apis:
         raise SystemExit("네이버 API 키가 없습니다. 홈페이지 운영사 콘솔 → 광고 → 고객 설정의 '네이버 API 키' 칸에 넣거나, "
                          "GitHub Secrets 에 NAVER_API_KEY·NAVER_SECRET_KEY·NAVER_CUSTOMER_ID 또는 NAVER_ACCOUNTS 를 넣어주세요.")
-    return Accounts(clients, apis, default, notes)
+    acc = Accounts(clients, apis, default, notes)
+    acc.agency = agency_info
+    return acc

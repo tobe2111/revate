@@ -99,9 +99,10 @@ class Dashboard:
                     continue
                 raise
 
-    def sync_clients(self, clients: list[dict], mode: str = "") -> dict:
+    def sync_clients(self, clients: list[dict], mode: str = "", agency: dict | None = None) -> dict:
         # 실제 발송(send) 실행이면 홈페이지에 그렇다고 알림 — 홈페이지가 '오늘 발송 실행이 다녀갔나'를 이것으로 판단
-        return self.call("POST", "/ads/api/clients/sync" + ("?mode=send" if mode == "send" else ""), {"clients": clients})
+        return self.call("POST", "/ads/api/clients/sync" + ("?mode=send" if mode == "send" else ""),
+                         {"clients": clients, **({"agency": agency} if agency else {})})
 
     def put_report(self, cid: str, report: dict) -> None:
         res = self.call("PUT", f"/ads/api/reports/{cid}", report) or {}
@@ -215,7 +216,7 @@ def main() -> None:
     manual_ids: set[str] = set()     # 홈페이지에서 직접 추가한 계정 (대행사 키로 못 열 수도 있음)
     if mode != "dry-run":
         dash = Dashboard(env("DASHBOARD_URL"), env("DASHBOARD_TOKEN"))
-        res = dash.sync_clients(clients, mode) or {}
+        res = dash.sync_clients(clients, mode, accounts.agency) or {}
         configs = res.get("clients", {})
         log(f"대시보드 등록: 새 고객 {res.get('added', 0)}곳 · 발송 켜짐 {sum(1 for c in configs.values() if c.get('enabled'))}곳")
         # 홈페이지 '고객 추가'로 손으로 넣은 광고 계정 — 네이버 목록에 안 떠도, 발송을 켰고 대행사 키가 있으면 그 키로 봄
