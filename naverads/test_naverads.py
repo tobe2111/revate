@@ -4017,3 +4017,12 @@ class MarginUnconfirmedTest(unittest.TestCase):
         self.assertEqual(judge(it, s2), "중단 검토")
         it.real = 0
         self.assertEqual(judge(it, s), "중단 검토")      # 하나도 안 팔리면 마진과 상관없음
+
+
+class SplitRowsTest(unittest.TestCase):
+    def test_both_shapes(self):
+        from naver_api import _split_rows
+        self.assertEqual(_split_rows({"id": "c", "breakdowns": [{"name": "P", "clkCnt": 3}]}, "pcMblTp")[0][0], "P")
+        self.assertEqual(_split_rows({"id": "c", "breakdowns": [{"value": "13", "clkCnt": 3}]}, "hh24")[0][0], "13")
+        self.assertEqual(_split_rows({"id": "c", "pcMblTp": "M", "clkCnt": 3}, "pcMblTp")[0][0], "M")
+        self.assertEqual(_split_rows({"id": "c", "clkCnt": 3}, "hh24"), [])
