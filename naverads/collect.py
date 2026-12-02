@@ -666,6 +666,13 @@ def shape_probe(api, cid, items) -> list[str]:
         if tp and tp not in seen and tp in ("HEADLINE", "DESCRIPTION", "DESCRIPTION_EXTRA", "SUB_LINKS", "PROMOTION", "PHONE"):
             seen.add(tp)
             out.append(f"모양 확장소재 {tp} adExtension={_keys(e.get('adExtension'))}")
+    # 쇼핑 상품 광고의 입찰가 자리 — 홈페이지가 adAttr.bidAmt 로 바꾸는데 공개 예제에 없어 실제 모양을 남김 (읽기만)
+    shop = max((it for it in items if it.level == "adgroup" and it.adgroup_id), key=lambda i: i.cost, default=None)
+    if shop:
+        for a in api.ads(cid, shop.adgroup_id) or []:
+            if isinstance(a, dict) and a.get("adAttr") is not None:
+                out.append(f"모양 쇼핑상품 type={a.get('type', '')} adAttr={_keys(a.get('adAttr'))}")
+                break
     return out
 
 
