@@ -215,7 +215,8 @@ def judge(item: Item, s: Settings) -> str:
         return "유지"
     if ratio >= s.down_ratio:
         return "감액"
-    return "중단 검토" if enough else "감액"
+    # 매출은 나는데 손익분기 아래 — 손익분기는 마진율로 정해지므로, 마진율을 고객에게 받기 전에는 끄라고 하지 않음
+    return "중단 검토" if enough and s.margin_confirmed else "감액"
 
 
 @dataclass
@@ -358,6 +359,9 @@ def shrink_and_judge(items: list[Item], s: Settings) -> None:
         if verdict == "중단 검토" and it.level == "keyword" and vpc >= MIN_WORKABLE_CPC:
             verdict = "감액"
             extra.append(f"끄기보다 입찰가를 낮추는 게 나음 (클릭당 남길 수 있는 돈 약 {round(vpc):,}원)")
+        if verdict == "중단 검토" and not s.margin_confirmed and (it.real > 0 or h_real > 0):
+            verdict = "감액"
+            extra.append("마진율 확인 전이라 끄지 않고 입찰가만 낮춤 (팔리는 키워드)")
         if NO_RAISE_ON_LOSS and verdict == "증액" and it.profit < 0:
             verdict = "유지"
             extra.append("보정하면 좋아 보이지만 이번 기간 실제로는 손해 — 올리지 않고 지켜봄")
