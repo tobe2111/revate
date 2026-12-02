@@ -537,7 +537,7 @@ def _extras(api, cid, s, result, daily, camp_name, group_names, product_items, t
 
     # 이익이 가장 큰 입찰가 (네이버 입찰가별 예상 성과)
     # 문의 기준(leads) 계정도 입찰가 최적화 — 클릭 1번의 값 = 그 키워드의 문의율 × 계정 평균 문의당 비용(가상의 문의 가치)
-    mark_brand(result["items"], brand)
+    mark_brand(result["items"], brand, s.brand_terms)
     if profit_mode or result["mode"] == "leads":
         soft("입찰가 최적화", lambda: optimize_bids(api, cid, result["items"], s, diagnostics, leads=result["mode"] == "leads"))
     elif result["mode"] == "efficiency":
@@ -764,15 +764,26 @@ def expansion_audit(terms: list[dict], items, exp_groups: set[str], group_names:
                       "그래도 새면 광고그룹 설정에서 확장 검색을 끄는 것을 검토하세요."}
 
 
-def mark_brand(items, brand: str) -> None:
-    """업체명이 들어간 키워드 표시 — 입찰가 최적화가 이미 1~2위 밖인 업체명 키워드를 더 내리지 않게."""
+BRAND_RELEASE_CLICKS = 100   # 업체명이 든 키워드라도 클릭을 이만큼 받고 매출 · 문의가 0이면 보호하지 않음 (상호가 흔한 말 · 작품명일 때)
+
+
+def mark_brand(items, brand: str, terms: list | None = None) -> None:
+    """업체명이 들어간 키워드 표시 — 입찰가 최적화가 이미 1~2위 밖인 업체명 키워드를 더 내리지 않게.
+    terms: 운영사가 직접 적은 업체명 키워드(있으면 그것만, [] 면 보호 안 함)."""
     from optimize import BRAND_SUFFIXES
-    b = "".join(ch for ch in str(brand or "").lower() if ch.isalnum())
-    if len(b) < 2:
+    if terms is not None:
+        cores = [t for t in terms if len(t) >= 2]
+    else:
+        b = "".join(ch for ch in str(brand or "").lower() if ch.isalnum())
+        if len(b) < 2:
+            return
+        cores = [next((b[:-len(x)] for x in BRAND_SUFFIXES if b.endswith(x) and len(b) - len(x) >= 2), b)]
+    if not cores:
         return
-    core = next((b[:-len(x)] for x in BRAND_SUFFIXES if b.endswith(x) and len(b) - len(x) >= 2), b)
     for it in items:
-        if it.level == "keyword" and core in it.name.replace(" ", "").lower():
+        if it.clk >= BRAND_RELEASE_CLICKS and it.real <= 0 and it.sales <= 0 and not (it.extra.get("leads") or 0):
+            continue
+        if it.level == "keyword" and any(core in it.name.replace(" ", "").lower() for core in cores):
             it.extra["brand"] = True
             # 이미 1~2위 밖인 업체명 키워드의 '감액'(규칙 · 순위 줄이기)은 '유지'로 — 내 이름 검색을 경쟁사에 내주지 않게
             if it.verdict == "감액" and it.rank and it.rank > 1.5:
