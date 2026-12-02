@@ -4041,3 +4041,15 @@ class BizmoneyPlanTest(unittest.TestCase):
         self.assertEqual(p[0]["kind"], "money")
         self.assertIn("오늘 안에", p[0]["why"])
         self.assertNotIn("urgent", p[0])
+
+
+class DarkWeekdayTest(unittest.TestCase):
+    def test_weekend_zero(self):
+        import datetime as dt
+        from setup_plan import dark_weekdays
+        start = dt.date(2026, 11, 2)   # 월요일
+        daily = [{"date": (start + dt.timedelta(days=i)).isoformat(),
+                  "cost": 0 if (start + dt.timedelta(days=i)).weekday() >= 5 else 100000} for i in range(21)]
+        self.assertEqual(dark_weekdays(daily), ["토", "일"])
+        self.assertEqual(dark_weekdays([{**d, "cost": 1000} for d in daily]), [])
+        self.assertEqual(dark_weekdays([{**d, "cost": 0} for d in daily]), [])

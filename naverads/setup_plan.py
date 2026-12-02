@@ -26,6 +26,28 @@ def _has(insights: list[dict], *words: str) -> list[dict]:
     return [i for i in insights or [] if any(w in str(i.get("title", "")) for w in words)]
 
 
+WEEKDAY_NAMES = "월화수목금토일"
+
+
+def dark_weekdays(daily: list[dict]) -> list[str]:
+    """기간 안에서 두 번 넘게 돌아왔는데 매번 광고비 0원인 요일 (다른 요일엔 광고비가 있을 때만).
+    오늘처럼 아직 덜 잡힌 날(partial)은 셈하지 않음."""
+    import datetime as _dt
+    seen: dict[int, list[float]] = {}
+    for d in daily:
+        if d.get("partial") or not d.get("date"):
+            continue
+        try:
+            wd = _dt.date.fromisoformat(str(d["date"])[:10]).weekday()
+        except ValueError:
+            continue
+        seen.setdefault(wd, []).append(float(d.get("cost") or 0))
+    if not any(c > 0 for v in seen.values() for c in v):
+        return []
+    dark = [WEEKDAY_NAMES[w] for w in sorted(seen) if len(seen[w]) >= 2 and all(c <= 0 for c in seen[w])]
+    return dark if len(dark) < 5 else []      # 거의 모든 요일이 0이면 요일 문제가 아니라 계정이 멈춘 것
+
+
 def setup_plan(report: dict) -> dict:
     # 판단 기간에 광고 데이터가 하나도 없으면 점검표가 모두 '잘 됨'으로 보이던 것 — 점검할 것이 없다고 정직하게
     if report.get("itemCount") == 0 and "totals" in report and not (report.get("totals") or {}).get("cost"):
@@ -87,6 +109,14 @@ def setup_plan(report: dict) -> dict:
                 "광고비는 그대로 두고 문의만 느는 가장 싼 개선입니다.", impact=5 if ld.get("noContact") else 4)
         else:
             add("광고 페이지", "ok", "광고 페이지에 연락 버튼이 있고 광고 키워드 내용이 보입니다")
+
+    # 2-2) 광고가 아예 안 나가는 요일 — 일부러 끈 것인지 모르고 지나가기 쉬움 (예: 주말 0원)
+    dark = dark_weekdays(report.get("daily") or [])
+    if dark:
+        add("광고 요일", "todo", f"{' · '.join(dark)}요일에는 광고가 나가지 않습니다 (기간 내 그 요일 모두 광고비 0원)",
+            "일부러 끈 것이 아니라면 네이버 광고시스템 → 캠페인(또는 광고그룹) → 기본 정보 → 수정의 '요일/시간대' 설정과 "
+            "하루 예산을 확인하세요. 일부러 껐다면 이 줄은 무시해도 됩니다. 그 요일에 손님이 있는 업종이면 입찰가 가중치를 "
+            "낮게(예: 50%) 해서 시험 삼아 켜 보는 방법도 있습니다.", impact=3)
 
     # 3) 확장소재 — 노출 면적 · 클릭률 · 품질지수
     e = _has(ins, "확장소재")
