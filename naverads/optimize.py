@@ -72,6 +72,9 @@ TOP_RANK = 1.05            # 평균 순위가 이 이하(늘 1위)면 올리지 
                            # 못 본 계정 12개 × 2: +3.2%. '1위 최저가를 찾아 조금씩 내리기'는 오히려 −13% 라 하지 않음
 
 
+KEEP_AT_BEST = True        # 예상치로 지금이 최적이면 앞 단계 추천을 거두고 '유지' (가상 계정 80개: 이익 +3.5%)
+
+
 def optimize_bids(api, cid: str, items: list[Item], s: Settings, diagnostics: list[str], leads: bool = False) -> int:
     """입찰가별 예상 클릭·비용(네이버 추정)으로 '예상 이익 = 클릭 × 클릭당 이익 − 비용'이 가장 큰 입찰가를 고릅니다.
     한 번에 ±30% 안에서만. 고른 개수를 돌려줍니다."""
@@ -110,6 +113,13 @@ def optimize_bids(api, cid: str, items: list[Item], s: Settings, diagnostics: li
         gain = profit(best) - profit(cur)
         it.extra["maxCpc"] = round(vpc)
         grow = s.growth or leads
+        if (KEEP_AT_BEST and best["bid"] == cur["bid"] and abs(cur["bid"] - it.bid) / it.bid < 0.05 and not grow
+                and it.verdict in ("증액", "감액") and it.suggested_bid and it.profit >= 0):
+            # 네이버 예상치로 보면 지금 입찰가가 이미 가장 남음 — 앞 단계의 대략 규칙(목표 클릭 단가 등)이 낸 추천은 거둠
+            set_verdict(it, "유지", s, f"네이버 예상치로 보면 지금 입찰가가 가장 남음 (손익분기 클릭 단가 {won(vpc)})")
+            it.suggested_bid = 0
+            it.action = s.action_text("유지")
+            continue
         if (abs(best["bid"] - it.bid) / it.bid >= 0.05 and (gain > 0 or (grow and profit(best) >= 0
                                                                         and best["clicks"] > cur["clicks"]))
                 and (grow or gain >= MIN_GAIN_SHARE * abs(profit(cur)))
