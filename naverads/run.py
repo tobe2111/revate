@@ -210,6 +210,10 @@ def main() -> None:
     for note in accounts.notes:
         log(note)
     log(f"관리 중인 광고주 {len(clients)}곳")
+    ag = getattr(accounts, "agency", {}) or {}
+    if ag and not ag.get("loginId"):
+        # 대행사 아이디가 안 왔을 때 — 네이버가 준 칸 이름만 남김 (값은 남기지 않음 · 공개 로그)
+        log(f"모양 관리 중인 광고주 목록 칸={','.join(ag.get('keys') or []) or '없음'}")
 
     dash = None
     configs: dict[str, dict] = {}
