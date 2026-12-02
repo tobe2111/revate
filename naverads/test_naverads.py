@@ -3957,3 +3957,17 @@ class DeviceSetupTest(unittest.TestCase):
         from insights import breakdown_rows
         rows = breakdown_rows({"P": {"impCnt": 900, "clkCnt": 9, "salesAmt": 900}, "M": {"impCnt": 0, "clkCnt": 0, "salesAmt": 0}}, Settings(vat=False), "device")
         self.assertEqual({r["key"]: r["imp"] for r in rows}, {"PC": 900, "모바일": 0})
+
+
+class ConsoleNumberAndHourlyTest(unittest.TestCase):
+    def test_console_number_suffix_is_not_part_of_brand(self):
+        from optimize import brand_name
+        self.assertEqual(brand_name("가나상사2"), "가나상사")
+        self.assertEqual(brand_name("가나상사 (2)"), "가나상사")
+        self.assertEqual(brand_name("7번가피자"), "7번가피자")
+
+    def test_unreadable_hourly_data_does_not_claim_budget_ran_out(self):
+        from optimize import budget_exhaustion
+        camps = [{"nccCampaignId": "c1", "name": "쇼핑", "useDailyBudget": True, "dailyBudget": 250000}]
+        hourly = {"c1": {"00~01": {"impCnt": 900, "salesAmt": 250000, "clkCnt": 90}}}     # 시간대를 못 읽어 전부 0시로 모임
+        self.assertEqual(budget_exhaustion(camps, hourly, {"c1": 250000}, {"c1": "유지"}, {"c1": 240000}), [])

@@ -235,7 +235,8 @@ def budget_exhaustion(campaigns: list[dict], hourly: dict[str, dict[str, dict]],
         if not c.get("useDailyBudget") or budget <= 0 or cid not in hourly:
             continue
         hours = sorted(int(to_num(h)) for h, v in hourly[cid].items() if to_num(v.get("impCnt")) > 0)
-        if not hours:
+        # 시간대 구분값을 못 읽으면 모든 줄이 0시로 모여 '1시쯤 바닥남'처럼 틀린 말을 함 — 3개 시간대 넘게 읽혀야 판단
+        if len(set(hours)) < 3:
             continue
         last = hours[-1]
         spent = yesterday_cost.get(cid, 0)
@@ -710,9 +711,13 @@ def extension_audit(api, cid: str, items: list[Item]) -> list[dict]:
 def brand_name(name: str) -> str:
     """고객 이름이 실제 상호인지. 표시 이름을 따로 정하지 않은 고객은 네이버 로그인 아이디(예: ynw0512)가 이름 자리에 들어와 있음 —
     그걸 업체명으로 착각해 '업체명 키워드가 없다'고 하거나 AI 에 상호로 넘기지 않게, 아이디처럼 생긴 이름은 비움."""
+    import re as _re
     n = str(name or "").strip()
     if not n:
         return ""
+    if not n.isascii():
+        # 콘솔에서 같은 업체를 구분하려 붙인 번호('가나상사2' · '가나상사 (2)')는 상호가 아님 — 떼고 봄
+        n = _re.sub(r"\s*[\(\[]?\d{1,2}[\)\]]?$", "", n).strip() or n
     ascii_id = all(ord(ch) < 128 for ch in n) and " " not in n
     if ascii_id and (any(ch.isdigit() for ch in n) or "_" in n or "." in n or "@" in n or n == n.lower()):
         return ""

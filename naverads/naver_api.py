@@ -283,6 +283,12 @@ class NaverAds:
                     add(row.get(breakdown), row)
         return out
 
+    def breakdown_shape(self, cid: str, ids: list[str], since: str, until: str, breakdown: str) -> list[dict]:
+        """시간대 · 기기 나눔 응답의 첫 줄을 그대로 (모양 확인용 — 부르는 쪽이 키 이름만 남김)."""
+        rows = self._stats_rows(cid, ids[:5], fields=self._fields(STAT_FIELDS), timeRange={"since": since, "until": until},
+                                timeIncrement="allDays", breakdown=breakdown)
+        return rows[:1]
+
     def prefetch_reports(self, cid: str, specs: dict[str, list[str]], wait: float = 180.0) -> None:
         """여러 종류 보고서를 한꺼번에 등록하고 한 번에 기다림 (종류마다 따로 기다리던 시간을 줄임).
         받은 것은 기억해 두고, 뒤이은 stat_reports 가 그대로 씀."""
