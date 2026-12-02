@@ -3943,3 +3943,17 @@ class EmptyAccountTest(unittest.TestCase):
         self.assertEqual([r["area"] for r in p["items"]], ["광고 데이터"])
         self.assertEqual(p["items"][0]["status"], "todo")
         self.assertNotEqual(analyze([], Settings())["mode"], "profit")
+
+
+class DeviceSetupTest(unittest.TestCase):
+    def test_reads_weights_and_pc_mobile_target(self):
+        from collect import device_setting, device_summary
+        g1 = {"name": "a", "pcNetworkBidWeight": 100, "mobileNetworkBidWeight": 70,
+              "targets": [{"targetTp": "PC_MOBILE_TARGET", "target": {"pc": True, "mobile": False}}]}
+        g2 = {"name": "b", "pcNetworkBidWeight": 100, "mobileNetworkBidWeight": 100}
+        d = device_summary([device_setting(g1, "c"), device_setting(g2, "c")])
+        self.assertEqual((d["groups"], d["mobileOff"], d["pcOff"], d["mobileLow"], d["known"]), (2, 1, 0, 0, True))
+        self.assertEqual(d["list"][0]["mobileOn"], False)
+        from insights import breakdown_rows
+        rows = breakdown_rows({"P": {"impCnt": 900, "clkCnt": 9, "salesAmt": 900}, "M": {"impCnt": 0, "clkCnt": 0, "salesAmt": 0}}, Settings(vat=False), "device")
+        self.assertEqual({r["key"]: r["imp"] for r in rows}, {"PC": 900, "모바일": 0})

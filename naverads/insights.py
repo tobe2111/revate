@@ -19,11 +19,11 @@ JUNK_WORDS = ("무료", "공짜", "중고", "알바", "구인", "채용", "하�
               "도안", "diy", "DIY", "부업", "나눔", "당근", "이벤트 당첨", "재택", "버리는", "폐기")
 
 
-def _row(key: str, cost: float, clk: float, conv: float, sales: float, s: Settings) -> dict:
+def _row(key: str, cost: float, clk: float, conv: float, sales: float, s: Settings, imp: float = 0) -> dict:
     cost_v = cost * (1.1 if s.vat else 1)
     real = sales * (1 - s.organic / 100) * (1 - s.refund / 100)     # 키워드 이익 계산과 같은 기준
     return {"key": key, "cost": round(cost_v), "clk": round(clk), "conv": round(conv, 1), "sales": round(sales),
-            "profit": round(real * s.margin / 100 - cost_v), "roas": round(real / cost_v, 3) if cost_v else 0}
+            "profit": round(real * s.margin / 100 - cost_v), "roas": round(real / cost_v, 3) if cost_v else 0, "imp": round(imp)}
 
 
 def weekday_rows(daily: list[dict], s: Settings) -> list[dict]:
@@ -45,13 +45,13 @@ def breakdown_rows(raw: dict[str, dict], s: Settings, kind: str) -> list[dict]:
         elif kind == "hour":
             key = f"{int(to_num(key)):02d}"
         rows.append(_row(key, to_num(v.get("salesAmt")), to_num(v.get("clkCnt")), to_num(v.get("ccnt")),
-                         to_num(v.get("convAmt")), s))
+                         to_num(v.get("convAmt")), s, to_num(v.get("impCnt"))))
     merged: dict[str, dict] = {}
     for r in rows:   # 같은 이름(예: 'P' 와 'PC')은 합침
-        m = merged.setdefault(r["key"], {"key": r["key"], "cost": 0, "clk": 0, "conv": 0, "sales": 0})
-        for k in ("cost", "clk", "conv", "sales"):
+        m = merged.setdefault(r["key"], {"key": r["key"], "cost": 0, "clk": 0, "conv": 0, "sales": 0, "imp": 0})
+        for k in ("cost", "clk", "conv", "sales", "imp"):
             m[k] += r[k]
-    out = [_row(m["key"], m["cost"] / (1.1 if s.vat else 1), m["clk"], m["conv"], m["sales"], s)
+    out = [_row(m["key"], m["cost"] / (1.1 if s.vat else 1), m["clk"], m["conv"], m["sales"], s, m["imp"])
            for m in merged.values()]
     return sorted(out, key=lambda r: r["key"])
 
