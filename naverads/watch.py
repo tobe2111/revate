@@ -99,8 +99,8 @@ def main() -> None:
         return
     try:
         accounts = load_accounts(make=NaverAds, extra=web)
-        configs = (dash.sync_clients([{k: c[k] for k in ("id", "name", "loginId")} for c in accounts.clients])
-                   or {}).get("clients", {})
+        configs = (dash.sync_clients([{k: c[k] for k in ("id", "name", "loginId")} for c in accounts.clients],
+                                     agency=accounts.agency) or {}).get("clients", {})
     except (NaverAdsError, RuntimeError) as e:
         sys.exit(f"고객 목록을 못 가져옴: {type(e).__name__}")
     targets = {cid: c for cid, c in configs.items() if c.get("enabled")}

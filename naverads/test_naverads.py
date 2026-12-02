@@ -4053,3 +4053,16 @@ class DarkWeekdayTest(unittest.TestCase):
         self.assertEqual(dark_weekdays(daily), ["토", "일"])
         self.assertEqual(dark_weekdays([{**d, "cost": 1000} for d in daily]), [])
         self.assertEqual(dark_weekdays([{**d, "cost": 0} for d in daily]), [])
+
+
+class AgencyOwnerTest(unittest.TestCase):
+    def test_agency_login_from_links(self):
+        from accounts import load_accounts
+        from naver_api import NaverAds
+
+        class Stub(NaverAds):
+            def get(self, path, customer_id=None, **params):
+                return [{"clientCustomerId": 11, "clientLoginId": "가나", "managerLoginId": "agency1", "managerCustomerId": 99}]
+        acc = load_accounts({"NAVER_API_KEY": "k", "NAVER_SECRET_KEY": "s", "NAVER_CUSTOMER_ID": "99"}, make=Stub)
+        self.assertEqual(acc.agency["loginId"], "agency1")
+        self.assertEqual(acc.agency["customerId"], "99")

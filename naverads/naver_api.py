@@ -131,6 +131,11 @@ class NaverAds:
         """대행사가 관리하는 광고주 목록."""
         rows = self.get("/customer-links", type="MYCLIENTS") or []
         out = []
+        # 이 키가 어느 네이버 계정(대행사) 것인지 — 운영 콘솔에 '연결된 계정: 아이디'로 보여 주려고
+        first = next((r for r in rows if isinstance(r, dict)), {})
+        self.manager = {"loginId": str(first.get("managerLoginId") or first.get("managerLoginID") or ""),
+                        "customerId": str(first.get("managerCustomerId") or ""),
+                        "keys": sorted(k for k in first if isinstance(k, str))[:30]}
         for r in rows:
             cid = r.get("clientCustomerId") or r.get("customerId")
             if cid:
