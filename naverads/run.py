@@ -448,7 +448,8 @@ def main() -> None:
                 note += mnote
                 if "실패" in mnote:
                     failed_partial += 1
-            results.append(f"{n}번째: 대시보드 갱신 · {note}" + (" · 자동 운영" if auto_line else "")
+            # 운영사 요약 메일에 자동 운영이 한 일을 그대로 (개수 · 종류만 — 고객 이름 · 키워드는 넣지 않음). 첫 고객부터 매일 아침 눈으로 확인
+            results.append(f"{n}번째: 대시보드 갱신 · {note}" + (f" · {auto_line.split(' 대시보드의')[0]}" if auto_line else "")
                            + (f" · 이상 신호 {alert_n}건" if alert_n else "")
                            + (" · 전환 추적 없음" if report.get("mode") == "efficiency" else " · 문의 기준" if report.get("mode") == "leads" else ""))
         except Exception as e:  # 한 고객 실패가 전체를 멈추지 않게
