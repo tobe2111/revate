@@ -4026,3 +4026,18 @@ class SplitRowsTest(unittest.TestCase):
         self.assertEqual(_split_rows({"id": "c", "breakdowns": [{"value": "13", "clkCnt": 3}]}, "hh24")[0][0], "13")
         self.assertEqual(_split_rows({"id": "c", "pcMblTp": "M", "clkCnt": 3}, "pcMblTp")[0][0], "M")
         self.assertEqual(_split_rows({"id": "c", "clkCnt": 3}, "hh24"), [])
+
+
+class BizmoneyPlanTest(unittest.TestCase):
+    def test_low_balance_is_first(self):
+        from plan import build_plan
+        from alerts import find_alerts
+        daily = [{"date": f"2026-11-{d:02d}", "cost": 100000, "clk": 30, "conv": 1, "sales": 300000} for d in range(1, 15)]
+        al = find_alerts(daily, has_conversion=True, bizmoney=50000)
+        rep = {"mode": "profit", "period": {"days": 14}, "settings": {"minClicks": 20}, "totals": {"cost": 1, "clk": 1}, "alerts": al,
+               "items": [{"level": "keyword", "id": "k", "name": "가나", "campaign": "C", "adgroup": "G", "cost": 900000, "clk": 600,
+                          "bid": 1000, "suggestedBid": 700, "verdict": "감액"}]}
+        p = build_plan(rep)
+        self.assertEqual(p[0]["kind"], "money")
+        self.assertIn("오늘 안에", p[0]["why"])
+        self.assertNotIn("urgent", p[0])

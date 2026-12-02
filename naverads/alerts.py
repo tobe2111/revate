@@ -58,5 +58,6 @@ def find_alerts(daily: list[dict], *, has_conversion: bool, bizmoney: float | No
             "level": "높음" if days < 1 else "주의",
             "title": f"비즈머니 잔액 {won(bizmoney)} (약 {days:.1f}일치)",
             "detail": "잔액이 떨어지면 광고가 바로 멈춥니다. 충전이 필요합니다.",
+            "type": "balance", "bizmoney": round(bizmoney), "daysLeft": round(days, 2), "avgCost": round(avg_cost),
         })
     return alerts

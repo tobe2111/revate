@@ -252,6 +252,15 @@ def build_plan(report: dict) -> list[dict]:
         add("ext:" + _sig(e["adgroup"] for e in ext), "ext", f"확장소재 붙이기: " + ", ".join(e["adgroup"] for e in ext[:3]) + (" 등" if len(ext) > 3 else ""),
             "확장소재(전화 · 홍보문구 · 서브링크)가 붙으면 광고가 커져 클릭률이 오릅니다", "ext", "보통")
 
+    # 0) 비즈머니가 곧 바닥남 — 광고가 멈추면 다른 할 일이 다 소용없으므로 맨 위
+    bal = next((a for a in report.get("alerts") or [] if a.get("type") == "balance"), None)
+    if bal and (bal.get("daysLeft") or 0) < 2:
+        d = bal.get("daysLeft") or 0
+        add("money:bizmoney", "money", f"비즈머니 충전 — 잔액 {_won(bal.get('bizmoney') or 0)}, 약 {d:.1f}일치",
+            f"하루 평균 광고비 {_won(bal.get('avgCost') or 0)} — " + ("오늘 안에 광고가 멈출 수 있습니다" if d < 1 else "내일쯤 광고가 멈출 수 있습니다"),
+            "manual", "높음", extra={"urgent": True, "where": "네이버 광고시스템 오른쪽 위 '비즈머니'",
+                                     "steps": "비즈머니 → 충전하기. '자동 충전'을 켜 두면 잔액이 떨어질 때마다 알아서 채워져 다시 멈추지 않습니다."})
+
     # 7) 세팅 점검표의 할 일 (전환 추적 · 예산 없음 등) — 돈으로 못 재지만 영향이 큰 것
     have = {o["kind"] for o in out}
     for r in (report.get("setupPlan") or {}).get("items", []):
@@ -267,6 +276,8 @@ def build_plan(report: dict) -> list[dict]:
 
     def score(o):
         v = o["gainDay"] + o["saveDay"] + o["clicksDay"] * acct_cpc * 0.5
+        if o.pop("urgent", False):
+            return 1e12
         if o["kind"] == "setup":                # 돈으로 못 재는 세팅 — 전환 추적처럼 영향이 아주 큰 것(5)만 맨 위로
             v += 1e6 if o.get("impact", 2) >= 5 else o.get("impact", 2) * 300
         return v * {"높음": 1.0, "보통": 0.8, "낮음": 0.5}[o["confidence"]]
