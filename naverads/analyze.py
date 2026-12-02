@@ -44,6 +44,9 @@ class Settings:
     prior_clicks: int = 40     # 통계 보정 세기: 클릭이 이만큼일 때 내 성과와 그룹 평균을 반반 믿음
     experiment: bool = False   # 효과 검증 실험(실험군/대조군) 켜기
     goal: str = "profit"       # profit = 이익 최대 / growth = 매출 성장 (손익분기까지는 키움)
+    # 마진율을 모르는 고객: 서비스 시작 전 실제 ROAS(%)를 기준선으로 — 그 효율을 '손익분기'처럼 삼아 더 나은 키워드는 키우고 못한 키워드는 줄임.
+    # margin 은 기준선에서 거꾸로 낸 값(1/ROAS)이 들어가고, margin_confirmed 는 거짓이라 조금이라도 팔리는 키워드는 끄지 않음
+    baseline_roas: float = 0.0
 
     def margin_for(self, item: "Item") -> float:
         if item.level == "product" and self.product_margins:
@@ -80,7 +83,10 @@ class Settings:
             except (TypeError, ValueError):
                 return default
         t = d.get("tuning") if isinstance(d.get("tuning"), dict) else {}
-        return cls(
+        base = f("baselineRoas", 0.0, float, 0, 5000) if d.get("marginUnknown") and d.get("marginConfirmed") is False else 0.0
+        if base and base < 30:       # 기준선이 너무 낮으면(전환이 거의 없던 계정) 기준으로 삼지 않음
+            base = 0.0
+        out = cls(
             margin=f("margin", 25.0, float, 1, 100),
             organic=f("organic", 0.0, float, 0, 90),
             min_clicks=f("minClicks", 30, int, 1, 100000),
@@ -97,6 +103,10 @@ class Settings:
             lead_value=f("leadValue", 0.0, float, 0, 100_000_000),
             margin_confirmed=d.get("marginConfirmed", True) is not False,
         )
+        if base:
+            out.baseline_roas = base
+            out.margin = max(1.0, min(100.0, round(10000 / base, 2)))   # ROAS 300% → 손익분기처럼 볼 효율 = 마진 33.3%
+        return out
 
     @property
     def growth(self) -> bool:
@@ -453,6 +463,11 @@ def rule_summary(result: dict, s: Settings, label: str = "항목") -> list[str]:
             f"마진 {s.margin:g}% 기준 광고로 실제 {'남은' if t['profit'] >= 0 else '손해 본'} 돈은 "
             f"{won(abs(t['profit']))}입니다. (손익분기 ROAS {pct(result['breakEvenRoas'])})"
         )
+    elif s.baseline_roas:
+        now = t["real"] / t["cost"] * 100 if t.get("cost") else 0
+        lines.append(f"마진율 대신 서비스 시작 전 성과(실제 ROAS {s.baseline_roas:,.0f}%)를 기준선으로 판단합니다. "
+                     f"지금 실제 ROAS {now:,.0f}% — 기준선보다 {'높습니다' if now >= s.baseline_roas else '낮습니다'}. "
+                     "마진율을 알려 주시면 실제로 남는 돈까지 계산합니다.")
     else:
         lines.append("마진율을 아직 받지 않아 실제 이익은 계산 전입니다. 마진율을 넣으면 키워드별 이익까지 계산합니다.")
     for v, msg in (("중단 검토", "끄기를 검토할"), ("감액", "입찰가를 낮출"), ("증액", "광고비를 늘릴")):
