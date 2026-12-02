@@ -68,6 +68,10 @@ def neighbor_avg(rows: list[dict]) -> list[dict]:
     return out
 
 
+TOP_RANK = 1.05            # 평균 순위가 이 이하(늘 1위)면 올리지 않음. 시뮬레이션(시장 2종 × 6개): 이익 +7.3%,
+                           # 못 본 계정 12개 × 2: +3.2%. '1위 최저가를 찾아 조금씩 내리기'는 오히려 −13% 라 하지 않음
+
+
 def optimize_bids(api, cid: str, items: list[Item], s: Settings, diagnostics: list[str], leads: bool = False) -> int:
     """입찰가별 예상 클릭·비용(네이버 추정)으로 '예상 이익 = 클릭 × 클릭당 이익 − 비용'이 가장 큰 입찰가를 고릅니다.
     한 번에 ±30% 안에서만. 고른 개수를 돌려줍니다."""
@@ -114,6 +118,8 @@ def optimize_bids(api, cid: str, items: list[Item], s: Settings, diagnostics: li
             up = best["bid"] > it.bid
             if not up and brand_guard(it):
                 continue
+            if up and TOP_RANK and it.rank and it.rank <= TOP_RANK:
+                continue                # 이미 늘 1위 — 더 올려도 클릭은 그대로이고 클릭 단가만 오름 (예상치 오차로 올리라고 나와도)
             if up and s.target_roas and it.real_roas < s.target_roas / 100:
                 continue                # 고객이 정한 목표 ROAS 아래인 키워드는 '더 남는다'는 예상이 있어도 올리지 않음
             notes = []
