@@ -32,13 +32,15 @@ jobs:
           if [ -z "$DASHBOARD_URL" ] || [ -z "$DASHBOARD_TOKEN" ]; then echo "연동 키가 없어 건너뜀"; exit 0; fi
           URL="${DASHBOARD_URL%/}/ads/api/run-request"
           body=$(curl -fsS --max-time 20 -H "Authorization: Bearer $DASHBOARD_TOKEN" -H "User-Agent: ads-report-bot" "$URL") || { echo "홈페이지에 묻지 못함"; exit 0; }
-          read -r MODE LEARN AT < <(python3 -c 'import json,sys
+          read -r MODE LEARN ONLY AT < <(python3 -c 'import json,sys,re
           r=(json.loads(sys.argv[1]) or {}).get("request") or {}
           m=r.get("mode") if r.get("mode") in ("check","test") else ""
-          print(m or "-", "true" if r.get("learn") and m=="test" else "false", json.dumps(str(r.get("at",""))))' "$body")
+          o=",".join(x for x in str(r.get("only","")).split(",") if re.fullmatch(r"[0-9]{3,20}", x))
+          print(m or "-", "true" if r.get("learn") and m=="test" else "false", o or "-", json.dumps(str(r.get("at",""))))' "$body")
           if [ "$MODE" = "-" ]; then echo "기다리는 요청 없음"; exit 0; fi
+          if [ "$ONLY" = "-" ]; then ONLY=""; fi
           gh api -X POST "repos/$REPO/actions/workflows/naver-ads-report.yml/dispatches" \
-            -f ref=main -f "inputs[mode]=$MODE" -f "inputs[learn]=$LEARN"
+            -f ref=main -f "inputs[mode]=$MODE" -f "inputs[learn]=$LEARN" -f "inputs[only]=$ONLY"
           curl -fsS --max-time 20 -X POST -H "Authorization: Bearer $DASHBOARD_TOKEN" -H "User-Agent: ads-report-bot" \
             -H "Content-Type: application/json" -d "{\"at\":$AT}" "$URL" > /dev/null
           echo "시작함: $MODE (학습 $LEARN)" | tee -a "$GITHUB_STEP_SUMMARY"
