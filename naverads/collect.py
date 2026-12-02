@@ -587,6 +587,15 @@ def _extras(api, cid, s, result, daily, camp_name, group_names, product_items, t
                     brief.append({"adgroup": name, "headline": ad.get("headline", ""), "description": ad.get("description", ""), "keywords": kws})
             return extension_ideas(brief)
         ideas = soft("AI 확장소재 문구", ext) or []
+        # 홈페이지가 홍보문구를 바로 등록할 수 있게 광고그룹 번호를 붙임 (이름이 같은 그룹이 여럿이면 붙이지 않음 — 엉뚱한 그룹에 달지 않게)
+        gid: dict[str, set] = {}
+        for it in result["items"]:
+            if it.adgroup and getattr(it, "adgroup_id", ""):
+                gid.setdefault(it.adgroup, set()).add(it.adgroup_id)
+        for x in ideas:
+            ids = gid.get(x["adgroup"]) or set()
+            if len(ids) == 1:
+                x["adgroupId"] = next(iter(ids))
         if ideas:
             out["extensionIdeas"] = ideas
     if struct:
