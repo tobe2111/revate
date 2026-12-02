@@ -3971,3 +3971,20 @@ class ConsoleNumberAndHourlyTest(unittest.TestCase):
         camps = [{"nccCampaignId": "c1", "name": "쇼핑", "useDailyBudget": True, "dailyBudget": 250000}]
         hourly = {"c1": {"00~01": {"impCnt": 900, "salesAmt": 250000, "clkCnt": 90}}}     # 시간대를 못 읽어 전부 0시로 모임
         self.assertEqual(budget_exhaustion(camps, hourly, {"c1": 250000}, {"c1": "유지"}, {"c1": 240000}), [])
+
+
+class PlanStepsTest(unittest.TestCase):
+    def test_rows_carry_where_steps_and_caution(self):
+        from plan import build_plan
+        rep = {"mode": "profit", "period": {"days": 28}, "settings": {"minClicks": 20}, "totals": {"cost": 1, "clk": 1},
+               "items": [{"level": "keyword", "id": "k", "name": "현수막", "campaign": "C", "adgroup": "G", "cost": 90000, "clk": 60,
+                          "bid": 1000, "suggestedBid": 700, "verdict": "감액"}],
+               "shoppingProducts": [{"id": "nad-1", "name": "큰상품", "campaign": "쇼핑", "adgroup": "주요", "cost": 2800000, "clk": 750,
+                                     "sales": 3700000, "verdict": "중단 검토"},
+                                    {"id": "nad-2", "name": "잘팔림", "campaign": "쇼핑", "adgroup": "주요", "cost": 170000, "clk": 60,
+                                     "sales": 2000000, "verdict": "증액"}]}
+        p = {x["id"]: x for x in build_plan(rep)}
+        self.assertIn("입찰가를 1,000원에서 700원으로 바꾸기", p["down:k"]["steps"])
+        self.assertIn("광고그룹 'G'", p["down:k"]["where"])
+        self.assertIn("끄지는 마세요", p["shopdown:nad-1"]["caution"])
+        self.assertIn("10~20% 높게", p["shopup:nad-2"]["steps"])
