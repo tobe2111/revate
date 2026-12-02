@@ -56,7 +56,7 @@ SUBJECT = "[제휴 제안] 네이버 광고 예산 페이백 제휴 제안의 �
 # 같은 메일이 대량으로 반복되지 않게 제목·첫 문단을 번갈아 씀 ({{NAME}} = 업체명, 없으면 1번 제목)
 SUBJECTS = [
     SUBJECT,
-    "{{NAME}} 담당자님께, 네이버 광고비 절감 제안드립니다",
+    "{{NAME}} 담당자님께, 네이버 광고 AI 관리 + 광고비 10% 환급 제안",
 ]
 OPENINGS = [
     "불경기에 광고비 부담이 크신 요즘, 광고비 절감에 도움 드릴 수 있는 제안이 있어 메일 드립니다.",
@@ -108,7 +108,7 @@ SAFETY_MIN_SENT = 100           # 이만큼은 보내 본 뒤부터 비율을 �
 BOUNCE_LIMIT = 0.05             # 반송 5% 초과 → 멈춤 (주소 목록 품질 문제, 계속 보내면 평판 하락)
 UNSUB_LIMIT = 0.01              # 수신거부 회신 1% 초과 → 멈춤 (스팸 신고도 비슷하게 늘고 있다는 신호)
 RUN_FAIL_LIMIT = 0.10           # 발송 중 즉시 거절 10% 초과(50통 이후) → 그날 중단
-REPLY_SUBJECT_KEYS = ("제휴 제안", "광고비 절감 제안", "네이버 광고")   # 우리 메일에 대한 답장으로 볼 제목
+REPLY_SUBJECT_KEYS = ("제휴 제안", "광고비 절감 제안", "10% 환급 제안", "네이버 광고")   # 우리 메일에 대한 답장으로 볼 제목
 UNSUB_WORDS = ("수신거부", "수신 거부", "거부합니다", "보내지 마", "unsubscribe")
 
 
@@ -436,7 +436,7 @@ def variant_report(sent: dict[str, int], found: list[dict]) -> str:
              "조합 | 보낸 곳 | 답장 | 답장률 | 수신거부"]
     for (si, oi), (n, r, u) in sorted(stats.items(), key=lambda x: -(x[1][1] / max(x[1][0], 1))):
         lines.append(f"제목{si + 1}·문단{oi + 1} | {n} | {r} | {r / max(n, 1):.1%} | {u}")
-    lines.append("(제목1=[제휴 제안]… / 제목2=OO 담당자님께, 네이버 광고비 절감 제안드립니다)")
+    lines.append("(제목1=[제휴 제안]… / 제목2=OO 담당자님께, 네이버 광고 AI 관리 + 광고비 10% 환급 제안)")
     return "\n".join(lines)
 
 
