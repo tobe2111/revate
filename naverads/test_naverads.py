@@ -4067,3 +4067,19 @@ class AgencyOwnerTest(unittest.TestCase):
         acc = load_accounts({"NAVER_API_KEY": "k", "NAVER_SECRET_KEY": "s", "NAVER_CUSTOMER_ID": "99"}, make=Stub)
         self.assertEqual(acc.agency["loginId"], "agency1")
         self.assertEqual(acc.agency["customerId"], "99")
+
+
+class TopRankTest(unittest.TestCase):
+    def test_no_raise_when_always_first(self):
+        from analyze import Settings, Item
+        from collect import suggest_bids
+        s = Settings.from_dict({"margin": 30, "minClicks": 20})
+        it = Item(level="keyword", id="nkw-1", name="가나", campaign="C", cost=100000, clk=200, sales=900000, bid=500, rank=1.0)
+        it.verdict = "증액"; it.extra["vpc"] = 900
+
+        class NoApi:
+            def position_bids(self, *a, **k):
+                return {}
+        suggest_bids(NoApi(), "1", [it], s)
+        self.assertEqual(it.verdict, "유지")
+        self.assertIn("1.0위", it.note)

@@ -15,6 +15,7 @@ from insights import (JUNK_WORDS, junk_hit, winning_ads, breakdown_rows, low_ctr
 from conversions import BASIS_NAMES, aggregate, parse_rows as parse_conv, trustworthy
 from conversions import apply as apply_conv
 from naver_api import NaverAds, NaverAdsError, to_num
+from optimize import TOP_RANK  # noqa: E402
 from optimize import (competition_alert, silent_audit, review_audit, review_block, extension_audit, brand_audit, structure_audit, ab_tests, assign_experiment, backtest, budget_exhaustion, fetch_periods, sim_tune, low_quality, optimize_bids,
                       positive_candidates, brand_name)
 from tracking import assess
@@ -286,6 +287,9 @@ def suggest_bids(api: NaverAds, cid: str, items: list[Item], s: Settings) -> Non
             cur_cpc = it.cost / it.clk
             target = vpc * s.cpc_share
             f = target / cur_cpc
+            if it.verdict == "증액" and TOP_RANK and it.rank and it.rank <= TOP_RANK:
+                set_verdict(it, "유지", s, f"이미 평균 {it.rank:.1f}위 — 더 올려도 클릭은 늘지 않고 클릭 단가만 오름")
+                continue
             if it.verdict == "증액" and f < 1.0:
                 # 목표 클릭 단가가 지금보다 낮으면 올릴 근거가 없음 — 예전엔 그래도 최소 +5% 올렸음
                 set_verdict(it, "유지", s, "보정한 판단은 '증액'이지만 남는 돈 기준 목표 클릭 단가가 지금보다 낮아 올리지 않음")
