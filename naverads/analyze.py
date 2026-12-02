@@ -385,7 +385,7 @@ def analyze(items: list[Item], s: Settings) -> dict:
     tot = Totals()
     # 이익으로 판단하려면 '매출 금액'이 있어야 함. 전환 건수만 있고 금액이 0이면(금액 없는 전환 스크립트 · 네이버가 금액 칸을 안 줌)
     # 모든 키워드의 매출이 0 → 클릭 30번 넘는 키워드가 전부 '중단 검토'가 되어 자동 운영이 계정을 통째로 끌 수 있었음 → 효율 기준으로
-    mode = "profit" if any(it.sales > 0 for it in items) or not items else "efficiency"
+    mode = "profit" if any(it.sales > 0 for it in items) else "efficiency"     # 항목이 없으면(광고 데이터 없음) 이익을 말할 근거도 없음
     for it in items:
         evaluate(it, s)
     if mode == "efficiency":

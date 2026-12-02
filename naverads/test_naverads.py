@@ -3934,3 +3934,12 @@ class WatchPausedTest(unittest.TestCase):
         except Exception:
             pass
         self.assertEqual(seen.get("ids"), ["cmp-c"])
+
+
+class EmptyAccountTest(unittest.TestCase):
+    def test_empty_account_is_not_reported_as_all_good(self):
+        from setup_plan import setup_plan
+        p = setup_plan({"itemCount": 0, "totals": {"cost": 0}, "period": {"days": 28}, "client": {"name": "x"}})
+        self.assertEqual([r["area"] for r in p["items"]], ["광고 데이터"])
+        self.assertEqual(p["items"][0]["status"], "todo")
+        self.assertNotEqual(analyze([], Settings())["mode"], "profit")

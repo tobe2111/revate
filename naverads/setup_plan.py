@@ -27,6 +27,14 @@ def _has(insights: list[dict], *words: str) -> list[dict]:
 
 
 def setup_plan(report: dict) -> dict:
+    # 판단 기간에 광고 데이터가 하나도 없으면 점검표가 모두 '잘 됨'으로 보이던 것 — 점검할 것이 없다고 정직하게
+    if report.get("itemCount") == 0 and "totals" in report and not (report.get("totals") or {}).get("cost"):
+        p = report.get("period") or {}
+        return {"local": False, "score": 0, "total": 1, "empty": True, "items": [{
+            "area": "광고 데이터", "status": "todo", "impact": 5, "auto": False,
+            "title": f"최근 {p.get('days', 28)}일 이 계정에서 광고비 · 클릭이 하나도 잡히지 않았습니다",
+            "action": "① 운영 콘솔의 이 고객 광고 계정 번호(CUSTOMER_ID)가 실제로 광고하는 계정과 같은지 ② 그 계정의 캠페인이 켜져 있고 "
+                      "비즈머니 잔액이 있는지 ③ 대행사 키라면 이 광고주가 '관리 중인 광고주'로 연결돼 있는지 확인해 주세요."}]}
     ins = report.get("insights") or []
     name = (report.get("client") or {}).get("name", "")
     local = is_local(name)
