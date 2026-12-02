@@ -141,9 +141,9 @@ def build_plan(report: dict) -> list[dict]:
         share = sales / ptot_sales if ptot_sales else 0
         add(f"shopdown:{p.get('id')}", "down", f"쇼핑 상품 '{p.get('name', '')[:24]}' 입찰가 20~30% 낮추기",
             f"{days}일 광고비 {_won(cost)} → 매출 {_won(sales)}" + (f" (광고비의 {sales / cost:.1f}배)" if cost else ""),
-            NAVER + where + " → 입찰가를 지금보다 20~30% 낮게 (예: 500원 → 350~400원)", _conf(p.get("clk") or 0, min_clk),
+            "auto", _conf(p.get("clk") or 0, min_clk),
             save=cost / days * 0.25 * DOWN_KEEP,
-            extra={"where": where, "steps": NAVER + where + " → 입찰가를 지금보다 20~30% 낮게 (예: 500원 → 350~400원)",
+            extra={"where": where, "apply": [{"op": "bid_down", "id": p.get("id"), "label": "입찰가 낮추기"}], "steps": NAVER + where + " → 입찰가를 지금보다 20~30% 낮게 (예: 500원 → 350~400원)",
                    **({"caution": f"끄지는 마세요 — 쇼핑 매출의 {share:.0%}를 이 상품이 만듭니다. 2주 뒤 매출 · 광고비를 보고 다시 판단합니다."}
                       if share >= 0.15 else {})})
     for p in sorted((x for x in prods if x.get("verdict") == "증액"), key=lambda x: -(x.get("sales") or 0))[:2]:
@@ -151,9 +151,9 @@ def build_plan(report: dict) -> list[dict]:
         where = f"캠페인 '{p.get('campaign', '')}' → 광고그룹 '{p.get('adgroup', '')}' → 상품 '{p.get('name', '')[:30]}'"
         add(f"shopup:{p.get('id')}", "up", f"쇼핑 상품 '{p.get('name', '')[:24]}' 입찰가 10~20% 올리기",
             f"{days}일 광고비 {_won(cost)} → 매출 {_won(sales)}" + (f" (광고비의 {sales / cost:.1f}배 — 잘 팔림)" if cost else ""),
-            NAVER + where + " → 입찰가를 지금보다 10~20% 높게", _conf(p.get("clk") or 0, min_clk),
+            "auto", _conf(p.get("clk") or 0, min_clk),
             clicks=(p.get("clk") or 0) / days * 0.15,
-            extra={"where": where, "steps": NAVER + where + " → 입찰가를 지금보다 10~20% 높게"})
+            extra={"where": where, "apply": [{"op": "bid_up", "id": p.get("id"), "label": "입찰가 올리기"}], "steps": NAVER + where + " → 입찰가를 지금보다 10~20% 높게"})
     # 2) 제외 키워드 — 한 줄로 묶음
     neg = report.get("negativeKeywords") or []
     if neg:
