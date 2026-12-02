@@ -4101,6 +4101,30 @@ class FirstClientAuditTest(unittest.TestCase):
         self.assertEqual(s.margin_for(it), 20)
 
 
+class FirstClientAudit2Test(unittest.TestCase):
+    def test_placeholder_conversion_value_uses_efficiency(self):
+        from analyze import Settings, Item, analyze
+        s = Settings.from_dict({"margin": 30, "minClicks": 20})
+        items = [Item(level="keyword", id=f"k{i}", name=f"키워드{i}", campaign="C", cost=50000, clk=60, sales=2, conv=2) for i in range(3)]
+        self.assertEqual(analyze(items, s)["mode"], "efficiency")      # 전환 1건에 1원 — 실제 매출 아님
+        items = [Item(level="keyword", id=f"k{i}", name=f"키워드{i}", campaign="C", cost=50000, clk=60, sales=90000, conv=2) for i in range(3)]
+        self.assertEqual(analyze(items, s)["mode"], "profit")
+
+    def test_free_in_any_order_is_buyer(self):
+        from analyze import Settings
+        from insights import negative_candidates
+        items = [{"name": "임플란트", "level": "keyword", "adgroup": "G", "adgroupId": "g", "verdict": "중단 검토", "cost": 10000}]
+        terms = [{"adgroup": "g", "term": t, "imp": 10, "clk": 5, "cost": 3000} for t in ("임플란트 상담무료", "간판 견적 무료", "당근 케이크 맛집", "무료 다운로드")]
+        got = {x["term"]: x for x in negative_candidates(terms, items, {"g": ("C", "G")}, Settings())}
+        for t in ("임플란트 상담무료", "간판 견적 무료", "당근 케이크 맛집"):
+            self.assertNotEqual(got.get(t, {}).get("kind"), "junk", t)
+        self.assertEqual(got["무료 다운로드"]["kind"], "junk")
+
+    def test_calibrate_rate_ignores_off(self):
+        import calibrate
+        self.assertNotIn("off", calibrate.RATE_CUT_ACTIONS)
+
+
 class SplitRowsTest(unittest.TestCase):
     def test_both_shapes(self):
         from naver_api import _split_rows

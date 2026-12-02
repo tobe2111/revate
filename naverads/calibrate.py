@@ -19,6 +19,9 @@ DEFAULT = {"upRatio": 1.3, "downRatio": 0.7, "step": 0.2}
 BOUNDS = {"upRatio": (1.1, 1.6), "downRatio": (0.5, 0.85), "step": (0.1, 0.3)}
 MIN_N = 5
 CUT_ACTIONS = ("bid_down", "off", "negative")
+# 성공률을 셀 때는 입찰가 낮추기만 — 손해 키워드를 끄면 그 키워드의 이익은 늘 0 이상이 되어 '성공'으로만 세짐
+# (그러면 성공률이 부풀어 기준이 점점 공격적으로 감 · 끈 뒤 다른 키워드로 옮겨 간 매출 손실은 못 봄)
+RATE_CUT_ACTIONS = ("bid_down",)
 UP_ACTIONS = ("bid_up",)
 
 
@@ -60,7 +63,7 @@ def tune(current: dict | None, actions: list[dict], pooled: list[dict]) -> dict 
     elif basis.get("n") and basis.get("scope") == scope and len(src) < int(basis["n"]) + MIN_N:
         return None             # 예전 형식(날짜 없음) 기준 — 같은 범위끼리만 비교
     new = dict(cur)
-    n_cut, r_cut = _rate(src, CUT_ACTIONS)
+    n_cut, r_cut = _rate(src, RATE_CUT_ACTIONS)
     n_up, r_up = _rate(src, UP_ACTIONS)
     if n_cut >= MIN_N:
         if r_cut >= 0.7:

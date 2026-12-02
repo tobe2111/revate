@@ -134,6 +134,11 @@ class ConvBasis:
                 # 구매 전환이 하나도 없고 다른 전환(회원가입·상담 신청 등)만 있는 계정 — '구매만'으로 보면 전부 0이 됨
                 self._diag.append("구매 전환이 없고 다른 종류 전환만 있는 계정 — 모든 전환 기준으로 판단")
                 self.fallback = "nodata"      # 원래 그런 계정 — 자료 실패가 아님
+                # 단 쇼핑 상품 광고가 있는 계정(물건을 파는 곳)이 구매 0 이면 구매 전환이 깨졌을 가능성이 큼 —
+                # 장바구니 · 회원가입 금액으로 증액하지 않게 '의심'으로 (홈페이지가 광고비를 늘리는 조치를 쉼)
+                if any(getattr(it, "level", "") == "product" for it in items):
+                    self.fallback = "suspect"
+                    self._diag.append("쇼핑 상품을 파는 계정인데 구매 전환이 0 — 구매 전환 설정을 확인해 주세요 (그때까지 광고비를 늘리지 않음)")
                 del self._want
                 return
             self.window = self._window

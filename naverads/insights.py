@@ -141,6 +141,7 @@ JUNK_FALSE = {
     "재택": ("재택근무",),
     "만들기": ("키트", "재료", "세트", "클래스", "체험"),
     "나눔": ("나눔고딕",),
+    "당근": ("케이크", "라페", "주스", "맛집", "카페", "베이커리"),   # 음식 · 가게 맥락의 당근은 중고 거래(당근마켓)가 아님
 }
 
 
@@ -158,6 +159,9 @@ def junk_hit(word: str, low: str) -> bool:
 # '무료'가 들어가도 사려는 사람의 말 — 제외 키워드 판단 전에 지움
 BUYER_PHRASES = ("무료주차", "무료 주차", "무료배송", "무료 배송", "무료체험", "무료 체험", "무료견적", "무료 견적", "무료상담", "무료 상담", "무료설치", "무료 설치",
                  "무료반품", "무료 반품", "무료교환", "무료 교환")
+
+
+BUYER_ROOTS = ("배송", "주차", "체험", "견적", "상담", "설치", "반품", "교환", "시공", "방문")
 
 
 def negative_candidates(terms: list[dict], items: list[dict], group_names: dict[str, tuple[str, str]],
@@ -196,6 +200,9 @@ def negative_candidates(terms: list[dict], items: list[dict], group_names: dict[
         low = term.lower()
         for ok_phrase in BUYER_PHRASES:          # '무료배송' 의 '무료'는 사려는 사람
             low = low.replace(ok_phrase, " ")
+        # 순서가 바뀐 꼴('배송비 무료' · '상담무료' · '견적 무료')도 사려는 사람 — 같은 검색어에 이 말이 있으면 '무료'를 지움
+        if "무료" in low and any(r in low for r in BUYER_ROOTS):
+            low = low.replace("무료", " ")
         junk = next((w for w in junk_words if junk_hit(w, low)), None)
         reason, kind = None, ""
         squashed = term.replace(" ", "").lower()
