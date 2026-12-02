@@ -735,6 +735,10 @@ def brand_name(name: str) -> str:
     n = str(name or "").strip()
     if not n:
         return ""
+    # 회사 형태 표기는 상호가 아님 — '(주)투모로우' · '주식회사 투모로우' → '투모로우'
+    n = _re.sub(r"\(주\)|㈜|주식회사|유한회사|\(유\)", " ", n).strip()
+    if not n:
+        return ""
     if not n.isascii():
         # 콘솔에서 같은 업체를 구분하려 붙인 번호('가나상사2' · '가나상사 (2)')는 상호가 아님 — 떼고 봄
         n = _re.sub(r"\s*[\(\[]?\d{1,2}[\)\]]?$", "", n).strip() or n

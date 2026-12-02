@@ -23,6 +23,9 @@ TARGET_CPC_SHARE = 0.75    # 목표 클릭 단가 = 클릭당 이익의 75% (나
 GROWTH_CPC_SHARE = 0.95    # 매출 성장 목표: 클릭당 이익의 95% 까지 써서 판매량을 늘림 (손익분기 바로 아래 여유)
 GROWTH_UP_RATIO = 1.1      # 매출 성장 목표: 손익분기의 1.1배만 넘어도 증액
 VERDICT_ORDER = ["중단 검토", "감액", "증액", "유지", "판단 보류"]
+BASELINE_MIN, BASELINE_MAX = 100.0, 1500.0   # 기준선 ROAS(%) 로 쓸 수 있는 범위 — 홈페이지(ads.js)와 같게
+BASELINE_KEEP = 0.6        # 기준선 모드: 기준선의 이 배수 이상이면 '유지' (기준선은 계정 평균이라 절반은 늘 아래에 있음 — 평균 근처까지 줄이지 않음)
+MIN_UP_CONV = 3            # 증액은 전환이 이만큼은 있어야 (큰 주문 한 건으로 몇 주씩 입찰가를 올리지 않게)
 
 
 @dataclass
@@ -47,11 +50,16 @@ class Settings:
     # 마진율을 모르는 고객: 서비스 시작 전 실제 ROAS(%)를 기준선으로 — 그 효율을 '손익분기'처럼 삼아 더 나은 키워드는 키우고 못한 키워드는 줄임.
     # margin 은 기준선에서 거꾸로 낸 값(1/ROAS)이 들어가고, margin_confirmed 는 거짓이라 조금이라도 팔리는 키워드는 끄지 않음
     baseline_roas: float = 0.0
+    # 운영사가 직접 적은 업체명 키워드 (None = 상호로 판단, [] = 업체명 보호 안 함)
+    brand_terms: list | None = None
 
     def margin_for(self, item: "Item") -> float:
         if item.level == "product" and self.product_margins:
             name = item.name.replace(" ", "")
-            for k, v in self.product_margins.items():
+            # 이름이 정확히 같은 것 먼저, 그다음 긴 이름부터 — '텀블러'(50%)가 '텀블러 세트'(20%) 상품에 붙지 않게
+            ordered = sorted(self.product_margins.items(),
+                             key=lambda kv: (str(kv[0]).replace(" ", "") != name, -len(str(kv[0]).replace(" ", ""))))
+            for k, v in ordered:
                 key = str(k).replace(" ", "")
                 if key and (key == name or key in name or name in key):
                     try:
@@ -84,7 +92,7 @@ class Settings:
                 return default
         t = d.get("tuning") if isinstance(d.get("tuning"), dict) else {}
         base = f("baselineRoas", 0.0, float, 0, 5000) if d.get("marginUnknown") and d.get("marginConfirmed") is False else 0.0
-        if base and base < 30:       # 기준선이 너무 낮으면(전환이 거의 없던 계정) 기준으로 삼지 않음
+        if base and not (BASELINE_MIN <= base <= BASELINE_MAX):   # 너무 낮거나(전환이 거의 없던 계정) 너무 높으면(큰 주문 한 건) 기준으로 삼지 않음
             base = 0.0
         out = cls(
             margin=f("margin", 25.0, float, 1, 100),
@@ -103,6 +111,9 @@ class Settings:
             lead_value=f("leadValue", 0.0, float, 0, 100_000_000),
             margin_confirmed=d.get("marginConfirmed", True) is not False,
         )
+        bt = d.get("brandTerms")
+        if isinstance(bt, list):
+            out.brand_terms = [str(x).replace(" ", "").lower() for x in bt if len(str(x).replace(" ", "")) >= 2][:20]
         if base:
             out.baseline_roas = base
             out.margin = max(1.0, min(100.0, round(10000 / base, 2)))   # ROAS 300% → 손익분기처럼 볼 효율 = 마진 33.3%
@@ -216,12 +227,15 @@ def judge(item: Item, s: Settings) -> str:
         return "판단 보류"
     target = s.target_roas / 100 if s.target_roas else 0
     if ratio >= s.up_line and item.real_roas >= target:
-        # 클릭이 판단 기준보다 적으면 큰 주문 한 건으로도 ROAS 가 치솟음 — 올리지 않고 지켜봄
-        return "증액" if enough else "유지"
+        # 클릭이 판단 기준보다 적거나 구매가 한두 건뿐이면 큰 주문 한 건으로도 ROAS 가 치솟음 — 올리지 않고 지켜봄
+        few = 0 < item.conv < MIN_UP_CONV
+        return "증액" if enough and not few else "유지"
     if ratio >= 1.0:
         # 이익은 나지만 고객이 정한 목표 ROAS 에 못 미치면 조금 낮춰 효율을 목표 쪽으로 (끄지는 않음 — 이익이 나는 키워드)
         if target and item.real_roas < target * 0.9 and enough:
             return "감액"
+        return "유지"
+    if s.baseline_roas and ratio >= BASELINE_KEEP:
         return "유지"
     if ratio >= s.down_ratio:
         return "감액"

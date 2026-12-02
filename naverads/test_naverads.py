@@ -4055,6 +4055,52 @@ class BaselineModeTest(unittest.TestCase):
         self.assertNotIn("남은 돈은", txt)
 
 
+class FirstClientAuditTest(unittest.TestCase):
+    """첫 고객 점검에서 나온 것들"""
+    def test_one_big_order_does_not_raise(self):
+        from analyze import Settings, Item, evaluate
+        s = Settings.from_dict({"margin": 30, "minClicks": 30})
+        it = Item(level="keyword", id="k", name="가나", campaign="C", cost=100000, clk=35, sales=3000000, conv=1)
+        self.assertEqual(evaluate(it, s).verdict, "유지")
+        it = Item(level="keyword", id="k", name="가나", campaign="C", cost=100000, clk=35, sales=3000000, conv=4)
+        self.assertEqual(evaluate(it, s).verdict, "증액")
+
+    def test_baseline_mode_keeps_near_average(self):
+        from analyze import Settings, Item, evaluate
+        s = Settings.from_dict({"minClicks": 20, "marginConfirmed": False, "marginUnknown": True, "baselineRoas": 400})
+        it = Item(level="keyword", id="k", name="가나", campaign="C", cost=100000, clk=60, sales=300000, conv=5)   # 기준선의 0.75배
+        self.assertEqual(evaluate(it, s).verdict, "유지")
+        self.assertEqual(Settings.from_dict({"marginConfirmed": False, "marginUnknown": True, "baselineRoas": 2000}).baseline_roas, 0)
+        self.assertEqual(Settings.from_dict({"marginConfirmed": False, "marginUnknown": True, "baselineRoas": 60}).baseline_roas, 0)
+
+    def test_brand_terms_and_release(self):
+        from analyze import Item
+        from collect import mark_brand
+        a = Item(level="keyword", id="a", name="투모로우", campaign="C", cost=360000, clk=400, sales=0)
+        b = Item(level="keyword", id="b", name="투모로우 간판", campaign="C", cost=30000, clk=40, sales=0)
+        c = Item(level="keyword", id="c", name="투모로우 영화", campaign="C", cost=30000, clk=40, sales=0)
+        mark_brand([a, b, c], "투모로우")
+        self.assertFalse(a.extra.get("brand"))       # 클릭 400번에 매출 0 — 보호 풂
+        self.assertTrue(b.extra.get("brand"))
+        for it in (a, b, c):
+            it.extra.pop("brand", None)
+        mark_brand([a, b, c], "투모로우", ["투모로우간판"])
+        self.assertTrue(b.extra.get("brand"))
+        self.assertFalse(c.extra.get("brand"))       # 직접 지정했으면 그것만
+        b.extra.pop("brand", None)
+        mark_brand([b], "투모로우", [])
+        self.assertFalse(b.extra.get("brand"))       # '없음'
+
+    def test_company_form_stripped_and_product_margin_order(self):
+        from optimize import brand_name
+        from analyze import Settings, Item
+        self.assertEqual(brand_name("(주)투모로우"), "투모로우")
+        self.assertEqual(brand_name("주식회사 투모로우"), "투모로우")
+        s = Settings.from_dict({"productMargins": {"텀블러": 50, "텀블러 세트": 20}})
+        it = Item(level="product", id="p", name="텀블러 세트 2개입", campaign="C")
+        self.assertEqual(s.margin_for(it), 20)
+
+
 class SplitRowsTest(unittest.TestCase):
     def test_both_shapes(self):
         from naver_api import _split_rows
