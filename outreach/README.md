@@ -52,6 +52,17 @@ Claude를 쓰지 않으니 토큰이 들지 않습니다.
 1. **배포 → 배포 관리** → 연필(수정) → 버전: **새 버전** → **배포**
 2. 웹 앱 URL은 그대로 유지되므로 GitHub 설정은 바꾸지 않아도 됩니다.
 
+## 매일 오전 7시에 제때 시작하기 (구글 시간 트리거)
+
+GitHub 예약 실행은 이 저장소에서 자주 몇 시간씩 늦거나 건너뜁니다. 그래서 **구글 Apps Script가 매일 오전 7시에 GitHub 발송을 직접 깨웁니다**(`mode: auto`). GitHub 예약은 예비로 남겨 두었고, 하루에 한 번만 보냅니다.
+
+준비 (한 번만):
+1. GitHub → Settings → Developer settings → **Fine-grained tokens** → 새 토큰: 저장소 `tobe2111/revate`만, 권한 **Actions: Read and write**
+2. 시트의 Apps Script → **프로젝트 설정(톱니바퀴) → 스크립트 속성** → `GITHUB_TOKEN` = 토큰
+3. 함수 목록에서 **setupDailyTrigger** 실행(권한 허용) → 로그에 "GitHub 연결 확인: 200 (정상)"
+
+시작하지 못하면 urteam.corp@gmail.com 으로 `[자동발송 시작 실패]` 메일이 옵니다(토큰 만료 등).
+
 ## 자동 안전장치
 
 계정 정지와 도메인 평판 하락을 막기 위해, 매일 보내기 전에 **최근 7일** 기록을 확인합니다(7일 동안 100통 이상 보낸 뒤부터 적용).
