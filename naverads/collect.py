@@ -634,6 +634,10 @@ def shape_probe(api, cid, items) -> list[str]:
         return []
     gid = max(cost, key=cost.get)
     out = []
+    for t in api.get("/ncc/targets", cid, ownerId=gid, types="PC_MOBILE_TARGET") or []:
+        if isinstance(t, dict) and t.get("targetTp") == "PC_MOBILE_TARGET":
+            out.append(f"모양 PC_MOBILE_TARGET target={_keys(t.get('target'))}")
+            break
     for t in api.get("/ncc/targets", cid, ownerId=gid, types="TIME_WEEKLY_TARGET") or []:
         if isinstance(t, dict) and t.get("targetTp") == "TIME_WEEKLY_TARGET":
             out.append(f"모양 TIME_WEEKLY_TARGET target={_keys(t.get('target'))}")
@@ -751,6 +755,37 @@ def mark_brand(items, brand: str) -> None:
                 it.suggested_bid = 0
                 it.action = "입찰가 유지 (업체명 키워드 — 1위 지키기)"
                 it.note = (it.note + " · " if it.note else "") + f"업체명 키워드라 평균 {it.rank:.1f}위에서 더 내리지 않음"
+
+
+def device_setting(g: dict, campaign: str) -> dict:
+    """광고그룹의 PC · 모바일 노출 설정 — 입찰 비율(10~500%, 네이버 명세)과 노출 매체 대상(PC_MOBILE_TARGET, 있으면)."""
+    pcw, mow = to_num(g.get("pcNetworkBidWeight")) or 100, to_num(g.get("mobileNetworkBidWeight")) or 100
+    pc_on = mo_on = None
+    for t in g.get("targets") or []:
+        if isinstance(t, dict) and str(t.get("targetTp", "")).upper() == "PC_MOBILE_TARGET":
+            tv = t.get("target")
+            if isinstance(tv, str):
+                try:
+                    tv = json.loads(tv)
+                except ValueError:
+                    tv = None
+            if isinstance(tv, dict):
+                low = {str(k).lower(): v for k, v in tv.items()}
+                pc_on = bool(low["pc"]) if "pc" in low else pc_on
+                mo_on = bool(low["mobile"]) if "mobile" in low else mo_on
+    return {"name": g.get("name", ""), "campaign": campaign, "pc": round(pcw), "mobile": round(mow),
+            "pcOn": pc_on, "mobileOn": mo_on, "off": bool(g.get("userLock"))}
+
+
+def device_summary(groups: list[dict]) -> dict:
+    """계정 전체 PC · 모바일 노출 설정 요약 — '모바일에도 나가나?'를 설정으로 답함 (실제 노출은 기기별 성과로)."""
+    live = [g for g in groups if not g["off"]]
+    mo_off = [g for g in live if g["mobileOn"] is False]
+    pc_off = [g for g in live if g["pcOn"] is False]
+    mo_low = [g for g in live if g["mobileOn"] is not False and g["mobile"] < 100]
+    return {"groups": len(live), "mobileOff": len(mo_off), "pcOff": len(pc_off), "mobileLow": len(mo_low),
+            "known": any(g["mobileOn"] is not None for g in live),
+            "list": [{k: g[k] for k in ("name", "campaign", "pc", "mobile", "pcOn", "mobileOn")} for g in live[:30]]}
 
 
 def landing_order(urls: list[str], by_group: list[tuple[str, str]], items) -> tuple[list[str], dict[str, list[str]]]:
@@ -938,6 +973,7 @@ def build_report(api: NaverAds, client: dict, s: Settings, today: dt.date, *,
     text_ads: list[dict] = []
     landing_urls: list[str] = []
     exp_groups: set[str] = set()
+    device_groups: list[dict] = []       # 광고그룹마다 PC · 모바일 노출 설정 (입찰 비율 · 노출 매체)
     landing_group: list[tuple[str, str]] = []   # (페이지 주소, 광고그룹) — 광고비 큰 페이지부터 점검하고, 그 그룹 키워드가 페이지에 있는지 봄
     ads_failed = False
     diagnostics: list[str] = []
@@ -949,6 +985,8 @@ def build_report(api: NaverAds, client: dict, s: Settings, today: dt.date, *,
                 continue
             gname = g.get("name", "")
             group_names[g["nccAdgroupId"]] = (camp_name[c["nccCampaignId"]], gname)
+            if keyword_type:
+                device_groups.append(device_setting(g, camp_name[c["nccCampaignId"]]))
             if g.get("useExpSearch") in (True, 1, "1") or g.get("aiAdsOptIn") in (True, 1, "1"):
                 exp_groups.add(g["nccAdgroupId"])     # 확장 검색 · AI 확장(등록 안 한 검색어에도 광고가 뜸)
             if kind == "daily":
@@ -1250,6 +1288,7 @@ def build_report(api: NaverAds, client: dict, s: Settings, today: dt.date, *,
                      "upRatio": s.up_ratio, "downRatio": s.down_ratio, "step": s.step, "goal": s.goal, "targetRoas": s.target_roas},
         **result,
         "itemCount": len(all_items),
+        **({"deviceSetup": device_summary(device_groups)} if device_groups else {}),
         "items": [it.to_dict() for it in all_items[:TABLE_LIMIT]],
         "campaigns": [c.to_dict() for c in camp_items],
         "daily": daily,
