@@ -4125,6 +4125,35 @@ class FirstClientAudit2Test(unittest.TestCase):
         self.assertNotIn("off", calibrate.RATE_CUT_ACTIONS)
 
 
+class AutopilotStageTest(unittest.TestCase):
+    def test_stage(self):
+        import datetime as dt
+        from run import autopilot_stage
+        on = {"autopilotOnAt": "2026-12-01"}
+        self.assertEqual(autopilot_stage(on, dt.date(2026, 12, 1)), "warm1")
+        self.assertEqual(autopilot_stage(on, dt.date(2026, 12, 14)), "warm14")
+        self.assertEqual(autopilot_stage(on, dt.date(2026, 12, 15)), "start")
+        self.assertEqual(autopilot_stage(on, dt.date(2026, 12, 16)), "")
+        self.assertEqual(autopilot_stage({}, dt.date(2026, 12, 16)), "")
+
+
+class AmbiguousBrandTest(unittest.TestCase):
+    def test_flag_any_client(self):
+        from analyze import Item
+        from collect import ambiguous_brand
+        kws = [Item(level="keyword", id="a", name="투모로우", campaign="C", cost=300000, clk=300, sales=0),
+               Item(level="keyword", id="b", name="투모로우 영화", campaign="C", cost=50000, clk=60, sales=0)]
+        self.assertIsNotNone(ambiguous_brand(kws, "투모로우", None))
+        self.assertIsNone(ambiguous_brand(kws, "투모로우", ["투모로우간판"]))        # 직접 지정했으면 안 띄움
+        ok = [Item(level="keyword", id="a", name="유어팀 간판", campaign="C", cost=300000, clk=300, sales=900000)]
+        self.assertIsNone(ambiguous_brand(ok, "유어팀", None))                       # 상호 검색이 잘 팔리면 정상
+
+    def test_name_collision_terms_are_review_or_junk(self):
+        from insights import JUNK_WORDS
+        for w in ("영화", "다시보기", "줄거리"):
+            self.assertIn(w, JUNK_WORDS)
+
+
 class SplitRowsTest(unittest.TestCase):
     def test_both_shapes(self):
         from naver_api import _split_rows
