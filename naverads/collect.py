@@ -352,6 +352,11 @@ def _extras(api, cid, s, result, daily, camp_name, group_names, product_items, t
         if dev:
             breakdown["device"] = breakdown_rows(scaled(dev), s, "device")
     out["breakdown"] = breakdown
+    # 시간대 · 기기 나눔이 비었으면 네이버가 준 모양을 남김 (키 이름 · 구분값 형식만 — 숫자 값은 _keys 가 형식으로 바꿈)
+    if camp_name and (not breakdown.get("hour") or not breakdown.get("device")):
+        for bdk in ("hh24", "pcMblTp"):
+            first = soft(f"{bdk} 모양", lambda bdk=bdk: api.breakdown_shape(cid, list(camp_name), since, until, bdk)) or []
+            diagnostics.append(f"모양 나눔 {bdk} 첫줄={_keys(first[0]) if first else '없음'}")
     # 키워드마다 클릭이 많은 기기 — 입찰가 예상치(네이버 추정)를 그 기기 기준으로 물어봄 (PC 손님이 많은 키워드를 휴대폰 기준으로 재지 않게)
     top_kw = [it for it in sorted(result["items"], key=lambda i: -i.cost) if it.level == "keyword" and it.bid > 0][:100]
     if top_kw:
