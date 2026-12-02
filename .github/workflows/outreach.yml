@@ -2,6 +2,7 @@ name: 제휴 제안 메일 자동 발송
 
 on:
   schedule:
+    # 주 실행은 구글 Apps Script(triggerDailySend)가 매일 오전 7시에 mode=auto 로 부름. GitHub 예약은 자주 늦거나 건너뛰어서 아래는 예비.
     # GitHub 예약은 가끔 늦거나 건너뛰므로 3번 걸어 둠.
     # 그날 먼저 성공한 1번만 실제로 보내고, 나머지는 "오늘 이미 보냄"으로 건너뜀.
     # 평일(한국 월~금)만. UTC 기준이라 한국 오전 시간은 전날(일~목) 밤.
@@ -11,11 +12,11 @@ on:
   workflow_dispatch:
     inputs:
       mode:
-        description: "send = 실제 발송 / dry-run = 대상만 확인 / test = 보고 주소로 3통(서버 확인용)"
+        description: "send = 실제 발송 / dry-run = 대상만 확인 / test = 보고 주소로 3통(서버 확인용) / auto = 매일 자동 발송(구글 Apps Script 가 오전 7시에 부름)"
         required: true
         default: dry-run
         type: choice
-        options: [dry-run, test, send]
+        options: [dry-run, test, send, auto]
 
 permissions:
   contents: read
@@ -31,7 +32,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 300
     env:
-      MODE: ${{ github.event_name == 'schedule' && 'send' || inputs.mode }}
+      # auto = 구글 Apps Script 가 매일 오전 7시에 깨움. 예약 실행과 똑같이 취급(주말·쉬는 날 건너뜀, 하루 1번)
+      MODE: ${{ (github.event_name == 'schedule' || inputs.mode == 'auto') && 'send' || inputs.mode }}
     steps:
       - name: 오늘 날짜(한국시간)
         id: day
@@ -64,7 +66,7 @@ jobs:
         id: run
         if: steps.done.outputs.cache-hit != 'true'
         env:
-          TRIGGER: ${{ github.event_name }}
+          TRIGGER: ${{ (github.event_name == 'schedule' || inputs.mode == 'auto') && 'schedule' || github.event_name }}
           DAILY_LIMIT: ${{ vars.DAILY_LIMIT }}
           WARMUP_START: ${{ vars.WARMUP_START }}
           SAFETY_OFF: ${{ vars.SAFETY_OFF }}

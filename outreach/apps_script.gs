@@ -255,3 +255,51 @@ function ensureTab_(ss, name, header) {
   }
   return sh;
 }
+
+/* ───────────────────── 매일 오전 7시 자동 발송 깨우기 ───────────────────── */
+// GitHub 예약 실행은 자주 늦거나 건너뛰어서, 구글 시간 트리거가 매일 오전 7시에 GitHub 발송을 직접 실행합니다.
+// 준비: [프로젝트 설정 → 스크립트 속성]에 GITHUB_TOKEN(Actions 읽기·쓰기 권한 토큰)을 넣고, setupDailyTrigger 를 한 번 실행.
+// 주말·쉬는 날은 GitHub 쪽(send.py)에서 알아서 건너뜁니다. 하루에 두 번 보내지도 않습니다.
+
+const GH_REPO = 'tobe2111/revate';
+const GH_WORKFLOW = 'outreach.yml';
+const ALERT_TO = 'urteam.corp@gmail.com';
+
+/** 처음 한 번 실행: 매일 오전 7시(한국시간) 트리거를 만듭니다. 여러 번 실행해도 1개만 남습니다. */
+function setupDailyTrigger() {
+  ScriptApp.getProjectTriggers().forEach(function (t) {
+    if (t.getHandlerFunction() === 'triggerDailySend') ScriptApp.deleteTrigger(t);
+  });
+  ScriptApp.newTrigger('triggerDailySend').timeBased().everyDays(1).atHour(7).nearMinute(0)
+    .inTimezone('Asia/Seoul').create();
+  Logger.log('매일 오전 7시(한국시간) 자동 발송 예약 완료');
+  triggerDailySend_(true);
+}
+
+/** 매일 오전 7시에 자동으로 실행됨 */
+function triggerDailySend() { triggerDailySend_(false); }
+
+function triggerDailySend_(checkOnly) {
+  const token = PropertiesService.getScriptProperties().getProperty('GITHUB_TOKEN');
+  if (!token) throw new Error('스크립트 속성에 GITHUB_TOKEN 이 없습니다.');
+  const base = 'https://api.github.com/repos/' + GH_REPO + '/actions/workflows/' + GH_WORKFLOW;
+  const headers = { Authorization: 'Bearer ' + token, Accept: 'application/vnd.github+json' };
+  if (checkOnly) {
+    const r = UrlFetchApp.fetch(base, { headers: headers, muteHttpExceptions: true });
+    Logger.log('GitHub 연결 확인: ' + r.getResponseCode() + (r.getResponseCode() === 200 ? ' (정상)' : ' ' + r.getContentText().slice(0, 200)));
+    return;
+  }
+  let code = 0, body = '';
+  for (let i = 0; i < 3; i++) {
+    const r = UrlFetchApp.fetch(base + '/dispatches', {
+      method: 'post', headers: headers, contentType: 'application/json', muteHttpExceptions: true,
+      payload: JSON.stringify({ ref: 'main', inputs: { mode: 'auto' } })
+    });
+    code = r.getResponseCode(); body = r.getContentText();
+    if (code === 204) { Logger.log('발송 시작 요청 완료'); return; }
+    Utilities.sleep(30000);
+  }
+  MailApp.sendEmail(ALERT_TO, '[자동발송 시작 실패] GitHub 실행을 깨우지 못했습니다',
+    '오늘 오전 제휴 메일 자동 발송을 시작하지 못했습니다.\n응답: ' + code + ' ' + body.slice(0, 300) +
+    '\n\nGitHub 토큰이 만료됐거나 권한이 없을 수 있습니다. Actions 화면에서 Run workflow(mode: send)로 직접 실행할 수 있습니다.');
+}
