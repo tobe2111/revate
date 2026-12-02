@@ -366,6 +366,22 @@ class ReportTest(unittest.TestCase):
         self.assertEqual(kws, ["텀블러선물", "스텐텀블러"])
         self.assertEqual(self.rep["suggestions"][1]["monthly"], 2005)
 
+    def test_no_margin_hides_provisional_profit(self):
+        from mailer import build_text
+        from run import alimtalk_lines
+        import copy
+        rep = copy.deepcopy(self.rep)
+        rep["mode"] = "profit"
+        rep["settings"]["marginConfirmed"] = False
+        html = build_html(rep, "https://x/r/tok", ["a"])
+        self.assertIn("마진율 입력 전", html)
+        self.assertNotIn("실제 남은 돈", html)
+        self.assertNotIn("손해 중인 광고비", html)
+        self.assertNotIn("실제 남은 돈", build_text(rep, "https://x", ["a"]))
+        self.assertIn("구매 매출", " ".join(alimtalk_lines(rep, ["a"])))
+        rep["settings"]["marginConfirmed"] = True
+        self.assertIn("실제 남은 돈", build_html(rep, "https://x/r/tok", ["a"]))
+
     def test_report_is_json_and_mail_renders(self):
         json.dumps(self.rep, ensure_ascii=False)
         html = build_html(self.rep, "https://x/r/tok", ["첫 줄 <b>", "둘째"])

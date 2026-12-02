@@ -715,7 +715,8 @@ def alimtalk_lines(report: dict, lines: list[str]) -> list[str]:
     """알림톡은 짧게: 이상 신호 → 핵심 숫자 → 코멘트 첫 줄."""
     out = [f"⚠️ {a['title']}" for a in report.get("alerts", [])][:2]
     t = report["totals"]
-    out.append(f"광고비 {t['cost']:,}원" + (f" · 실제 남은 돈 {t['profit']:,}원" if report.get("mode") == "profit"
+    out.append(f"광고비 {t['cost']:,}원" + (f" · 실제 남은 돈 {t['profit']:,}원" if report.get("mode") == "profit" and (report.get("settings") or {}).get("marginConfirmed") is not False
+                                          else f" · 구매 매출 {t['sales']:,}원" if report.get("mode") == "profit"
                                           else f" · 광고 문의 {(report.get('leads') or {}).get('matched', 0):,}건" if report.get("mode") == "leads" else ""))
     out += [l for l in lines if l.strip()][:1]
     return [l[:120] for l in out][:5]

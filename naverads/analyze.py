@@ -37,6 +37,7 @@ class Settings:
     step: float = 0.2          # 증액·감액 추천 폭
     refund: float = 0.0        # 반품·취소로 사라지는 매출 비율 % (스마트스토어 연결 시 자동)
     target_roas: float = 0.0   # 고객이 원하는 목표 ROAS % (실제 ROAS 기준, 0 = 없음 — 손익분기로만 판단)
+    margin_confirmed: bool = True   # 고객에게 마진율을 받았는지 — 아니면 이익 · 손해 금액을 앞에 내세우지 않음
     lead_value: float = 0.0    # 문의 1건 가치(원) — 우리 문의 추적을 쓸 때. 0 = 모름 (문의당 비용으로 키워드끼리 비교)
     conv_basis: str = "purchase"   # all | purchase | purchase_direct (전환 상세 보고서가 있을 때)
     product_margins: dict = field(default_factory=dict)   # 상품명 → 마진 % (마진 계산기에서 가져옴)
@@ -94,6 +95,7 @@ class Settings:
             goal="growth" if d.get("goal") == "growth" else "profit",
             target_roas=f("targetRoas", 0.0, float, 0, 5000),
             lead_value=f("leadValue", 0.0, float, 0, 100_000_000),
+            margin_confirmed=d.get("marginConfirmed", True) is not False,
         )
 
     @property
@@ -442,10 +444,13 @@ def rule_summary(result: dict, s: Settings, label: str = "항목") -> list[str]:
                  f"구매로 인정한 매출 {won(t['sales'])} (ROAS {pct(t['roas'])})."]
     else:
         lines = [f"광고비 {won(t['cost'])}, 네이버 표시 전환매출 {won(t['sales'])} (ROAS {pct(t['roas'])})."]
-    lines.append(
-        f"마진 {s.margin:g}% 기준 광고로 실제 {'남은' if t['profit'] >= 0 else '손해 본'} 돈은 "
-        f"{won(abs(t['profit']))}입니다. (손익분기 ROAS {pct(result['breakEvenRoas'])})"
-    )
+    if s.margin_confirmed:
+        lines.append(
+            f"마진 {s.margin:g}% 기준 광고로 실제 {'남은' if t['profit'] >= 0 else '손해 본'} 돈은 "
+            f"{won(abs(t['profit']))}입니다. (손익분기 ROAS {pct(result['breakEvenRoas'])})"
+        )
+    else:
+        lines.append("마진율을 아직 받지 않아 실제 이익은 계산 전입니다. 마진율을 넣으면 키워드별 이익까지 계산합니다.")
     for v, msg in (("중단 검토", "끄기를 검토할"), ("감액", "입찰가를 낮출"), ("증액", "광고비를 늘릴")):
         group = [it for it in items if it.verdict == v]
         if group:
