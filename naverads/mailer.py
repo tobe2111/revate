@@ -12,6 +12,17 @@ from email.utils import format_datetime, make_msgid
 
 from analyze import pct, won
 
+
+def _no_margin(report: dict) -> bool:
+    """이익 기준 계정인데 마진율을 고객에게 아직 받지 않음 — 임시 마진(기본 25%)으로 낸 이익 · 손해 금액은 내세우지 않음."""
+    return report.get("mode") == "profit" and (report.get("settings") or {}).get("marginConfirmed") is False
+
+
+def _sales_line(report: dict) -> str:
+    t = report["totals"]
+    x = t["sales"] / t["cost"] if t.get("cost") else 0
+    return f"구매 매출 {won(t['sales'])} (광고비의 {x:.1f}배)"
+
 FROM_ADDR = "jiwon@ur-team.com"
 FROM_NAME = "유어팀 광고리포트"
 SMTP_HOST, SMTP_PORT = "smtp.gmail.com", 465
@@ -103,6 +114,7 @@ def build_html(report: dict, link: str, comment_lines: list[str], variant: str =
         f'<div style="font-size:13px;color:#353b44;margin-top:4px">{_e(a["detail"])}</div></div>'
         for a in report.get("alerts", []))
     efficiency = report.get("mode") in ("efficiency", "leads")
+    nm = _no_margin(report)
     li = report.get("leads") if report.get("mode") == "leads" else None
     p = report["period"]
     return f"""<!doctype html><html><body style="margin:0;background:#f4f5f7;font-family:-apple-system,'Apple SD Gothic Neo','Malgun Gothic',sans-serif;color:#0f1216">
@@ -110,20 +122,20 @@ def build_html(report: dict, link: str, comment_lines: list[str], variant: str =
  <div style="background:#ffffff;border:1px solid #dfe3e8;border-radius:4px;padding:28px 24px">
   <div style="font-size:13px;color:#1747e6;font-weight:600">유어팀 {'주간 ' if variant == 'weekly' else ''}광고 리포트</div>
   <h1 style="font-size:21px;font-weight:600;letter-spacing:-0.02em;margin:6px 0 4px">{_e(report['client']['name'])} 님 네이버 광고 현황</h1>
-  <div style="font-size:12px;color:#646b75">{p['since']} ~ {p['until']} ({p['days']}일) · 마진 {report['settings']['margin']:g}% 기준</div>
+  <div style="font-size:12px;color:#646b75">{p['since']} ~ {p['until']} ({p['days']}일) · {'마진율 입력 전' if nm else f"마진 {report['settings']['margin']:g}% 기준"}</div>
   <table style="width:100%;border-spacing:8px;margin:16px -8px 0"><tr>
    {_kpi('어제 광고비', won(y['cost']), f"클릭 {y['clk']:,}회 · 전환매출 {won(y['sales'])}")}
-   {_kpi(f"{p['days']}일 광고비", won(t['cost']), f"클릭당 {won(t['cost'] / t['clk'] if t['clk'] else 0)}") if efficiency else _kpi(f"{p['days']}일 실제 남은 돈", won(t['profit']), f"광고비 {won(t['cost'])}", prof_color)}
+   {_kpi(f"{p['days']}일 광고비", won(t['cost']), f"클릭당 {won(t['cost'] / t['clk'] if t['clk'] else 0)}") if efficiency else _kpi(f"{p['days']}일 광고로 생긴 구매 매출", won(t['sales']), f"광고비 {won(t['cost'])} · 마진율을 넣으면 이익 계산") if nm else _kpi(f"{p['days']}일 실제 남은 돈", won(t['profit']), f"광고비 {won(t['cost'])}", prof_color)}
   </tr><tr>
    {_kpi('광고로 온 문의', f"{li['matched']:,}건", f"문의 1건에 {won(li['cpl'])} (전화 · 카톡 · 신청)") if li else _kpi('전환 추적', '설정 안 됨', '이익 계산 불가 · 효율로만 판단', '#d97706') if efficiency else _kpi('네이버 표시 ROAS', pct((report.get('naverShown') or t)['roas']), f"전환매출 {won((report.get('naverShown') or t)['sales'])}")}
-   {_kpi('아낄 수 있는 돈', '약 ' + won(report['saving']), '비싼 클릭 입찰가를 낮추면') if efficiency else _kpi('손해 중인 광고비', won(report['lossCost']), f"아낄 수 있는 돈 약 {won(report['saving'])}", '#dc2626' if report['lossCost'] else '#0f172a')}
+   {_kpi('아낄 수 있는 돈', '약 ' + won(report['saving']), '비싼 클릭 입찰가를 낮추면') if efficiency or nm else _kpi('손해 중인 광고비', won(report['lossCost']), f"아낄 수 있는 돈 약 {won(report['saving'])}", '#dc2626' if report['lossCost'] else '#0f172a')}
   </tr></table>
   {f'<div style="margin-top:16px">{alerts}</div>' if alerts else ''}
   {(f'<div style="margin-top:16px;padding:12px 14px;border-radius:4px;background:#eef2fd;font-size:13px;color:#0f36b8">'
     f'📝 지난 30일 문의 중 <b>{report["leads"]["unmarked"]:,}건</b>이 아직 계약 여부가 표시되지 않았습니다. '
     f'리포트의 "최근 문의"에서 <b>계약됨 / 아님</b>을 눌러 주시면, 계약이 나는 키워드에 광고비를 더 쓰도록 판단합니다.</div>')
    if (report.get("leads") or {}).get("askMark") else ''}
-  {('<h2 style="font-size:15px;font-weight:600;margin:20px 0 0">📊 지난주와 비교</h2>' + compare_table(report["weekly"]["this"], report["weekly"]["prev"], "이번 주(최근 7일)", "지난주", efficiency)) if variant == "weekly" and report.get("weekly") else ''}
+  {('<h2 style="font-size:15px;font-weight:600;margin:20px 0 0">📊 지난주와 비교</h2>' + compare_table(report["weekly"]["this"], report["weekly"]["prev"], "이번 주(최근 7일)", "지난주", efficiency or nm)) if variant == "weekly" and report.get("weekly") else ''}
   <h2 style="font-size:15px;font-weight:600;margin:20px 0 8px">💡 오늘의 코멘트</h2>
   <div style="font-size:14px;line-height:1.7;color:#334155">{comment}</div>
   {f'<h2 style="font-size:15px;font-weight:600;margin:20px 0 4px">{"이번에 할 일 (효과 큰 순)" if plan else "추천 조치"}</h2><table style="width:100%;border-collapse:collapse;font-size:13px">{rows}</table>' if rows else ''}
@@ -137,7 +149,8 @@ def build_html(report: dict, link: str, comment_lines: list[str], variant: str =
 
 def build_monthly_html(report: dict, link: str) -> str:
     t, pm = report["totals"], report.get("prevMonth") or {}
-    efficiency = report.get("mode") in ("efficiency", "leads")
+    nm = _no_margin(report)
+    efficiency = report.get("mode") in ("efficiency", "leads") or nm   # 마진율 입력 전이면 이익 칸을 비움
     li = report.get("leads") or {}
     this = {"cost": t["cost"], "clk": t["clk"], "sales": t["sales"], "profit": t["profit"]}
     y, m = report["month"].split("-")
@@ -151,7 +164,7 @@ def build_monthly_html(report: dict, link: str) -> str:
 <div style="max-width:600px;margin:0 auto;padding:24px 12px"><div style="background:#ffffff;border:1px solid #dfe3e8;border-radius:4px;padding:28px 24px">
  <div style="font-size:13px;color:#1747e6;font-weight:600">유어팀 월간 광고 보고서</div>
  <h1 style="font-size:21px;font-weight:600;letter-spacing:-0.02em;margin:6px 0 4px">{_e(report['client']['name'])} 님 {int(y)}년 {int(m)}월 네이버 광고 결산</h1>
- <div style="font-size:12px;color:#646b75">{report['period']['since']} ~ {report['period']['until']} · 마진 {report['settings']['margin']:g}% 기준</div>
+ <div style="font-size:12px;color:#646b75">{report['period']['since']} ~ {report['period']['until']} · {'마진율 입력 전' if nm else f"마진 {report['settings']['margin']:g}% 기준"}</div>
  {(f'<div style="margin-top:16px;padding:14px 16px;border-radius:4px;background:#eef2fd;color:#0f36b8">'
     f'<div style="font-weight:600;font-size:14px">유어팀 운영 전과 비교 (하루 평균)</div>'
     + "".join(f'<div style="font-size:14px;margin-top:4px">· {_e(l)}</div>' for l in report["proof"])
@@ -173,7 +186,7 @@ def build_monthly_text(report: dict, link: str) -> str:
     t = report["totals"]
     return (f"[유어팀 월간 광고 보고서] {report['client']['name']} 님 {report['month']}\n"
             f"광고비 {won(t['cost'])} / 전환매출 {won(t['sales'])}"
-            + ("" if report.get("mode") in ("efficiency", "leads") else f" / 실제 남은 돈 {won(t['profit'])}")
+            + ("" if report.get("mode") in ("efficiency", "leads") else f" / {_sales_line(report)}" if _no_margin(report) else f" / 실제 남은 돈 {won(t['profit'])}")
             + (f" / 광고로 온 문의 {report['leads']['matched']:,}건" if report.get("leads") else "")
             + f"\n\n월간 보고서(PDF 저장): <{link}>\n")
 
@@ -186,7 +199,7 @@ def build_text(report: dict, link: str, comment_lines: list[str]) -> str:
         f"[유어팀 광고 리포트] {report['client']['name']} 님", *alert_lines,
         f"기간 {report['period']['since']} ~ {report['period']['until']}",
         f"광고비 {won(t['cost'])}" + (f" / 광고로 온 문의 {report['leads']['matched']:,}건" if report.get("mode") == "leads" and report.get("leads")
-                                     else "" if report.get("mode") == "efficiency" else f" / 실제 남은 돈 {won(t['profit'])}"),
+                                     else "" if report.get("mode") == "efficiency" else f" / {_sales_line(report)}" if _no_margin(report) else f" / 실제 남은 돈 {won(t['profit'])}"),
         "", *[plain_text(l) for l in comment_lines], "", f"전체 대시보드: <{link}>", "",
     ])
 
