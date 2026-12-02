@@ -375,6 +375,7 @@ class ReportTest(unittest.TestCase):
         rep["settings"]["marginConfirmed"] = False
         html = build_html(rep, "https://x/r/tok", ["a"])
         self.assertIn("마진율 입력 전", html)
+        self.assertIn("숫자 하나만 넣으면", html)
         self.assertNotIn("실제 남은 돈", html)
         self.assertNotIn("손해 중인 광고비", html)
         self.assertNotIn("실제 남은 돈", build_text(rep, "https://x", ["a"]))
