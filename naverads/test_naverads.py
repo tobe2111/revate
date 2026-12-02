@@ -4020,6 +4020,41 @@ class MarginUnconfirmedTest(unittest.TestCase):
         self.assertEqual(judge(it, s), "중단 검토")      # 하나도 안 팔리면 마진과 상관없음
 
 
+class BaselineModeTest(unittest.TestCase):
+    """마진율을 모르는 고객 — 시작 전 실제 ROAS 를 기준선으로 판단"""
+    def _it(self, real, cost=100000, clk=60):
+        from analyze import Item
+        it = Item(level="keyword", id="k", name="가나", campaign="C", cost=cost, clk=clk, sales=real)
+        return it
+
+    def test_settings_use_baseline_as_breakeven(self):
+        from analyze import Settings
+        s = Settings.from_dict({"margin": 25, "marginConfirmed": False, "marginUnknown": True, "baselineRoas": 400})
+        self.assertEqual(s.baseline_roas, 400)
+        self.assertAlmostEqual(s.margin, 25.0)
+        s = Settings.from_dict({"margin": 25, "marginConfirmed": False, "marginUnknown": True, "baselineRoas": 250})
+        self.assertAlmostEqual(s.margin, 40.0)
+        # 마진을 확인했으면 기준선은 쓰지 않음 · 기준선이 너무 낮으면 쓰지 않음
+        self.assertEqual(Settings.from_dict({"margin": 30, "marginConfirmed": True, "marginUnknown": True, "baselineRoas": 250}).baseline_roas, 0)
+        self.assertEqual(Settings.from_dict({"marginConfirmed": False, "marginUnknown": True, "baselineRoas": 10}).baseline_roas, 0)
+
+    def test_judge_against_baseline(self):
+        from analyze import Settings, evaluate
+        s = Settings.from_dict({"minClicks": 20, "marginConfirmed": False, "marginUnknown": True, "baselineRoas": 300})
+        self.assertEqual(evaluate(self._it(600000), s).verdict, "증액")     # 기준선의 2배
+        self.assertEqual(evaluate(self._it(320000), s).verdict, "유지")     # 기준선 근처
+        self.assertEqual(evaluate(self._it(150000), s).verdict, "감액")     # 기준선의 절반 — 팔리긴 하니 끄지 않고 낮춤
+        self.assertEqual(evaluate(self._it(0), s).verdict, "중단 검토")     # 클릭 충분한데 하나도 안 팔림
+
+    def test_summary_mentions_baseline_not_profit(self):
+        from analyze import Settings, Item, analyze, rule_summary
+        s = Settings.from_dict({"minClicks": 20, "marginConfirmed": False, "marginUnknown": True, "baselineRoas": 300})
+        res = analyze([Item(level="keyword", id="k", name="가나", campaign="C", cost=100000, clk=60, sales=400000)], s)
+        txt = " ".join(rule_summary(res, s))
+        self.assertIn("기준선", txt)
+        self.assertNotIn("남은 돈은", txt)
+
+
 class SplitRowsTest(unittest.TestCase):
     def test_both_shapes(self):
         from naver_api import _split_rows
