@@ -397,10 +397,10 @@ def main() -> None:
                 if auto_line:
                     lines = [auto_line] + list(lines)
             if stage == "start":
-                lines = ["🚀 오늘부터 AI 마케터가 추천만 하던 2주를 마치고 실제로 광고를 손보기 시작합니다. "
+                lines = ["🚀 오늘부터 AI 마케터가 손해 줄이기만 하던 2주를 마치고, 잘 되는 광고에 광고비를 더 싣는 일도 시작합니다. "
                          "바꾼 것은 모두 리포트의 조치 기록에 남고 버튼 하나로 되돌릴 수 있습니다."] + list(lines)
             elif stage.startswith("warm"):
-                lines = [f"자동 운영 준비 중 ({stage[4:]}일째 / 14일) — 이 기간엔 추천만 하고 광고는 바꾸지 않습니다."] + list(lines)
+                lines = [f"자동 운영 첫 2주 ({stage[4:]}일째 / 14일) — 이 기간엔 손해 나는 광고를 줄이는 일만 하고, 광고비를 늘리는 조치는 하지 않습니다."] + list(lines)
             if today.weekday() == 0:                               # 월요일: 주간 마케터 보고를 맨 위에
                 wk = weekly_lines(acts, client["id"], today, report.get("mode") or "profit")
                 if wk:
@@ -681,7 +681,7 @@ AUTOPILOT_WARMUP_DAYS = 14   # 홈페이지(ads.js)의 AUTOPILOT_WARMUP_DAYS 와
 
 
 def autopilot_stage(conf: dict, today: dt.date) -> str:
-    """자동 운영을 켠 날부터 며칠째인지: 'warmN'(추천만, N일째) · 'start'(오늘부터 실제 적용) · ''(그 뒤 · 모름)."""
+    """자동 운영을 켠 날부터 며칠째인지: 'warmN'(손해 줄이기만, N일째) · 'start'(오늘부터 실제 적용) · ''(그 뒤 · 모름)."""
     try:
         on = dt.date.fromisoformat(str(conf.get("autopilotOnAt") or "")[:10])
     except ValueError:

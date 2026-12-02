@@ -88,7 +88,7 @@ def make_market(rng: random.Random) -> list[Kw]:
     n = 0
     for c in range(3):
         camp = f"cmp-{c}"
-        for g in range(3):
+        for g in range(ABLATE.get("groups", 3)):    # 실험용: 광고그룹 수를 늘려 큰 계정 흉내
             grp = f"grp-{c}-{g}"
             for _ in range(rng.randint(3, 6)):
                 n += 1
@@ -268,6 +268,12 @@ def apply_report(kws: list[Kw], rep: dict) -> int:
                 down += d
             kept.append(it)
         items = kept
+    stop_cap = ABLATE.get("stop_cap")    # 홈페이지 자동 운영: 한 주에 끄는 손해 키워드 수 한도 (None = 없음)
+    if stop_cap is not None:
+        stops = sorted((i for i in items if i["verdict"] == "중단 검토"), key=lambda i: i.get("profit") or 0)[stop_cap:]
+        drop = {id(i) for i in stops}
+        items = [i for i in items if id(i) not in drop]
+    step_cap = ABLATE.get("step_cap")    # 홈페이지 자동 운영: 입찰가 한 번에 바꾸는 폭 한도 (예: 0.3 = ±30%)
     for it in items:
         k = by.get(it["id"])
         if not k:
@@ -276,7 +282,10 @@ def apply_report(kws: list[Kw], rep: dict) -> int:
             k.paused = True
             n += 1
         elif it["verdict"] in ("증액", "감액") and it.get("suggestedBid"):
-            k.bid = it["suggestedBid"]
+            nb = it["suggestedBid"]
+            if step_cap:
+                nb = min(max(nb, math.ceil(k.bid * (1 - step_cap) / 10) * 10), math.floor(k.bid * (1 + step_cap) / 10) * 10)
+            k.bid = max(70, nb)
             n += 1
         elif it["verdict"] in ("증액", "감액"):
             k.bid = max(70, round(k.bid * (1.2 if it["verdict"] == "증액" else 0.8) / 10) * 10)
@@ -340,11 +349,18 @@ def run(seed: int, mode: str) -> dict:
         saved_upc = _an.MIN_UP_CONV
         if mode == "ours" and "min_up_conv" in ABLATE:
             _an.MIN_UP_CONV = ABLATE["min_up_conv"]
+        import importlib
+        saved_patch = []
+        for key, val in (ABLATE.get("patch") or {}).items() if mode == "ours" else ():   # {"analyze.NO_RAISE_ON_LOSS": False}
+            mod, attr = key.split(".")
+            m = importlib.import_module(mod)
+            saved_patch.append((m, attr, getattr(m, attr)))
+            setattr(m, attr, val)
         for i in range(DAYS):
             day = START + dt.timedelta(days=i)
             simulate_day(kws, day, sim_rng)
             nxt = day + dt.timedelta(days=1)
-            if mode in ("ours", "simple") and nxt.weekday() == 0 and i >= 13:
+            if mode in ("ours", "simple") and nxt.weekday() == 0 and i >= ABLATE.get("start_day", 13):   # start_day: 자동 운영 시작을 늦춘 날 (켠 뒤 지켜보기 기간 흉내)
                 conf = {"margin": MARGIN * 100}
                 if mode == "simple" or (mode == "ours" and ABLATE.get("basis") == "all"):
                     conf["convBasis"] = "all"
@@ -357,12 +373,16 @@ def run(seed: int, mode: str) -> dict:
                     a = decision_accuracy(kws, rep)
                     for key in acc:
                         acc[key] += a[key]
+                if i < ABLATE.get("up_start_day", 0):          # 실험용: 이 날 전에는 줄이는 조치만 (늘리는 조치는 지켜보기)
+                    rep = {**rep, "items": [it for it in rep["items"] if it["verdict"] != "증액"]}
                 applied += apply_report(kws, rep)
     finally:
         collect.LAG_DAYS = saved_lag
         collect.LAG_MODE = saved_mode
         _opt.MAX_BID_OPT = saved_max
         _an.MIN_UP_CONV = saved_upc
+        for m, attr, val in saved_patch:
+            setattr(m, attr, val)
     res = true_profit(kws, START + dt.timedelta(days=WARMUP))
     res.update(acc)
     res["applied"] = applied
