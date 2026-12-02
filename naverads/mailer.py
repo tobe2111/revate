@@ -131,6 +131,9 @@ def build_html(report: dict, link: str, comment_lines: list[str], variant: str =
    {_kpi('아낄 수 있는 돈', '약 ' + won(report['saving']), '비싼 클릭 입찰가를 낮추면') if efficiency or nm else _kpi('손해 중인 광고비', won(report['lossCost']), f"아낄 수 있는 돈 약 {won(report['saving'])}", '#dc2626' if report['lossCost'] else '#0f172a')}
   </tr></table>
   {f'<div style="margin-top:16px">{alerts}</div>' if alerts else ''}
+  {(f'<div style="margin-top:16px;padding:12px 14px;border-radius:4px;background:#fffbeb;border-left:3px solid #d08a00;font-size:13px;color:#78350f">'
+    f'마진율(팔고 나서 실제로 남는 비율)을 넣어 주시면 광고로 실제 얼마가 남는지까지 계산해 드립니다. '
+    f'<a href="{_e(link)}" style="color:#78350f;font-weight:600">리포트 화면</a> 위쪽 칸에 숫자 하나만 넣으면 됩니다.</div>') if nm else ''}
   {(f'<div style="margin-top:16px;padding:12px 14px;border-radius:4px;background:#eef2fd;font-size:13px;color:#0f36b8">'
     f'📝 지난 30일 문의 중 <b>{report["leads"]["unmarked"]:,}건</b>이 아직 계약 여부가 표시되지 않았습니다. '
     f'리포트의 "최근 문의"에서 <b>계약됨 / 아님</b>을 눌러 주시면, 계약이 나는 키워드에 광고비를 더 쓰도록 판단합니다.</div>')
