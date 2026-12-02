@@ -114,7 +114,8 @@ def optimize_bids(api, cid: str, items: list[Item], s: Settings, diagnostics: li
         it.extra["maxCpc"] = round(vpc)
         grow = s.growth or leads
         if (KEEP_AT_BEST and best["bid"] == cur["bid"] and abs(cur["bid"] - it.bid) / it.bid < 0.05 and not grow
-                and it.verdict in ("증액", "감액") and it.suggested_bid and it.profit >= 0):
+                and it.verdict in ("증액", "감액") and it.suggested_bid and it.profit >= 0
+                and not (s.target_roas and it.real_roas < s.target_roas / 100 * 0.9)):   # 고객 목표 ROAS 로 낮추는 중이면 그대로
             # 네이버 예상치로 보면 지금 입찰가가 이미 가장 남음 — 앞 단계의 대략 규칙(목표 클릭 단가 등)이 낸 추천은 거둠
             set_verdict(it, "유지", s, f"네이버 예상치로 보면 지금 입찰가가 가장 남음 (손익분기 클릭 단가 {won(vpc)})")
             it.suggested_bid = 0
@@ -704,6 +705,7 @@ def extension_audit(api, cid: str, items: list[Item]) -> list[dict]:
             by.setdefault(it.adgroup_id, [it.adgroup, 0.0])[1] += it.cost
     big = sorted(((gid, n, c) for gid, (n, c) in by.items() if c / total >= EXT_MIN_SHARE), key=lambda x: -x[2])[:EXT_CHECK_GROUPS]
     none, thin = [], []
+    has_promo: set[str] = set()
     for gid, name, cost in big:
         try:
             exts = api.ad_extensions(cid, gid)
@@ -711,6 +713,8 @@ def extension_audit(api, cid: str, items: list[Item]) -> list[dict]:
             continue
         kinds = {str(e.get("type", "")).upper() for e in exts if isinstance(e, dict) and str(e.get("status", "")).upper() != "DELETED"}
         (none if not kinds else thin if len(kinds) == 1 else []).append((name, cost))
+        if "PROMOTION" in kinds:
+            has_promo.add(name)            # 홍보문구 초안(AI)은 이미 홍보문구가 있는 그룹엔 만들지 않음 (홈페이지가 매주 헛시도하지 않게)
     out = []
     if none:
         out.append({"type": "structure", "groups": [n for n, _ in none], "title": f"확장소재가 하나도 없는 광고그룹 {len(none)}개",
@@ -718,7 +722,7 @@ def extension_audit(api, cid: str, items: list[Item]) -> list[dict]:
                               "같은 순위에서도 더 많이 눌리고, 품질지수가 올라 클릭 단가가 내려갑니다. 예) "
                               + ", ".join(n for n, _ in none[:5])})
     if thin:
-        out.append({"type": "structure", "groups": [n for n, _ in thin], "title": f"확장소재가 한 종류뿐인 광고그룹 {len(thin)}개",
+        out.append({"type": "structure", "groups": [n for n, _ in thin if n not in has_promo], "title": f"확장소재가 한 종류뿐인 광고그룹 {len(thin)}개",
                     "detail": "2~3종류(예: 파워링크 이미지 + 서브링크 + 홍보문구)를 함께 쓰면 노출 면적이 커집니다. 예) "
                               + ", ".join(n for n, _ in thin[:5])})
     return out
