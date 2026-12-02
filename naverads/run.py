@@ -391,10 +391,16 @@ def main() -> None:
             dash.put_report(client["id"], report)
             auto_line = ""
             # 자동 운영(마케터 모드) — 실제 발송 때만(test 는 계정을 안 바꿈). '다시 보내기'(resend)는 메일만 다시 — 계정은 또 바꾸지 않음
+            stage = autopilot_stage(conf, today) if conf.get("autopilot") else ""
             if mode == "send" and conf.get("autopilot") and not force:
                 auto_line = run_autopilot(dash, client["id"])
                 if auto_line:
                     lines = [auto_line] + list(lines)
+            if stage == "start":
+                lines = ["🚀 오늘부터 AI 마케터가 추천만 하던 2주를 마치고 실제로 광고를 손보기 시작합니다. "
+                         "바꾼 것은 모두 리포트의 조치 기록에 남고 버튼 하나로 되돌릴 수 있습니다."] + list(lines)
+            elif stage.startswith("warm"):
+                lines = [f"자동 운영 준비 중 ({stage[4:]}일째 / 14일) — 이 기간엔 추천만 하고 광고는 바꾸지 않습니다."] + list(lines)
             if today.weekday() == 0:                               # 월요일: 주간 마케터 보고를 맨 위에
                 wk = weekly_lines(acts, client["id"], today, report.get("mode") or "profit")
                 if wk:
@@ -449,7 +455,7 @@ def main() -> None:
                 if "실패" in mnote:
                     failed_partial += 1
             # 운영사 요약 메일에 자동 운영이 한 일을 그대로 (개수 · 종류만 — 고객 이름 · 키워드는 넣지 않음). 첫 고객부터 매일 아침 눈으로 확인
-            results.append(f"{n}번째: 대시보드 갱신 · {note}" + (f" · {auto_line.split(' 대시보드의')[0]}" if auto_line else "")
+            results.append(f"{n}번째: 대시보드 갱신 · {note}" + (" · 🚀 오늘부터 자동 운영 실제 적용 시작 — 첫 주는 조치 기록을 같이 봐 주세요" if stage == "start" else "") + (f" · {auto_line.split(' 대시보드의')[0]}" if auto_line else "")
                            + (f" · 이상 신호 {alert_n}건" if alert_n else "")
                            + (" · 전환 추적 없음" if report.get("mode") == "efficiency" else " · 문의 기준" if report.get("mode") == "leads" else ""))
         except Exception as e:  # 한 고객 실패가 전체를 멈추지 않게
@@ -669,6 +675,21 @@ def weekly_lines(acts: list[dict], cid: str, today: dt.date, mode: str = "profit
             out.append(f"[주간 보고] 효과를 잰 항목 {len(measured)}개: 하루 광고비 "
                        + (f"{won(saved)} 절약 (한 달이면 약 {won(saved * 30)})" if saved > 0 else f"{won(-saved)} 늘어남 (클릭을 더 받으려 올린 몫)"))
     return out
+
+
+AUTOPILOT_WARMUP_DAYS = 14   # 홈페이지(ads.js)의 AUTOPILOT_WARMUP_DAYS 와 같게
+
+
+def autopilot_stage(conf: dict, today: dt.date) -> str:
+    """자동 운영을 켠 날부터 며칠째인지: 'warmN'(추천만, N일째) · 'start'(오늘부터 실제 적용) · ''(그 뒤 · 모름)."""
+    try:
+        on = dt.date.fromisoformat(str(conf.get("autopilotOnAt") or "")[:10])
+    except ValueError:
+        return ""
+    d = (today - on).days
+    if 0 <= d < AUTOPILOT_WARMUP_DAYS:
+        return f"warm{d + 1}"
+    return "start" if d == AUTOPILOT_WARMUP_DAYS else ""
 
 
 AUTOPILOT_TASKS = (("undo", "역효과 난 조치 되돌림"), ("bids", "입찰가 조정"), ("abtest", "진 광고 문구 끔"),

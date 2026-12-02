@@ -543,6 +543,10 @@ def _extras(api, cid, s, result, daily, camp_name, group_names, product_items, t
     # 이익이 가장 큰 입찰가 (네이버 입찰가별 예상 성과)
     # 문의 기준(leads) 계정도 입찰가 최적화 — 클릭 1번의 값 = 그 키워드의 문의율 × 계정 평균 문의당 비용(가상의 문의 가치)
     mark_brand(result["items"], brand, s.brand_terms)
+    amb = ambiguous_brand(result["items"], brand, s.brand_terms)
+    if amb:
+        insights.append(amb)
+        out["brandAmbiguous"] = True
     if profit_mode or result["mode"] == "leads":
         soft("입찰가 최적화", lambda: optimize_bids(api, cid, result["items"], s, diagnostics, leads=result["mode"] == "leads"))
     elif result["mode"] == "efficiency":
@@ -770,6 +774,26 @@ def expansion_audit(terms: list[dict], items, exp_groups: set[str], group_names:
 
 
 BRAND_RELEASE_CLICKS = 100   # 업체명이 든 키워드라도 클릭을 이만큼 받고 매출 · 문의가 0이면 보호하지 않음 (상호가 흔한 말 · 작품명일 때)
+
+
+def ambiguous_brand(items, brand: str, terms: list | None) -> dict | None:
+    """상호가 흔한 말 · 작품명과 겹치는지: 운영사가 업체명 키워드를 직접 지정하지 않았는데, 상호가 든 키워드가
+    클릭을 많이 받고도 매출 · 문의가 거의 없으면 — 다른 뜻으로 찾는 사람이 누르고 있을 가능성. 모든 업체에 똑같이 적용."""
+    if terms is not None:
+        return None
+    b = "".join(ch for ch in str(brand or "").lower() if ch.isalnum())
+    if len(b) < 2:
+        return None
+    hits = [it for it in items if it.level == "keyword" and b in it.name.replace(" ", "").lower()]
+    clk = sum(it.clk for it in hits)
+    sold = sum(1 for it in hits if it.real > 0 or it.sales > 0 or (it.extra.get("leads") or 0) > 0)
+    cost = sum(it.cost for it in hits)
+    if clk < 50 or sold > max(0, len(hits) // 4):
+        return None
+    return {"type": "brand", "title": "업체명이 흔한 말이거나 다른 뜻과 겹칠 수 있음",
+            "detail": f"업체명이 든 키워드 {len(hits)}개가 클릭 {round(clk):,}번(광고비 {round(cost):,}원)을 받았는데 매출 · 문의가 거의 없습니다. "
+                      "업체명을 다른 뜻(작품 · 노래 · 일반 단어)으로 찾는 사람이 누르고 있을 수 있습니다. 운영 콘솔의 '업체명 키워드'에 "
+                      "진짜 상호 검색어(예: 상호 + 업종 · 지역)만 적어 주시면, 그것만 보호하고 나머지는 성과대로 판단합니다."}
 
 
 def mark_brand(items, brand: str, terms: list | None = None) -> None:
