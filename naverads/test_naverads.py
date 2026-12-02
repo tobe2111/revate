@@ -4004,3 +4004,16 @@ class PlanStepsTest(unittest.TestCase):
         self.assertIn("광고그룹 'G'", p["down:k"]["where"])
         self.assertIn("끄지는 마세요", p["shopdown:nad-1"]["caution"])
         self.assertIn("10~20% 높게", p["shopup:nad-2"]["steps"])
+
+
+class MarginUnconfirmedTest(unittest.TestCase):
+    def test_selling_keyword_is_not_stopped_before_margin(self):
+        from analyze import Settings, Item, judge
+        s = Settings.from_dict({"margin": 25, "minClicks": 20, "marginConfirmed": False})
+        it = Item(level="keyword", id="k", name="가나", campaign="C", cost=100000, clk=60, sales=100000)
+        it.real = 100000; it.real_roas = 1.0; it.be = 4.0
+        self.assertEqual(judge(it, s), "감액")
+        s2 = Settings.from_dict({"margin": 25, "minClicks": 20})
+        self.assertEqual(judge(it, s2), "중단 검토")
+        it.real = 0
+        self.assertEqual(judge(it, s), "중단 검토")      # 하나도 안 팔리면 마진과 상관없음
