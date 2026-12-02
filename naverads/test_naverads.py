@@ -4154,6 +4154,16 @@ class AmbiguousBrandTest(unittest.TestCase):
             self.assertIn(w, JUNK_WORDS)
 
 
+class AutoBrakeLineTest(unittest.TestCase):
+    def test_brake_message_reaches_mail(self):
+        from run import run_autopilot
+        class D:
+            def call(self, m, p):
+                return {"ok": True, "skipped": "자동 브레이크: 최근 3일 하루 광고비가 늘어 오늘은 바꾸지 않음", "done": []} if p.endswith("/bids") else {"ok": True, "done": []}
+        line = run_autopilot(D(), "1")
+        self.assertIn("자동 브레이크", line)
+
+
 class SplitRowsTest(unittest.TestCase):
     def test_both_shapes(self):
         from naver_api import _split_rows

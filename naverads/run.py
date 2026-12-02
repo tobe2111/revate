@@ -720,6 +720,9 @@ def run_autopilot(dash, cid: str) -> str:
                 break
             if r.get("skipped") and "이상 신호" in str(r["skipped"]):
                 return "자동 운영: 오늘은 이상 신호가 있어 아무것도 바꾸지 않았습니다."
+            if r.get("skipped") and str(r["skipped"]).startswith("자동 브레이크"):
+                log("  자동 운영: 자동 브레이크 (광고비 급증)")
+                return "⛔ " + str(r["skipped"])
             n += len(r.get("done") or [])
             held_names |= {str(x.get("name")) for x in r.get("skipped") or [] if isinstance(x, dict) and x.get("guard")}
             if not (r.get("remaining") and r.get("done")):
