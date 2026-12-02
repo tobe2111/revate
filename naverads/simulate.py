@@ -234,7 +234,41 @@ class SimAPI(NaverAds):
 def apply_report(kws: list[Kw], rep: dict) -> int:
     by = {k.id: k for k in kws}
     n = 0
-    for it in rep["items"]:
+    items = rep["items"]
+    guard = ABLATE.get("guard")          # 홈페이지 자동 운영의 주간 광고비 한도(±비율) 흉내 — None 이면 없음
+    if guard:
+        days = max(1, rep.get("period", {}).get("days", 14))
+        base = sum(i["cost"] for i in items) / days
+        up_x = ABLATE.get("up_factor", 1.3)
+        up = down = 0.0
+        kept = []
+        for it in sorted(items, key=lambda i: -i["cost"]):
+            k = by.get(it["id"])
+            if not k:
+                continue
+            c = it["cost"] / days
+            if it["verdict"] == "중단 검토":
+                d = -c
+            elif it["verdict"] in ("증액", "감액"):
+                nb = it.get("suggestedBid") or k.bid * (1.2 if it["verdict"] == "증액" else 0.8)
+                d = c * (nb / k.bid - 1) if k.bid else 0
+                if d > 0:
+                    d = max(d * up_x, 500)
+            else:
+                kept.append(it)
+                continue
+            if d > 0 and up + d > base * guard:
+                continue
+            gd = ABLATE.get("guard_down")                 # 줄이는 쪽 한도 — 실제 운영과 같이 기본 없음 (숫자를 주면 그 폭)
+            if d < 0 and gd is not None and -(down + d) > base * gd:
+                continue
+            if d > 0:
+                up += d
+            else:
+                down += d
+            kept.append(it)
+        items = kept
+    for it in items:
         k = by.get(it["id"])
         if not k:
             continue
@@ -302,6 +336,10 @@ def run(seed: int, mode: str) -> dict:
         saved_max = _opt.MAX_BID_OPT
         if mode in ("ours", "simple") and ABLATE.get("optimizer") is False:
             _opt.MAX_BID_OPT = 0
+        import analyze as _an
+        saved_upc = _an.MIN_UP_CONV
+        if mode == "ours" and "min_up_conv" in ABLATE:
+            _an.MIN_UP_CONV = ABLATE["min_up_conv"]
         for i in range(DAYS):
             day = START + dt.timedelta(days=i)
             simulate_day(kws, day, sim_rng)
@@ -324,6 +362,7 @@ def run(seed: int, mode: str) -> dict:
         collect.LAG_DAYS = saved_lag
         collect.LAG_MODE = saved_mode
         _opt.MAX_BID_OPT = saved_max
+        _an.MIN_UP_CONV = saved_upc
     res = true_profit(kws, START + dt.timedelta(days=WARMUP))
     res.update(acc)
     res["applied"] = applied
