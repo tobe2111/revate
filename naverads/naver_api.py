@@ -48,6 +48,24 @@ def signature(secret: str, timestamp: str, method: str, uri: str) -> str:
     return base64.b64encode(hmac.new(secret.encode(), msg, hashlib.sha256).digest()).decode()
 
 
+def _split_rows(row: dict, breakdown: str) -> list[tuple[str, dict]]:
+    """통계 한 줄을 (구분값, 숫자 묶음) 목록으로. 네이버 응답 모양이 여럿이라 다 받음:
+      (가) breakdowns/breakdown: [{name|key|value|<구분명>: 값, impCnt..}]
+      (나) 줄에 구분값 칸이 바로 있음 (예: "hh24": "13", "pcMblTp": "M")"""
+    subs = row.get("breakdowns") or row.get("breakdown")
+    out = []
+    if isinstance(subs, list):
+        for sub in subs:
+            if not isinstance(sub, dict):
+                continue
+            key = next((sub[k] for k in ("name", "key", "value", breakdown) if sub.get(k) not in (None, "")), None)
+            if key is not None:
+                out.append((str(key), sub))
+    elif row.get(breakdown) not in (None, ""):
+        out.append((str(row[breakdown]), row))
+    return out
+
+
 class NaverAds:
     def __init__(self, api_key: str, secret: str, manager_id: str, *, min_interval: float = 0.12,
                  opener=None):
@@ -275,12 +293,8 @@ class NaverAds:
         for i in range(0, len(ids), chunk):
             for row in self._stats_rows(cid, ids[i:i + chunk], fields=fields, timeRange={"since": since, "until": until},
                                         timeIncrement="allDays", breakdown=breakdown):
-                subs = row.get("breakdowns") or row.get("breakdown")
-                if isinstance(subs, list):
-                    for sub in subs:
-                        add(sub.get("name", sub.get("key", sub.get(breakdown))), sub)
-                elif breakdown in row:
-                    add(row.get(breakdown), row)
+                for key, sub in _split_rows(row, breakdown):
+                    add(key, sub)
         return out
 
     def breakdown_shape(self, cid: str, ids: list[str], since: str, until: str, breakdown: str) -> list[dict]:
@@ -373,10 +387,12 @@ class NaverAds:
                 rid = row.get("id")
                 if not rid:
                     continue
-                for sub in row.get("breakdowns") or []:
-                    key = sub.get("name", sub.get("key"))
-                    if key is not None:
-                        out.setdefault(rid, {})[str(key)] = sub
+                for key, sub in _split_rows(row, breakdown):
+                    cur = out.setdefault(rid, {})
+                    if key in cur:           # 같은 구분값이 여러 줄로 오면 더함
+                        cur[key] = {f: to_num(cur[key].get(f)) + to_num(sub.get(f)) for f in fields}
+                    else:
+                        cur[key] = sub
         return out
 
     def stat_report(self, cid: str, report_tp: str, day: str, wait: float = 60.0) -> list[list[str]]:
