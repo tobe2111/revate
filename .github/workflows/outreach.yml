@@ -1,14 +1,8 @@
 name: 제휴 제안 메일 자동 발송
 
 on:
-  schedule:
-    # 주 실행은 구글 Apps Script(triggerDailySend)가 매일 오전 7시에 mode=auto 로 부름. GitHub 예약은 자주 늦거나 건너뛰어서 아래는 예비.
-    # GitHub 예약은 가끔 늦거나 건너뛰므로 3번 걸어 둠.
-    # 그날 먼저 성공한 1번만 실제로 보내고, 나머지는 "오늘 이미 보냄"으로 건너뜀.
-    # 평일(한국 월~금)만. UTC 기준이라 한국 오전 시간은 전날(일~목) 밤.
-    - cron: "3 22 * * 0-4"    # 한국시간 07:03 (정각은 GitHub 이 붐벼서 3분 늦춤)
-    - cron: "45 22 * * 0-4"   # 한국시간 07:45 (예비)
-    - cron: "45 23 * * 0-4"   # 한국시간 08:45 (예비)
+  # 매일 오전 7시(한국시간) 구글 Apps Script(triggerDailySend)가 mode=auto 로 실행합니다.
+  # GitHub 예약 실행은 이 저장소에서 몇 시간~하루씩 늦게 돌아(예: 다음 날 새벽 2시) 껐습니다.
   workflow_dispatch:
     inputs:
       mode:
