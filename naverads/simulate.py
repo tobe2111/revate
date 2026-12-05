@@ -104,11 +104,54 @@ def make_market(rng: random.Random) -> list[Kw]:
     return kws
 
 
+def season_mult(day: dt.date) -> float:
+    """실험용 계절 수요: ABLATE["season"] = 진폭 (예 0.4 → 검색량이 ±40% 로 오르내림, 주기 ABLATE["season_days"] 일)."""
+    amp = ABLATE.get("season") or 0
+    if not amp:
+        return 1.0
+    per = ABLATE.get("season_days", 56)
+    return 1 + amp * math.sin(2 * math.pi * (day - START).days / per)
+
+
+def _day_intraday(k: Kw, day: dt.date, rng: random.Random, wk: float) -> dict:
+    """하루를 24토막으로 — 실험용 '돈 새는 날'(spike_p: 키워드-날마다 확률, 엉뚱한 클릭이 3배 몰리고 구매율 1/10)과
+    1시간마다 막기(runaway: {"ratio": 3, "cut": 0.3}) — 오늘 광고비가 평소 하루치의 ratio 배를 넘고 오늘 잡힌 구매가 0이면 남은 시간 입찰가를 cut 만큼 낮춤."""
+    spike = rng.random() < (ABLATE.get("spike_p") or 0)
+    rw = ABLATE.get("runaway")
+    past = [k.log[d]["cost"] for d in k.log if (day - d).days <= 28]
+    avg = sum(past) / len(past) if past else 0
+    bid = k.bid
+    imp = clk = signups = 0
+    cost = 0.0
+    buys = []
+    cut_done = False
+    for h in range(24):
+        share = 1 / 24
+        im = max(0, int(rng.gauss(k.volume * wk * season_mult(day) * k.imp_share(bid) * share, math.sqrt(k.volume * share) + 0.5)))
+        c_rate = k.ctr(bid) * (3 if spike else 1)
+        cl = max(0, int(rng.gauss(im * c_rate, math.sqrt(im * c_rate) + 0.5))) if im else 0
+        pb = k.p_buy * (0.1 if spike else 1)
+        for _ in range(cl):
+            if rng.random() < pb:
+                lag = rng.choices(range(len(LAG_CURVE)), LAG_CURVE)[0]
+                buys.append((lag, max(1000.0, rng.gauss(k.aov, k.aov * 0.3))))
+        signups += sum(1 for _ in range(cl) if rng.random() < k.q_signup)
+        imp += im; clk += cl; cost += cl * k.cpc(bid)
+        if rw and not cut_done and avg > 0 and cost >= avg * rw.get("ratio", 3) and cost >= rw.get("min", 0) \
+                and not any(l == 0 for l, _ in buys):
+            bid = max(70, bid * (1 - rw.get("cut", 0.3)))
+            cut_done = True
+    return {"imp": imp, "clk": clk, "cost": cost, "rank": k.rank(k.bid), "buys": buys, "signups": signups}
+
+
 def simulate_day(kws: list[Kw], day: dt.date, rng: random.Random) -> None:
     wk = 1.15 if day.weekday() < 5 else 0.8
     for k in kws:
         if k.paused:
             k.log[day] = {"imp": 0, "clk": 0, "cost": 0.0, "rank": 0, "buys": [], "signups": 0}
+            continue
+        if ABLATE.get("spike_p") or ABLATE.get("runaway") or ABLATE.get("season"):
+            k.log[day] = _day_intraday(k, day, rng, wk)
             continue
         imp = int(rng.gauss(k.volume * wk * k.imp_share(k.bid), math.sqrt(k.volume) + 1))
         imp = max(0, imp)
@@ -257,7 +300,16 @@ def apply_report(kws: list[Kw], rep: dict) -> int:
             else:
                 kept.append(it)
                 continue
-            if d > 0 and up + d > base * guard:
+            g_up = guard
+            if ABLATE.get("season_guard") and ABLATE.get("season"):
+                today = rep.get("_sim_day")
+                if today:
+                    fut = sum(season_mult(today + dt.timedelta(days=i)) for i in range(14)) / 14
+                    past = sum(season_mult(today - dt.timedelta(days=i)) for i in range(1, 29)) / 28
+                    ch = fut / past - 1
+                    sg = ABLATE.get("season_guard")
+                    g_up = guard * (1.5 if ch >= 0.2 and sg in (True, "up") else 0.5 if ch <= -0.2 and sg in (True, "down") else 1)
+            if d > 0 and up + d > base * g_up:
                 continue
             gd = ABLATE.get("guard_down")                 # 줄이는 쪽 한도 — 실제 운영과 같이 기본 없음 (숫자를 주면 그 폭)
             if d < 0 and gd is not None and -(down + d) > base * gd:
@@ -375,6 +427,7 @@ def run(seed: int, mode: str) -> dict:
                         acc[key] += a[key]
                 if i < ABLATE.get("up_start_day", 0):          # 실험용: 이 날 전에는 줄이는 조치만 (늘리는 조치는 지켜보기)
                     rep = {**rep, "items": [it for it in rep["items"] if it["verdict"] != "증액"]}
+                rep["_sim_day"] = nxt
                 applied += apply_report(kws, rep)
     finally:
         collect.LAG_DAYS = saved_lag

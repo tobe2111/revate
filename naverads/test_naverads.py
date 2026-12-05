@@ -2094,7 +2094,7 @@ class AutopilotCallTest(unittest.TestCase):
                 return {"ok": True, "done": [] if again else [{"name": "x"}] * {"undo": 0, "bids": 3, "abtest": 1, "negatives": 2}.get(task, 0),
                         **({"remaining": 4} if task == "bids" else {})}
         line = run_autopilot(Dash(), "111")
-        self.assertEqual(calls, [f"/ads/api/autopilot/111/{t}" for t in ("undo", "bids", "bids", "abtest", "negatives", "copy", "expand", "budget")])
+        self.assertEqual(calls, [f"/ads/api/autopilot/111/{t}" for t in ("undo", "bids", "bids", "abtest", "negatives", "shift", "copy", "expand", "budget")])
         self.assertIn("입찰가 조정 3개", line)
         self.assertIn("제외 키워드 등록 2개", line)
         self.assertIn("4개는 다음 실행", line)
@@ -4227,3 +4227,108 @@ class TopRankTest(unittest.TestCase):
         suggest_bids(NoApi(), "1", [it], s)
         self.assertEqual(it.verdict, "유지")
         self.assertIn("1.0위", it.note)
+
+
+class ZeroTargetsWarnTest(unittest.TestCase):
+    """분석할 계정이 0곳인 날은 조용히 끝내지 않고 결과 메일에 경고 (첫 묶음만 — 같은 경고가 네 번 오지 않게)."""
+
+    def test_first_shard_writes_warning(self):
+        import tempfile
+        import run as R
+        with tempfile.TemporaryDirectory() as d:
+            p = os.path.join(d, "s.txt")
+            with mock.patch.dict(os.environ, {"SUMMARY_FILE": p, "SHARD": "0", "SHARDS": "4", "DASHBOARD_URL": "", "DASHBOARD_TOKEN": ""}):
+                R.report_zero(dt.date(2026, 12, 6))
+            self.assertIn("0곳", open(p).read())
+            q = os.path.join(d, "t.txt")
+            with mock.patch.dict(os.environ, {"SUMMARY_FILE": q, "SHARD": "2", "SHARDS": "4", "DASHBOARD_URL": "", "DASHBOARD_TOKEN": ""}):
+                R.report_zero(dt.date(2026, 12, 6))
+            self.assertFalse(os.path.exists(q))
+
+
+class RunawayTest(unittest.TestCase):
+    """1시간마다: 오늘 광고비가 있는 키워드만 홈페이지로 넘김 (3배 · 전환 0 판단은 홈페이지가 다시 함)."""
+
+    def test_candidates(self):
+        from watch import runaway_candidates
+        watch = [{"id": "nkw-1", "avg": 1000}, {"id": "nkw-2", "avg": 1000}]
+        out = runaway_candidates(watch, {"nkw-1": {"salesAmt": 12000, "ccnt": 0}, "nkw-2": {"salesAmt": 0}})
+        self.assertEqual(out, [{"id": "nkw-1", "today": 12000, "conv": 0.0}])
+
+
+class MarketCalendarTest(unittest.TestCase):
+    """시장 달력: 공휴일 · 기념일 · 작년 같은 때(이 계정)의 다음 2주 수요."""
+
+    def test_events(self):
+        from calendar_kr import events_of, upcoming, last_year_date
+        names = {n for n, _ in events_of(2026)}
+        for n in ("설날", "추석", "어린이날", "빼빼로데이", "블랙프라이데이", "크리스마스"):
+            self.assertIn(n, names)
+        self.assertEqual(dict(events_of(2026))["블랙프라이데이"], dt.date(2026, 11, 27))
+        self.assertIn("크리스마스", [n for n, _ in upcoming(dt.date(2026, 12, 20))])
+        self.assertEqual(last_year_date("추석", dt.date(2026, 9, 25)), dt.date(2025, 10, 6))
+
+    def test_season_signal(self):
+        from calendar_kr import season_signal
+
+        class Api:
+            def stats(self, cid, ids, a, b):
+                d0, d1 = dt.date.fromisoformat(a), dt.date.fromisoformat(b)
+                days = (d1 - d0).days + 1
+                # 작년 12월 중순부터 매출이 2배 (성수기) · 크리스마스 앞뒤는 3배
+                per = lambda d: 30000 if dt.date(2025, 12, 24) <= d <= dt.date(2025, 12, 26) else 20000 if d >= dt.date(2025, 12, 13) else 10000
+                return {"c": {"convAmt": sum(per(d0 + dt.timedelta(days=i)) for i in range(days))}}
+        s = season_signal(Api(), "1", ["c"], dt.date(2026, 12, 15))
+        self.assertGreater(s["next14"], 0.5)
+        self.assertIn("성수기", s["advice"])
+        self.assertTrue(any(e["name"] == "크리스마스" and e["lift"] > 0.3 for e in s["events"]))
+        self.assertIsNone(season_signal(type("A", (), {"stats": lambda *a: {}})(), "1", ["c"], dt.date(2026, 12, 15)))
+
+
+class LearningTest(unittest.TestCase):
+    """업체 간 학습: 홈페이지가 준 조정값을 이번 실행의 판단 기준에 더함 (범위 안으로)."""
+
+    def test_apply(self):
+        from run import apply_learning
+        confs = {"1": {"tuning": {"upRatio": 1.3, "downRatio": 0.7, "step": 0.2}}, "2": {}}
+        self.assertIn("증액", apply_learning(confs, {"upAdj": 0.1, "downAdj": -0.05}))
+        self.assertEqual(confs["1"]["tuning"]["upRatio"], 1.4)
+        self.assertEqual(confs["2"]["tuning"]["downRatio"], 0.65)
+        self.assertEqual(apply_learning(confs, {"upAdj": 0, "downAdj": 0}), "")
+        self.assertEqual(apply_learning(confs, None), "")
+
+
+class LandingScoreTest(unittest.TestCase):
+    """광고 페이지별 성적 — 계정 평균 전환율의 절반도 안 되는 페이지를 광고비 큰 순으로."""
+
+    def test_scores(self):
+        from collect import landing_scores
+        from analyze import Item
+        items = [Item(id="k1", name="a", level="keyword", adgroup_id="g1", cost=100000, clk=400, conv=2),
+                 Item(id="k2", name="b", level="keyword", adgroup_id="g2", cost=100000, clk=400, conv=20)]
+        out = landing_scores([("https://a.kr/bad", "g1"), ("https://a.kr/good", "g2")], items)
+        self.assertEqual([x["url"] for x in out], ["https://a.kr/bad"])
+        self.assertEqual(landing_scores([("u", "g1")], [Item(id="k", name="a", level="keyword", adgroup_id="g1", cost=1, clk=10, conv=0)]), [])
+
+
+class ReviewFixTest(unittest.TestCase):
+    """검토 반영: 시장 달력은 같은 단위로만 비교 · 블랙프라이데이 날짜 · 시간대 배분안."""
+
+    def test_same_unit(self):
+        from calendar_kr import season_signal
+
+        class Api:
+            def stats(self, cid, ids, a, b):
+                d0 = dt.date.fromisoformat(a)
+                # 작년 기준 기간엔 매출이 있고, 다음 2주엔 클릭만 (매출 0) — 예전엔 매출 ÷ 클릭으로 −99.7%
+                if d0 < dt.date(2025, 12, 1):
+                    return {"c": {"convAmt": 280000, "clkCnt": 280}}
+                return {"c": {"convAmt": 0, "clkCnt": 140}}
+        s = season_signal(Api(), "1", ["c"], dt.date(2026, 11, 30))
+        self.assertEqual(s["metric"], "매출")
+        self.assertEqual(s["next14"], -1.0)          # 같은 단위(매출)로 보면 진짜로 0 → −100%
+
+    def test_black_friday(self):
+        from calendar_kr import events_of
+        self.assertEqual(dict(events_of(2030))["블랙프라이데이"], dt.date(2030, 11, 29))
+        self.assertEqual(dict(events_of(2026))["블랙프라이데이"], dt.date(2026, 11, 27))

@@ -118,6 +118,10 @@ class Dashboard:
     def put_tuning(self, cid: str, tuning: dict) -> None:
         self.call("PUT", f"/ads/api/clients/{cid}/tuning", tuning)
 
+    def put_run_summary(self, data: dict) -> None:
+        """실제 실행 결과(묶음별 분석 · 실패 · 자동 운영 수) — 콘솔 맨 위 '오늘 아침 실행 결과' 한 줄."""
+        self.call("PUT", "/ads/api/run-summary", data)
+
     def mark_sent(self, cid: str, day: str) -> None:
         self.call("PUT", f"/ads/api/clients/{cid}/sent", {"date": day})
 
@@ -185,10 +189,49 @@ def monthly_target(today: dt.date) -> tuple[int, int] | None:
     return None
 
 
+ZERO_WARN = ("⚠️ 오늘 아침 분석한 광고 계정이 0곳입니다 — 자동 운영도 아무 고객에게 돌지 않았습니다. "
+             "홈페이지 광고 화면에서 고객 카드의 'AI 관리'가 켜져 있는지, 고객별 네이버 키 · 대행사 키가 있는지 확인해 주세요.")
+
+
+def report_zero(today: dt.date) -> None:
+    """분석할 계정이 하나도 없는 날 — 조용히 끝내지 않고 운영사 결과 메일 · 콘솔에 경고 (첫 묶음만)."""
+    shard, shards = shard_of(os.environ)
+    if shard != 0:
+        return
+    text = f"{ZERO_WARN}\n네이버 광고 리포트 {today} — 대상 0곳"
+    if os.environ.get("SUMMARY_FILE"):
+        Path(os.environ["SUMMARY_FILE"]).write_text(text)
+    url, token = os.environ.get("DASHBOARD_URL", "").strip(), os.environ.get("DASHBOARD_TOKEN", "").strip()
+    if url and token:
+        try:
+            Dashboard(url, token).put_run_summary({"date": today.isoformat(), "shard": 0, "shards": shards, "total": 0, "targets": 0})
+        except Exception as e:  # noqa: BLE001
+            log(f"실행 결과 알리기 실패 ({type(e).__name__})")
+
+
+def apply_learning(configs: dict, learning: dict | None) -> str:
+    """그림자 운영 채점(모든 업체)으로 홈페이지가 계산한 조정값을 이번 실행의 판단 기준(tuning)에 더함 — 저장하지 않음."""
+    if not isinstance(learning, dict):
+        return ""
+    up, down = float(learning.get("upAdj") or 0), float(learning.get("downAdj") or 0)
+    if not (up or down):
+        return ""
+    for conf in configs.values():
+        t = dict(conf.get("tuning") or {}) if isinstance(conf.get("tuning"), dict) else {}
+        t["upRatio"] = round(min(2.0, max(1.05, float(t.get("upRatio") or 1.3) + up)), 3)
+        t["downRatio"] = round(min(0.95, max(0.4, float(t.get("downRatio") or 0.7) + down)), 3)
+        conf["tuning"] = t
+    return f"증액 문턱 {up:+.2f} · 감액 문턱 {down:+.2f}"
+
+
 def is_managed(conf: dict) -> bool:
     """'AI 관리'(매일 아침 분석 · 자동 운영 대상). 홈페이지가 아직 이 칸을 안 주면(예전 판) 메일 발송 켜짐으로 대신."""
     conf = conf or {}
     return bool(conf.get("managed")) if "managed" in conf else bool(conf.get("enabled"))
+
+
+RUN_STARTED = time.time()
+RUN_BUDGET_S = int(os.environ.get("RUN_BUDGET_S", str(150 * 60)))   # 묶음 하나의 작업 시간 한도 (GitHub 은 3시간에 끊음)
 
 
 def main() -> None:
@@ -207,6 +250,8 @@ def main() -> None:
         if os.environ.get("GITHUB_STEP_SUMMARY"):
             with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as f:
                 f.write(msg + "\n")
+        if mode == "send":
+            report_zero(today)
         return
     try:
         accounts = load_accounts(make=NaverAds, extra=web_accounts)
@@ -249,12 +294,17 @@ def main() -> None:
         mine = {c["id"] for c in pick_shard(clients, *shard_of(os.environ))}   # 기준값 조정도 내 묶음 고객만 (겹쳐 쓰지 않게)
         if mode == "send":     # 시험 실행이 다음 날 자동 운영 기준값을 바꾸지 않게
             acts = auto_tune(dash, {k: v for k, v in configs.items() if k in mine}, today, all_configs=configs)
+        # 업체 간 학습 조정은 기준값 저장(auto_tune) 뒤에 이번 실행에만 더함 — 먼저 더하면 저장돼 매일 쌓였음
+        learned = apply_learning(configs, res.get("learning"))
+        if learned:
+            log(f"업체 간 학습 반영: {learned}")
         else:                  # 시험은 조치 기록만 읽음 (주간 보고 미리보기용)
             try:
                 acts = dash.actions((today - dt.timedelta(days=120)).isoformat())
             except Exception:  # noqa: BLE001
                 acts = []
 
+    total_targets = len(targets)          # 묶음으로 나누기 전 전체 — 0곳이면 경고 (예전엔 '할 일 없음'으로 조용히 끝남)
     only = {x.strip() for x in os.environ.get("ONLY", "").split(",") if x.strip()}
     if only:
         targets = [c for c in targets if c["id"] in only]
@@ -273,11 +323,19 @@ def main() -> None:
         log(f"월말 보고서도 만듭니다: {month[0]}-{month[1]:02d}")
     results = []
     failed = 0
+    done_n = auto_n = skip_n = 0
     failed_partial = 0      # 일일 처리는 됐지만 일부(월간 보고서)가 실패
     force = os.environ.get("FORCE_RESEND", "").strip() in ("1", "true")    # 사람이 손으로 돌린 send — 다시 보내려는 것
     probed = False
     shapes_logged: set[str] = set()
     for n, client in enumerate(targets, 1):
+        # 묶음 하나는 3시간에 끊김 — 2시간 반이 넘으면 남은 고객은 예비 실행(1시간 뒤)이 이어서 하게 깔끔히 멈춤
+        if time.time() - RUN_STARTED > RUN_BUDGET_S:
+            rest = len(targets) - n + 1
+            results.append(f"{n}번째부터 {rest}곳: 시간이 모자라 이번엔 멈춤 — 예비 실행이 이어서 처리")
+            log(f"시간 한도 — 남은 {rest}곳은 예비 실행으로")
+            failed_partial += 1
+            break
         conf = configs.get(client["id"], {})
         if mode == "send" and not force and conf.get("sentOn") == today.isoformat():
             # 앞 실행이 도중에 멈춰 예비 실행이 다시 돌 때 두 번 안 가게. 다만 month 칸으로 월말 보고서를 다시 만들라고 했으면 그것만 함
@@ -308,6 +366,7 @@ def main() -> None:
                 if "실패" in mnote:
                     failed_partial += 1
             results.append(line)
+            skip_n += 1
             continue
         s = Settings.from_dict(conf)
         client = {**client, "name": conf.get("name") or client["name"]}
@@ -379,10 +438,13 @@ def main() -> None:
                     log(f"API 모양 읽기 실패 ({type(e).__name__})")
             if not report.get("summary"):
                 report["summary"] = rule_summary({**report, "items": _items(report)}, s, "키워드")
-            comment = write_comment(report) if mode != "dry-run" else None
+            # 메일 발송이 꺼진 고객은 AI 글(코멘트 · 주간 우선순위)을 쓰지 않음 — 읽을 사람이 없는 글에 매일 AI 비용을 쓰지 않게.
+            # 판단 · 자동 운영 · 제외 키워드 같은 분석용 AI 는 그대로 (숫자 요약은 남김)
+            writes = mode == "test" or (mode == "send" and bool(conf.get("enabled")))
+            comment = write_comment(report) if writes else None
             report["aiComment"] = comment or ""
             lines = comment.splitlines() if comment else report["summary"]
-            if today.weekday() == 0 and mode != "dry-run":         # 월요일: AI 마케터의 '이번 주 우선순위 3가지'
+            if today.weekday() == 0 and writes:                    # 월요일: AI 마케터의 '이번 주 우선순위 3가지'
                 memo = weekly_memo(_payload(report))
                 if memo:
                     report["weeklyMemo"] = memo
@@ -450,7 +512,20 @@ def main() -> None:
                                       "alert" if alert_n else ("weekly" if weekly else "daily"),
                                       subj, alimtalk_lines(report, lines), link)
                 time.sleep(3)
-            elif not note:
+            elif mail_off and not note and dash and today.weekday() == 0 and conf.get("alimtalk") and conf.get("phone"):
+                # 메일 발송을 끈 고객 중 알림톡에 동의한 사장님께만 — 월요일 '이번 주 AI 가 한 일' 한 통.
+                # (메일을 켰는데 주기 · 광고비 0 · 주소 없음으로 건너뛴 고객에겐 안 감.) 유료 알림톡이라 '오늘 보냄'을 먼저 남김
+                wk = weekly_lines(acts, client["id"], today, report.get("mode") or "profit")
+                if wk:
+                    reserved = mark_sent_safely(dash, client["id"], today.isoformat())
+                    if reserved:
+                        note = "메일 생략(발송 꺼짐) · 주간 카톡 요약" + send_alimtalk(
+                            dash, client["id"], conf, mode, "weekly", f"[이번 주 AI 마케터 보고] {client['name']} 님",
+                            alimtalk_lines(report, [x.replace("[주간 보고] ", "") for x in wk]), link)
+                    else:
+                        note = "보냄 기록 실패로 이번엔 주간 카톡을 보내지 않음 (다음 실행이 보냄) · "
+                        failed_partial += 1
+            if not note:
                 note = ("메일 생략: " + ("발송 꺼짐" if mail_off else "주소 없음" if not emails else "광고비 0" if report["totals"]["cost"] <= 0
                                        else f"발송 주기({freq})가 아님"))
 
@@ -464,6 +539,9 @@ def main() -> None:
                 note += mnote
                 if "실패" in mnote:
                     failed_partial += 1
+            done_n += 1
+            if auto_line.startswith("자동 운영이 오늘 한 일"):
+                auto_n += 1
             # 운영사 요약 메일에 자동 운영이 한 일을 그대로 (개수 · 종류만 — 고객 이름 · 키워드는 넣지 않음). 첫 고객부터 매일 아침 눈으로 확인
             results.append(f"{n}번째: 대시보드 갱신 · {note}" + (" · 🚀 오늘부터 자동 운영 실제 적용 시작 — 첫 주는 조치 기록을 같이 봐 주세요" if stage == "start" else "") + (f" · {auto_line.split(' 대시보드의')[0]}" if auto_line else "")
                            + (f" · 이상 신호 {alert_n}건" if alert_n else "")
@@ -487,6 +565,14 @@ def main() -> None:
 
     label = f" (묶음 {shard + 1}/{shards})" if shards > 1 else ""
     summary = f"네이버 광고 리포트 {today}{label} — 대상 {len(targets)}곳\n" + "\n".join(results)
+    if mode == "send" and not only and total_targets == 0 and shard == 0:
+        summary = ZERO_WARN + "\n\n" + summary
+    if mode == "send" and dash and not only:
+        try:
+            dash.put_run_summary({"date": today.isoformat(), "shard": shard, "shards": shards, "total": total_targets,
+                                  "targets": len(targets), "ok": done_n, "failed": failed, "auto": auto_n, "skipped": skip_n})
+        except Exception as e:  # noqa: BLE001
+            log(f"실행 결과 알리기 실패 ({type(e).__name__})")
     print("\n" + summary)
     if os.environ.get("GITHUB_STEP_SUMMARY"):
         with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as f:
@@ -704,6 +790,7 @@ def autopilot_stage(conf: dict, today: dt.date) -> str:
 
 AUTOPILOT_TASKS = (("undo", "역효과 난 조치 되돌림"), ("bids", "입찰가 조정"), ("abtest", "진 광고 문구 끔"),
                    ("negatives", "제외 키워드 등록"),
+                   ("shift", "예산 옮김 (손해 캠페인 → 잘 되는 캠페인, 총액 그대로)"),
                    # 확장 운영 (홈페이지에서 따로 켠 고객만 실제로 함 — 꺼져 있으면 홈페이지가 건너뜀)
                    ("copy", "AI 새 문구 추가"), ("expand", "새 키워드 시험 등록·정리"), ("budget", "잘 되는 캠페인 예산 올림"))
 
@@ -716,6 +803,7 @@ def run_autopilot(dash, cid: str) -> str:
     무엇을 할지·안전장치(±30%·7일·대조군·이상 신호 날 쉼)는 홈페이지가 판단. 로그에는 개수만."""
     done, rest = [], []
     held_names: set[str] = set()      # 광고비 안전 한도에 걸려 멈춘 조치 (같은 항목을 여러 번 부를 때 한 번만 셈)
+    drift_names: set[str] = set()     # 네이버 값이 기록과 다르거나, 바꿨다는데 다시 읽어 보니 그대로인 조치
     for task, label in AUTOPILOT_TASKS:
         # 입찰가는 홈페이지가 한 번에 15개까지만 바꿈(네이버 호출 한도) — 남은 게 있고 진척이 있으면 몇 번 더 부름.
         # 키워드마다 7일 잠금이 있어 여러 번 불러도 한 키워드는 주 1회만 바뀜.
@@ -735,6 +823,8 @@ def run_autopilot(dash, cid: str) -> str:
                 return "⛔ " + str(r["skipped"])
             n += len(r.get("done") or [])
             held_names |= {str(x.get("name")) for x in r.get("skipped") or [] if isinstance(x, dict) and x.get("guard")}
+            drift_names |= {str(x.get("name")) for x in r.get("skipped") or [] if isinstance(x, dict)
+                            and (x.get("drift") or "다시 읽어 보니" in str(x.get("reason", "")))}
             if not (r.get("remaining") and r.get("done")):
                 break
         if n:
@@ -745,8 +835,11 @@ def run_autopilot(dash, cid: str) -> str:
     log(f"  자동 운영: {', '.join(done) or '바꿀 것 없음'}" + (f" · 한도로 멈춤 {held}개" if held else ""))
     hold_line = (f" 광고비 안전 한도에 걸려 멈춘 조치 {held}개는 하지 않았습니다 — 늘리거나 줄이는 폭을 키우려면 "
                  "설정에서 한도를 바꾸거나 대시보드에서 직접 적용해 주세요.") if held else ""
+    if drift_names:
+        hold_line += (f" ⚠️ 네이버의 실제 값이 기록과 다른 조치 {len(drift_names)}개 — 사람이 직접 바꿨거나 적용이 안 된 것입니다. "
+                      "대시보드의 조치 기록에서 확인해 주세요.")
     if not done:
-        return ("자동 운영:" + hold_line) if held else ""
+        return ("자동 운영:" + hold_line) if (held or drift_names) else ""
     return "자동 운영이 오늘 한 일: " + ", ".join(done) + (f" ({', '.join(rest)})" if rest else "") \
         + ". 대시보드의 조치 기록에서 확인하고 되돌릴 수 있습니다." + hold_line
 
