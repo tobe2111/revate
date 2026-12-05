@@ -426,10 +426,13 @@ def main() -> None:
                     log(f"API 모양 읽기 실패 ({type(e).__name__})")
             if not report.get("summary"):
                 report["summary"] = rule_summary({**report, "items": _items(report)}, s, "키워드")
-            comment = write_comment(report) if mode != "dry-run" else None
+            # 메일 발송이 꺼진 고객은 AI 글(코멘트 · 주간 우선순위)을 쓰지 않음 — 읽을 사람이 없는 글에 매일 AI 비용을 쓰지 않게.
+            # 판단 · 자동 운영 · 제외 키워드 같은 분석용 AI 는 그대로 (숫자 요약은 남김)
+            writes = mode == "test" or (mode == "send" and bool(conf.get("enabled")))
+            comment = write_comment(report) if writes else None
             report["aiComment"] = comment or ""
             lines = comment.splitlines() if comment else report["summary"]
-            if today.weekday() == 0 and mode != "dry-run":         # 월요일: AI 마케터의 '이번 주 우선순위 3가지'
+            if today.weekday() == 0 and writes:                    # 월요일: AI 마케터의 '이번 주 우선순위 3가지'
                 memo = weekly_memo(_payload(report))
                 if memo:
                     report["weeklyMemo"] = memo
@@ -497,7 +500,14 @@ def main() -> None:
                                       "alert" if alert_n else ("weekly" if weekly else "daily"),
                                       subj, alimtalk_lines(report, lines), link)
                 time.sleep(3)
-            elif not note:
+            elif mode == "send" and today.weekday() == 0 and conf.get("alimtalk") and conf.get("phone"):
+                # 메일은 안 받아도 알림톡에 동의한 사장님께 — 월요일 '이번 주 AI 가 한 일' 한 통 (조치 수 · 효과 · 핵심 숫자)
+                wk = weekly_lines(acts, client["id"], today, report.get("mode") or "profit")
+                if wk:
+                    note = "메일 생략(발송 꺼짐) · 주간 카톡 요약" + send_alimtalk(
+                        dash, client["id"], conf, mode, "weekly", f"[이번 주 AI 마케터 보고] {client['name']} 님",
+                        alimtalk_lines(report, [x.replace("[주간 보고] ", "") for x in wk]), link)
+            if not note:
                 note = ("메일 생략: " + ("발송 꺼짐" if mail_off else "주소 없음" if not emails else "광고비 0" if report["totals"]["cost"] <= 0
                                        else f"발송 주기({freq})가 아님"))
 

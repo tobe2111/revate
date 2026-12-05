@@ -4296,3 +4296,16 @@ class LearningTest(unittest.TestCase):
         self.assertEqual(confs["2"]["tuning"]["downRatio"], 0.65)
         self.assertEqual(apply_learning(confs, {"upAdj": 0, "downAdj": 0}), "")
         self.assertEqual(apply_learning(confs, None), "")
+
+
+class LandingScoreTest(unittest.TestCase):
+    """광고 페이지별 성적 — 계정 평균 전환율의 절반도 안 되는 페이지를 광고비 큰 순으로."""
+
+    def test_scores(self):
+        from collect import landing_scores
+        from analyze import Item
+        items = [Item(id="k1", name="a", level="keyword", adgroup_id="g1", cost=100000, clk=400, conv=2),
+                 Item(id="k2", name="b", level="keyword", adgroup_id="g2", cost=100000, clk=400, conv=20)]
+        out = landing_scores([("https://a.kr/bad", "g1"), ("https://a.kr/good", "g2")], items)
+        self.assertEqual([x["url"] for x in out], ["https://a.kr/bad"])
+        self.assertEqual(landing_scores([("u", "g1")], [Item(id="k", name="a", level="keyword", adgroup_id="g1", cost=1, clk=10, conv=0)]), [])
