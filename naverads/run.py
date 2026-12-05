@@ -28,6 +28,7 @@ import html
 import json
 import os
 import sys
+import re
 import time
 import urllib.error
 import urllib.request
@@ -804,6 +805,7 @@ def run_autopilot(dash, cid: str) -> str:
     done, rest = [], []
     held_names: set[str] = set()      # 광고비 안전 한도에 걸려 멈춘 조치 (같은 항목을 여러 번 부를 때 한 번만 셈)
     drift_names: set[str] = set()     # 네이버 값이 기록과 다르거나, 바꿨다는데 다시 읽어 보니 그대로인 조치
+    why: dict[str, str] = {}          # 일마다 아무것도 안 한 이유 (실행 기록에서 '왜 안 했나'를 바로 알게)
     for task, label in AUTOPILOT_TASKS:
         # 입찰가는 홈페이지가 한 번에 15개까지만 바꿈(네이버 호출 한도) — 남은 게 있고 진척이 있으면 몇 번 더 부름.
         # 키워드마다 7일 잠금이 있어 여러 번 불러도 한 키워드는 주 1회만 바뀜.
@@ -816,6 +818,12 @@ def run_autopilot(dash, cid: str) -> str:
                 log(f"  자동 운영 {task} 실패 {type(e).__name__}")
                 r = {}
                 break
+            if isinstance(r.get("skipped"), str) and r["skipped"]:
+                # 그 일을 통째로 쉰 이유 (마진 확인 전 · 기준선 · 2주 · 확장 운영 꺼짐 등) — 숫자는 가려서 공개 로그에 남김
+                why[task] = re.sub(r"[0-9][0-9,]*", "#", r["skipped"])[:90]
+            elif isinstance(r.get("skipped"), list) and r["skipped"] and not r.get("done"):
+                reasons = sorted({re.sub(r"[0-9][0-9,]*", "#", str(x.get("reason", "")))[:60] for x in r["skipped"] if isinstance(x, dict)})
+                why[task] = " / ".join(reasons[:2])
             if r.get("skipped") and "이상 신호" in str(r["skipped"]):
                 return "자동 운영: 오늘은 이상 신호가 있어 아무것도 바꾸지 않았습니다."
             if r.get("skipped") and str(r["skipped"]).startswith("자동 브레이크"):
@@ -833,6 +841,8 @@ def run_autopilot(dash, cid: str) -> str:
             rest.append(f"입찰가 {r['remaining']}개는 다음 실행 때")
     held = len(held_names)
     log(f"  자동 운영: {', '.join(done) or '바꿀 것 없음'}" + (f" · 한도로 멈춤 {held}개" if held else ""))
+    for t, w in why.items():
+        log(f"    {t}: {w}")
     hold_line = (f" 광고비 안전 한도에 걸려 멈춘 조치 {held}개는 하지 않았습니다 — 늘리거나 줄이는 폭을 키우려면 "
                  "설정에서 한도를 바꾸거나 대시보드에서 직접 적용해 주세요.") if held else ""
     if drift_names:
