@@ -4227,3 +4227,20 @@ class TopRankTest(unittest.TestCase):
         suggest_bids(NoApi(), "1", [it], s)
         self.assertEqual(it.verdict, "유지")
         self.assertIn("1.0위", it.note)
+
+
+class ZeroTargetsWarnTest(unittest.TestCase):
+    """분석할 계정이 0곳인 날은 조용히 끝내지 않고 결과 메일에 경고 (첫 묶음만 — 같은 경고가 네 번 오지 않게)."""
+
+    def test_first_shard_writes_warning(self):
+        import tempfile
+        import run as R
+        with tempfile.TemporaryDirectory() as d:
+            p = os.path.join(d, "s.txt")
+            with mock.patch.dict(os.environ, {"SUMMARY_FILE": p, "SHARD": "0", "SHARDS": "4", "DASHBOARD_URL": "", "DASHBOARD_TOKEN": ""}):
+                R.report_zero(dt.date(2026, 12, 6))
+            self.assertIn("0곳", open(p).read())
+            q = os.path.join(d, "t.txt")
+            with mock.patch.dict(os.environ, {"SUMMARY_FILE": q, "SHARD": "2", "SHARDS": "4", "DASHBOARD_URL": "", "DASHBOARD_TOKEN": ""}):
+                R.report_zero(dt.date(2026, 12, 6))
+            self.assertFalse(os.path.exists(q))
