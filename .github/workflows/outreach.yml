@@ -1,12 +1,12 @@
 name: 제휴 제안 메일 자동 발송
 
 on:
-  # 매일 오전 7시(한국시간) 구글 Apps Script(triggerDailySend)가 mode=auto 로 실행합니다.
+  # 매일 오전 8시 30분(한국시간) 구글 Apps Script(triggerDailySend)가 mode=auto 로 실행합니다.
   # GitHub 예약 실행은 이 저장소에서 몇 시간~하루씩 늦게 돌아(예: 다음 날 새벽 2시) 껐습니다.
   workflow_dispatch:
     inputs:
       mode:
-        description: "send = 실제 발송 / dry-run = 대상만 확인 / test = 보고 주소로 3통(서버 확인용) / auto = 매일 자동 발송(구글 Apps Script 가 오전 7시에 부름)"
+        description: "send = 실제 발송 / dry-run = 대상만 확인 / test = 보고 주소로 3통(서버 확인용) / auto = 매일 자동 발송(구글 Apps Script 가 오전 8시 30분에 부름)"
         required: true
         default: dry-run
         type: choice
@@ -26,7 +26,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 300
     env:
-      # auto = 구글 Apps Script 가 매일 오전 7시에 깨움. 예약 실행과 똑같이 취급(주말·쉬는 날 건너뜀, 하루 1번)
+      # auto = 구글 Apps Script 가 매일 오전 8시 30분에 깨움. 예약 실행과 똑같이 취급(주말·쉬는 날 건너뜀, 하루 1번)
       MODE: ${{ (github.event_name == 'schedule' || inputs.mode == 'auto') && 'send' || inputs.mode }}
     steps:
       - name: 오늘 날짜(한국시간)
