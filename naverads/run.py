@@ -185,6 +185,12 @@ def monthly_target(today: dt.date) -> tuple[int, int] | None:
     return None
 
 
+def is_managed(conf: dict) -> bool:
+    """'AI 관리'(매일 아침 분석 · 자동 운영 대상). 홈페이지가 아직 이 칸을 안 주면(예전 판) 메일 발송 켜짐으로 대신."""
+    conf = conf or {}
+    return bool(conf.get("managed")) if "managed" in conf else bool(conf.get("enabled"))
+
+
 def main() -> None:
     mode = os.environ.get("MODE", "send").strip() or "send"
     if mode not in ("send", "dry-run", "test"):
@@ -196,7 +202,7 @@ def main() -> None:
     if web_note:
         log(web_note)
     if nothing_enabled(os.environ, web_accounts, web_note):
-        msg = "발송 켜진 광고 계정이 아직 없습니다 — 홈페이지 광고 화면에서 고객의 '리포트 · 메일 발송'을 켜 주세요. (할 일 없음)"
+        msg = "AI 관리가 켜진 광고 계정이 없습니다 — 홈페이지 광고 화면의 고객 카드에서 'AI 관리 켜기'를 눌러 주세요. (할 일 없음)"
         log(msg)
         if os.environ.get("GITHUB_STEP_SUMMARY"):
             with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as f:
@@ -222,10 +228,10 @@ def main() -> None:
         dash = Dashboard(env("DASHBOARD_URL"), env("DASHBOARD_TOKEN"))
         res = dash.sync_clients(clients, mode, accounts.agency) or {}
         configs = res.get("clients", {})
-        log(f"대시보드 등록: 새 고객 {res.get('added', 0)}곳 · 발송 켜짐 {sum(1 for c in configs.values() if c.get('enabled'))}곳")
+        log(f"대시보드 등록: 새 고객 {res.get('added', 0)}곳 · AI 관리 {sum(1 for c in configs.values() if is_managed(c))}곳 · 메일 발송 켜짐 {sum(1 for c in configs.values() if c.get('enabled'))}곳")
         # 홈페이지 '고객 추가'로 손으로 넣은 광고 계정 — 네이버 목록에 안 떠도, 발송을 켰고 대행사 키가 있으면 그 키로 봄
         known = {c["id"] for c in clients}
-        manual = [cid for cid, conf in configs.items() if (conf.get("enabled") or mode == "test") and cid not in known and cid.isdigit()]
+        manual = [cid for cid, conf in configs.items() if (is_managed(conf) or mode == "test") and cid not in known and cid.isdigit()]
         manual_ids.update(manual)
         if manual and accounts.has_default:
             clients += [{"id": cid, "name": configs[cid].get("name") or cid, "loginId": ""} for cid in manual]
@@ -233,7 +239,8 @@ def main() -> None:
         elif manual:
             log(f"직접 추가한 광고 계정 {len(manual)}곳은 키가 없어 건너뜀 — 고객 링크 ⚙ 설정에서 그 계정의 키를 넣어 주세요")
         # 시험 실행은 발송을 켜지 않은 고객까지 모두 (메일은 전부 REPORT_TO 로만, 광고는 안 바꿈) — 발송부터 켜지 않아도 미리 보게
-        targets = clients if mode == "test" else [c for c in clients if configs.get(c["id"], {}).get("enabled")]
+        # 매일 아침은 'AI 관리'가 켜진 모든 고객을 분석 · 자동 운영 — 메일은 '리포트 · 메일 발송'이 켜진 고객에게만
+        targets = clients if mode == "test" else [c for c in clients if is_managed(configs.get(c["id"], {}))]
     else:
         targets = clients[:3]   # 미리보기: 앞의 3곳만 분석
 
@@ -407,6 +414,9 @@ def main() -> None:
                     lines = wk + list(lines)
             link = f"{link_base(dash)}/ads/r/{conf.get('token', '')}"
             emails = [e.strip() for e in str(conf.get("email", "")).replace(";", ",").split(",") if e.strip()]
+            mail_off = mode == "send" and not conf.get("enabled")      # 분석 · 관리는 하되 고객 메일은 발송을 켠 고객만
+            if mail_off:
+                emails = []
             if mode == "test":
                 emails = [report_to] if report_to else []
             freq = conf.get("frequency", "daily")
@@ -441,7 +451,7 @@ def main() -> None:
                                       subj, alimtalk_lines(report, lines), link)
                 time.sleep(3)
             elif not note:
-                note = ("메일 생략: " + ("주소 없음" if not emails else "광고비 0" if report["totals"]["cost"] <= 0
+                note = ("메일 생략: " + ("발송 꺼짐" if mail_off else "주소 없음" if not emails else "광고비 0" if report["totals"]["cost"] <= 0
                                        else f"발송 주기({freq})가 아님"))
 
             # 메일을 안 보내는 날도 '오늘 처리함'을 남김 (예비 실행이 같은 고객을 다시 처리하지 않게)
