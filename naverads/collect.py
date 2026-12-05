@@ -384,8 +384,8 @@ def _extras(api, cid, s, result, daily, camp_name, group_names, product_items, t
         # 요일 · 시간대 입찰 가중치 배분안 (자동 적용은 네이버 요일·시간 설정 모양을 실제 계정에서 확인한 뒤 — 지금은 추천)
         plan = {}
         for x in insights:
-            if x.get("type") in ("weekday", "hour") and isinstance(x.get("weights"), dict):
-                plan.setdefault(x["type"], {}).update(x["weights"])
+            if x.get("type") in ("weekday", "hour", "hourblock") and isinstance(x.get("weights"), dict):
+                plan.setdefault("hour" if x["type"] == "hourblock" else x["type"], {}).update(x["weights"])
         if plan:
             out["schedulePlan"] = plan
 

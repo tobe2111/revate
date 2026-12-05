@@ -139,11 +139,14 @@ def main() -> None:
 
     found: list[tuple[str, dict, dict]] = []
     for n, (cid, conf) in enumerate(targets.items(), 1):
-        try:
-            if conf.get("autopilot"):
+        if conf.get("autopilot"):
+            try:                         # 돈 새는 키워드 막기가 실패해도 이 시간의 다른 점검(급증 · 클릭 0 · 잔액)은 계속
                 a = stop_runaway(dash, accounts.api_for(cid), cid, now)
                 if a:
                     found.append((cid, conf, a))
+            except Exception as e:  # noqa: BLE001
+                log(f"{n}번째: 돈 새는 키워드 점검 실패 {type(e).__name__}")
+        try:
             for a in check_client(accounts.api_for(cid), cid, now):
                 key = f"{cid}:{a['type']}"
                 if key not in sent_today:
@@ -166,7 +169,7 @@ def main() -> None:
                 log(f"운영사 알림 메일 실패 {type(e).__name__}")
         for cid, c, a in found:
             emails = [e.strip() for e in str(c.get("email", "")).replace(";", ",").split(",") if e.strip()]
-            if a["level"] == "높음" and emails:
+            if a["level"] == "높음" and emails and c.get("enabled"):      # 고객 메일은 '리포트 · 메일 발송'을 켠 고객에게만
                 text = f"{a['title']}\n\n{a['detail']}\n\n대시보드: <{_base(dash)}/ads/r/{c.get('token', '')}>"
                 try:
                     mailer.send(message(", ".join(emails), f"[광고 확인 필요] {c.get('name', '')} 님 · {a['title']}",

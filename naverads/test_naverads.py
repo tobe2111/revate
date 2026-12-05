@@ -4309,3 +4309,26 @@ class LandingScoreTest(unittest.TestCase):
         out = landing_scores([("https://a.kr/bad", "g1"), ("https://a.kr/good", "g2")], items)
         self.assertEqual([x["url"] for x in out], ["https://a.kr/bad"])
         self.assertEqual(landing_scores([("u", "g1")], [Item(id="k", name="a", level="keyword", adgroup_id="g1", cost=1, clk=10, conv=0)]), [])
+
+
+class ReviewFixTest(unittest.TestCase):
+    """검토 반영: 시장 달력은 같은 단위로만 비교 · 블랙프라이데이 날짜 · 시간대 배분안."""
+
+    def test_same_unit(self):
+        from calendar_kr import season_signal
+
+        class Api:
+            def stats(self, cid, ids, a, b):
+                d0 = dt.date.fromisoformat(a)
+                # 작년 기준 기간엔 매출이 있고, 다음 2주엔 클릭만 (매출 0) — 예전엔 매출 ÷ 클릭으로 −99.7%
+                if d0 < dt.date(2025, 12, 1):
+                    return {"c": {"convAmt": 280000, "clkCnt": 280}}
+                return {"c": {"convAmt": 0, "clkCnt": 140}}
+        s = season_signal(Api(), "1", ["c"], dt.date(2026, 11, 30))
+        self.assertEqual(s["metric"], "매출")
+        self.assertEqual(s["next14"], -1.0)          # 같은 단위(매출)로 보면 진짜로 0 → −100%
+
+    def test_black_friday(self):
+        from calendar_kr import events_of
+        self.assertEqual(dict(events_of(2030))["블랙프라이데이"], dt.date(2030, 11, 29))
+        self.assertEqual(dict(events_of(2026))["블랙프라이데이"], dt.date(2026, 11, 27))

@@ -273,9 +273,6 @@ def main() -> None:
         dash = Dashboard(env("DASHBOARD_URL"), env("DASHBOARD_TOKEN"))
         res = dash.sync_clients(clients, mode, accounts.agency) or {}
         configs = res.get("clients", {})
-        learned = apply_learning(configs, res.get("learning"))
-        if learned:
-            log(f"업체 간 학습 반영: {learned}")
         log(f"대시보드 등록: 새 고객 {res.get('added', 0)}곳 · AI 관리 {sum(1 for c in configs.values() if is_managed(c))}곳 · 메일 발송 켜짐 {sum(1 for c in configs.values() if c.get('enabled'))}곳")
         # 홈페이지 '고객 추가'로 손으로 넣은 광고 계정 — 네이버 목록에 안 떠도, 발송을 켰고 대행사 키가 있으면 그 키로 봄
         known = {c["id"] for c in clients}
@@ -297,6 +294,10 @@ def main() -> None:
         mine = {c["id"] for c in pick_shard(clients, *shard_of(os.environ))}   # 기준값 조정도 내 묶음 고객만 (겹쳐 쓰지 않게)
         if mode == "send":     # 시험 실행이 다음 날 자동 운영 기준값을 바꾸지 않게
             acts = auto_tune(dash, {k: v for k, v in configs.items() if k in mine}, today, all_configs=configs)
+        # 업체 간 학습 조정은 기준값 저장(auto_tune) 뒤에 이번 실행에만 더함 — 먼저 더하면 저장돼 매일 쌓였음
+        learned = apply_learning(configs, res.get("learning"))
+        if learned:
+            log(f"업체 간 학습 반영: {learned}")
         else:                  # 시험은 조치 기록만 읽음 (주간 보고 미리보기용)
             try:
                 acts = dash.actions((today - dt.timedelta(days=120)).isoformat())
@@ -511,13 +512,19 @@ def main() -> None:
                                       "alert" if alert_n else ("weekly" if weekly else "daily"),
                                       subj, alimtalk_lines(report, lines), link)
                 time.sleep(3)
-            elif mode == "send" and today.weekday() == 0 and conf.get("alimtalk") and conf.get("phone"):
-                # 메일은 안 받아도 알림톡에 동의한 사장님께 — 월요일 '이번 주 AI 가 한 일' 한 통 (조치 수 · 효과 · 핵심 숫자)
+            elif mail_off and not note and dash and today.weekday() == 0 and conf.get("alimtalk") and conf.get("phone"):
+                # 메일 발송을 끈 고객 중 알림톡에 동의한 사장님께만 — 월요일 '이번 주 AI 가 한 일' 한 통.
+                # (메일을 켰는데 주기 · 광고비 0 · 주소 없음으로 건너뛴 고객에겐 안 감.) 유료 알림톡이라 '오늘 보냄'을 먼저 남김
                 wk = weekly_lines(acts, client["id"], today, report.get("mode") or "profit")
                 if wk:
-                    note = "메일 생략(발송 꺼짐) · 주간 카톡 요약" + send_alimtalk(
-                        dash, client["id"], conf, mode, "weekly", f"[이번 주 AI 마케터 보고] {client['name']} 님",
-                        alimtalk_lines(report, [x.replace("[주간 보고] ", "") for x in wk]), link)
+                    reserved = mark_sent_safely(dash, client["id"], today.isoformat())
+                    if reserved:
+                        note = "메일 생략(발송 꺼짐) · 주간 카톡 요약" + send_alimtalk(
+                            dash, client["id"], conf, mode, "weekly", f"[이번 주 AI 마케터 보고] {client['name']} 님",
+                            alimtalk_lines(report, [x.replace("[주간 보고] ", "") for x in wk]), link)
+                    else:
+                        note = "보냄 기록 실패로 이번엔 주간 카톡을 보내지 않음 (다음 실행이 보냄) · "
+                        failed_partial += 1
             if not note:
                 note = ("메일 생략: " + ("발송 꺼짐" if mail_off else "주소 없음" if not emails else "광고비 0" if report["totals"]["cost"] <= 0
                                        else f"발송 주기({freq})가 아님"))
@@ -533,7 +540,7 @@ def main() -> None:
                 if "실패" in mnote:
                     failed_partial += 1
             done_n += 1
-            if auto_line and "바꿀 것 없음" not in auto_line.split("·")[0]:
+            if auto_line.startswith("자동 운영이 오늘 한 일"):
                 auto_n += 1
             # 운영사 요약 메일에 자동 운영이 한 일을 그대로 (개수 · 종류만 — 고객 이름 · 키워드는 넣지 않음). 첫 고객부터 매일 아침 눈으로 확인
             results.append(f"{n}번째: 대시보드 갱신 · {note}" + (" · 🚀 오늘부터 자동 운영 실제 적용 시작 — 첫 주는 조치 기록을 같이 봐 주세요" if stage == "start" else "") + (f" · {auto_line.split(' 대시보드의')[0]}" if auto_line else "")
