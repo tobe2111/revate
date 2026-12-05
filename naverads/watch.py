@@ -24,7 +24,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from analyze import won                                      # noqa: E402
 from mailer import Mailer, message                           # noqa: E402
 from naver_api import NaverAds, NaverAdsError, to_num         # noqa: E402
-from run import KST, Dashboard, env, log                     # noqa: E402
+from run import KST, Dashboard, env, is_managed, log         # noqa: E402
 from accounts import dashboard_accounts, load_accounts, nothing_enabled       # noqa: E402
 
 
@@ -80,6 +80,36 @@ def check_client(api: NaverAds, cid: str, now: dt.datetime) -> list[dict]:
     return out
 
 
+def runaway_candidates(watch: list[dict], stats: dict[str, dict]) -> list[dict]:
+    """오늘 키워드별 광고비 · 전환 — 홈페이지가 '평소 하루치의 3배 넘게 쓰고 전환 0'인지 다시 확인하고 낮춤."""
+    out = []
+    for w in watch:
+        st = stats.get(w["id"]) or {}
+        cost, conv = to_num(st.get("salesAmt")), to_num(st.get("ccnt"))
+        if cost > 0:
+            out.append({"id": w["id"], "today": round(cost), "conv": conv})
+    return out
+
+
+def stop_runaway(dash, api: NaverAds, cid: str, now: dt.datetime) -> dict | None:
+    """자동 운영 고객: 오늘 돈 새는 키워드(평소 하루치 3배 넘게 · 전환 0)를 그날만 입찰가 30% 낮춤 — 다음 날 아침 원래대로."""
+    watch = (dash.call("GET", f"/ads/api/clients/{cid}/watch-items") or {}).get("items") or []
+    if not watch:
+        return None
+    today = now.date().isoformat()
+    cands = runaway_candidates(watch, api.stats(cid, [w["id"] for w in watch], today, today))
+    if not cands:
+        return None
+    r = dash.call("POST", f"/ads/api/autopilot/{cid}/runaway", {"items": cands}) or {}
+    done = r.get("done") or []
+    if not done:
+        return None
+    saved = sum(max(0, int(d.get("today", 0)) - int(d.get("avg", 0))) for d in done)
+    return {"type": "runaway", "level": "주의", "title": f"돈 새는 키워드 {len(done)}개 입찰가를 30% 낮춤 (오늘만)",
+            "detail": f"오늘 {now:%H}시까지 평소 하루치의 3배 넘게 썼는데 전환이 0인 키워드입니다 (평소보다 더 쓴 돈 약 {won(saved)}). "
+                      "내일 아침 자동 운영이 원래 입찰가로 되돌린 뒤 평소대로 판단합니다."}
+
+
 def main() -> None:
     now = dt.datetime.now(KST)
     state_path = Path(os.environ.get("WATCH_STATE", ".watch-state.json"))
@@ -95,7 +125,7 @@ def main() -> None:
     if note:
         log(note)
     if nothing_enabled(os.environ, web, note):
-        log("발송 켜진 광고 계정이 아직 없어 점검할 곳이 없습니다")
+        log("AI 관리가 켜진 광고 계정이 없어 점검할 곳이 없습니다")
         return
     try:
         accounts = load_accounts(make=NaverAds, extra=web)
@@ -103,12 +133,17 @@ def main() -> None:
                                      agency=accounts.agency) or {}).get("clients", {})
     except (NaverAdsError, RuntimeError) as e:
         sys.exit(f"고객 목록을 못 가져옴: {type(e).__name__}")
-    targets = {cid: c for cid, c in configs.items() if c.get("enabled")}
+    # 'AI 관리'가 켜진 모든 고객 (예전엔 메일 발송이 켜진 고객만 봐서, 발송을 아무도 안 켜면 아무도 안 봤음)
+    targets = {cid: c for cid, c in configs.items() if is_managed(c)}
     log(f"{now:%H}시 점검 — 대상 {len(targets)}곳")
 
     found: list[tuple[str, dict, dict]] = []
     for n, (cid, conf) in enumerate(targets.items(), 1):
         try:
+            if conf.get("autopilot"):
+                a = stop_runaway(dash, accounts.api_for(cid), cid, now)
+                if a:
+                    found.append((cid, conf, a))
             for a in check_client(accounts.api_for(cid), cid, now):
                 key = f"{cid}:{a['type']}"
                 if key not in sent_today:

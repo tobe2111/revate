@@ -209,6 +209,21 @@ def report_zero(today: dt.date) -> None:
             log(f"실행 결과 알리기 실패 ({type(e).__name__})")
 
 
+def apply_learning(configs: dict, learning: dict | None) -> str:
+    """그림자 운영 채점(모든 업체)으로 홈페이지가 계산한 조정값을 이번 실행의 판단 기준(tuning)에 더함 — 저장하지 않음."""
+    if not isinstance(learning, dict):
+        return ""
+    up, down = float(learning.get("upAdj") or 0), float(learning.get("downAdj") or 0)
+    if not (up or down):
+        return ""
+    for conf in configs.values():
+        t = dict(conf.get("tuning") or {}) if isinstance(conf.get("tuning"), dict) else {}
+        t["upRatio"] = round(min(2.0, max(1.05, float(t.get("upRatio") or 1.3) + up)), 3)
+        t["downRatio"] = round(min(0.95, max(0.4, float(t.get("downRatio") or 0.7) + down)), 3)
+        conf["tuning"] = t
+    return f"증액 문턱 {up:+.2f} · 감액 문턱 {down:+.2f}"
+
+
 def is_managed(conf: dict) -> bool:
     """'AI 관리'(매일 아침 분석 · 자동 운영 대상). 홈페이지가 아직 이 칸을 안 주면(예전 판) 메일 발송 켜짐으로 대신."""
     conf = conf or {}
@@ -254,6 +269,9 @@ def main() -> None:
         dash = Dashboard(env("DASHBOARD_URL"), env("DASHBOARD_TOKEN"))
         res = dash.sync_clients(clients, mode, accounts.agency) or {}
         configs = res.get("clients", {})
+        learned = apply_learning(configs, res.get("learning"))
+        if learned:
+            log(f"업체 간 학습 반영: {learned}")
         log(f"대시보드 등록: 새 고객 {res.get('added', 0)}곳 · AI 관리 {sum(1 for c in configs.values() if is_managed(c))}곳 · 메일 발송 켜짐 {sum(1 for c in configs.values() if c.get('enabled'))}곳")
         # 홈페이지 '고객 추가'로 손으로 넣은 광고 계정 — 네이버 목록에 안 떠도, 발송을 켰고 대행사 키가 있으면 그 키로 봄
         known = {c["id"] for c in clients}
@@ -744,6 +762,7 @@ def autopilot_stage(conf: dict, today: dt.date) -> str:
 
 AUTOPILOT_TASKS = (("undo", "역효과 난 조치 되돌림"), ("bids", "입찰가 조정"), ("abtest", "진 광고 문구 끔"),
                    ("negatives", "제외 키워드 등록"),
+                   ("shift", "예산 옮김 (손해 캠페인 → 잘 되는 캠페인, 총액 그대로)"),
                    # 확장 운영 (홈페이지에서 따로 켠 고객만 실제로 함 — 꺼져 있으면 홈페이지가 건너뜀)
                    ("copy", "AI 새 문구 추가"), ("expand", "새 키워드 시험 등록·정리"), ("budget", "잘 되는 캠페인 예산 올림"))
 
