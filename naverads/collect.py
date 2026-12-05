@@ -578,6 +578,15 @@ def _extras(api, cid, s, result, daily, camp_name, group_names, product_items, t
                 out["budgetShift"] = sh
                 insights[:0] = [{"type": "budget", "title": x["title"], "detail": x["detail"]} for x in sh]
 
+    # 시장 달력 — 작년 같은 때(이 계정)의 다음 2주 수요 · 다가오는 공휴일 · 기념일 (홈페이지 자동 운영이 늘리는 한도에 씀)
+    if today and camp_name:
+        from calendar_kr import season_signal
+        sea = soft("시장 달력", lambda: season_signal(api, cid, list(camp_name), today))
+        if sea:
+            out["season"] = sea
+            for t in ([sea["advice"]] if sea.get("advice") else []) + (sea.get("eventAdvice") or []):
+                insights.append({"type": "budget", "title": "시장 달력", "detail": t})
+
     # 계정 구조 (중복 키워드 · 문구 하나뿐 · 예산 없음 · 너무 큰 광고그룹)
     struct = soft("계정 구조 점검", lambda: structure_audit(result["items"], text_ads, campaigns or [])) or []
     struct += soft("확장소재 점검", lambda: extension_audit(api, cid, result["items"])) or []
