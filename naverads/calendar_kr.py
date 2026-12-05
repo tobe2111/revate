@@ -38,7 +38,7 @@ def events_of(year: int) -> list[tuple[str, dt.date]]:
     out = [(n, dt.date(year, m, d)) for n, m, d in FIXED]
     out += [(n, dt.date.fromisoformat(v)) for n, v in LUNAR.get(year, {}).items()]
     out.append(("수능", _nth_weekday(year, 11, 3, 3)))              # 11월 셋째 목요일 (대개)
-    out.append(("블랙프라이데이", _nth_weekday(year, 11, 4, 4)))     # 11월 넷째 금요일
+    out.append(("블랙프라이데이", _nth_weekday(year, 11, 3, 4) + dt.timedelta(days=1)))   # 11월 넷째 목요일 다음 날
     return sorted(out, key=lambda x: x[1])
 
 
@@ -57,7 +57,13 @@ def last_year_date(name: str, d: dt.date) -> dt.date | None:
         return None
 
 
-def _amount(rows: dict) -> tuple[float, str]:
+FIELD = {"매출": "convAmt", "전환": "ccnt", "클릭": "clkCnt"}
+
+
+def _amount(rows: dict, metric: str | None = None) -> tuple[float, str]:
+    """기준 기간에서 고른 같은 단위(매출 · 전환 · 클릭)로만 비교 — 기간마다 단위를 따로 고르면 매출 ÷ 클릭 같은 엉뚱한 비율이 나옴."""
+    if metric:
+        return sum(to_num(v.get(FIELD[metric])) for v in rows.values()), metric
     sales = sum(to_num(v.get("convAmt")) for v in rows.values())
     conv = sum(to_num(v.get("ccnt")) for v in rows.values())
     clk = sum(to_num(v.get("clkCnt")) for v in rows.values())
@@ -75,7 +81,7 @@ def season_signal(api, cid: str, camps: list[str], today: dt.date) -> dict | Non
     ly = today - dt.timedelta(days=364)                               # 같은 요일로 맞춤 (52주 전)
     span = lambda a, b: api.stats(cid, camps, a.isoformat(), b.isoformat())
     base, metric = _amount(span(ly - dt.timedelta(days=28), ly - dt.timedelta(days=1)))
-    nxt, _ = _amount(span(ly, ly + dt.timedelta(days=13)))
+    nxt, _ = _amount(span(ly, ly + dt.timedelta(days=13)), metric)
     if base <= 0:
         return None                                                    # 작년 자료 없음 (신규 계정)
     next14 = (nxt / 14) / (base / 28) - 1
@@ -84,8 +90,8 @@ def season_signal(api, cid: str, camps: list[str], today: dt.date) -> dict | Non
         lyd = last_year_date(name, d)
         if not lyd:
             continue
-        ev, _ = _amount(span(lyd - dt.timedelta(days=1), lyd + dt.timedelta(days=1)))
-        pre, _ = _amount(span(lyd - dt.timedelta(days=29), lyd - dt.timedelta(days=2)))
+        pre, m = _amount(span(lyd - dt.timedelta(days=29), lyd - dt.timedelta(days=2)))
+        ev, _ = _amount(span(lyd - dt.timedelta(days=1), lyd + dt.timedelta(days=1)), m)
         if pre <= 0:
             continue
         lift = (ev / 3) / (pre / 28) - 1
