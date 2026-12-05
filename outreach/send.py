@@ -104,7 +104,7 @@ STATS_DAYS = 14                 # 조합별 반응을 셀 기간
 # 최근 SAFETY_WINDOW_DAYS 일 동안 보낸 메일 대비 반송·수신거부 비율이 기준을 넘으면 그날은 보내지 않고 보고만 함.
 # 잠깐 끄려면 GitHub Variables 에 SAFETY_OFF=1
 SAFETY_WINDOW_DAYS = 7
-SAFETY_MIN_SENT = 100           # 이만큼은 보내 본 뒤부터 비율을 따짐
+SAFETY_MIN_SENT = 300           # 이만큼은 보내 본 뒤부터 비율을 따짐 (너무 적으면 몇 건에도 비율이 크게 흔들림)
 BOUNCE_LIMIT = 0.05             # 반송 5% 초과 → 멈춤 (주소 목록 품질 문제, 계속 보내면 평판 하락)
 UNSUB_LIMIT = 0.01              # 수신거부 회신 1% 초과 → 멈춤 (스팸 신고도 비슷하게 늘고 있다는 신호)
 RUN_FAIL_LIMIT = 0.10           # 발송 중 즉시 거절 10% 초과(50통 이후) → 그날 중단
@@ -332,6 +332,18 @@ def body_text(m: email.message.Message, limit: int = 20000) -> str:
     return "\n".join(parts)[:limit]
 
 
+def is_temporary_delay(subj: str, text: str) -> bool:
+    """전송 지연(재시도 중) 안내인지. 최종 실패(Failure, 5.x.x)는 False."""
+    s = subj.lower()
+    if "(delay)" in s or "delayed" in s or "지연" in subj:
+        return True
+    t = text.lower()
+    if re.search(r"(?im)^action:\s*failed", t) or re.search(r"(?im)^status:\s*5\.", t):
+        return False
+    return bool(re.search(r"(?im)^action:\s*delayed", t) or "will retry" in t or "일시적인 문제" in text
+                or "다시 전송합니다" in text or re.search(r"(?im)^status:\s*4\.", t))
+
+
 def scan_mailbox(user: str, password: str) -> list[dict]:
     items: list[dict] = []
     since = (dt.datetime.now(KST) - dt.timedelta(days=UNSUB_LOOKBACK_DAYS)).strftime("%d-%b-%Y")
@@ -365,6 +377,8 @@ def scan_mailbox(user: str, password: str) -> list[dict]:
                 continue
             m = email.message_from_bytes(full[0][1])
             text = body_text(m)
+            if bounce and is_temporary_delay(subj, text):
+                continue   # '일시적인 문제, 나중에 다시 보냄' 안내 — 아직 실패가 아니므로 반송으로 세지 않음
             if bounce:
                 found = re.findall(r"(?im)^(?:final|original)-recipient:\s*rfc822;\s*<?([^\s>]+@[^\s>]+)>?", text)
                 if not found:
