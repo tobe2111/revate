@@ -381,6 +381,13 @@ def _extras(api, cid, s, result, daily, camp_name, group_names, product_items, t
             if breakdown.get(k):
                 insights += (segment_insights(hour_blocks(breakdown[k], s), "hourblock", s) if k == "hour"
                              else segment_insights(breakdown[k], k, s))
+        # 요일 · 시간대 입찰 가중치 배분안 (자동 적용은 네이버 요일·시간 설정 모양을 실제 계정에서 확인한 뒤 — 지금은 추천)
+        plan = {}
+        for x in insights:
+            if x.get("type") in ("weekday", "hour") and isinstance(x.get("weights"), dict):
+                plan.setdefault(x["type"], {}).update(x["weights"])
+        if plan:
+            out["schedulePlan"] = plan
 
     # 추천 입찰가: 감액·증액 키워드마다 구체적인 금액
     soft("추천 입찰가", lambda: suggest_bids(api, cid, result["items"], s))
@@ -678,6 +685,22 @@ def shape_probe(api, cid, items) -> list[str]:
         if isinstance(t, dict) and t.get("targetTp") == "TIME_WEEKLY_TARGET":
             out.append(f"모양 TIME_WEEKLY_TARGET target={_keys(t.get('target'))}")
             break
+    # 요일 · 시간 설정이 위 이름으로 안 나오는 계정이 있음 — 종류를 거르지 않고 받아 '어떤 설정 종류가 있는지'(이름 · 키만) 남김
+    try:
+        if any("TIME_WEEKLY_TARGET" in x for x in out):
+            raise StopIteration
+        allt = api.get("/ncc/targets", cid, ownerId=gid) or []
+        tps = sorted({str(t.get("targetTp")) for t in allt if isinstance(t, dict) and t.get("targetTp")})
+        if tps:
+            out.append(f"모양 설정 종류={','.join(tps)[:200]}")
+        for t in allt:
+            if isinstance(t, dict) and "TIME" in str(t.get("targetTp", "")).upper():
+                tg = t.get("target")
+                first = tg[0] if isinstance(tg, list) and tg else tg
+                out.append(f"모양 {t.get('targetTp')} target={_keys(tg)} 첫칸={_keys(first) if isinstance(first, dict) else type(first).__name__}")
+                break
+    except (StopIteration, Exception):  # noqa: BLE001 — 이미 찾았거나, 모양 확인은 실패해도 리포트는 계속
+        pass
     seen = set()
     for e in api.ad_extensions(cid, gid) or []:
         tp = str((e or {}).get("type", ""))
@@ -879,6 +902,39 @@ def landing_order(urls: list[str], by_group: list[tuple[str, str]], items) -> tu
         kws[u] = list(dict.fromkeys(kws.get(u, []) + top))[:5]
     order = sorted(dict.fromkeys(urls), key=lambda u: -ucost.get(u, 0))
     return order, kws
+
+
+PAGE_MIN_CLICKS = 100      # 페이지 성적을 말하려면 그 페이지로 간 클릭이 이만큼은 있어야
+PAGE_BAD_RATIO = 0.5       # 계정 평균 전환율의 이 비율 미만이면 '페이지가 판매를 막고 있음'
+
+
+def landing_scores(by_group: list[tuple[str, str]], items) -> list[dict]:
+    """광고 페이지별 성적: 그 페이지로 보내는 광고그룹의 광고비 · 클릭 · 전환을 모아, 계정 평균보다 전환율이 확실히 낮은 페이지를
+    광고비 큰 순으로. 입찰가를 아무리 맞춰도 들어간 페이지에서 안 사면 소용없음 — 고치면 판매가 늘 페이지."""
+    g: dict[str, list[float]] = {}
+    for it in items:
+        if it.level == "keyword" and it.adgroup_id:
+            a = g.setdefault(it.adgroup_id, [0.0, 0.0, 0.0])
+            a[0] += it.cost; a[1] += it.clk; a[2] += it.conv
+    pages: dict[str, list[float]] = {}
+    seen: set[tuple[str, str]] = set()
+    for u, gid in by_group:
+        if (u, gid) in seen or gid not in g:
+            continue
+        seen.add((u, gid))
+        p = pages.setdefault(u, [0.0, 0.0, 0.0])
+        for i in range(3):
+            p[i] += g[gid][i]
+    tot_clk = sum(v[1] for v in g.values()); tot_conv = sum(v[2] for v in g.values())
+    if tot_clk <= 0 or tot_conv <= 0:
+        return []
+    avg = tot_conv / tot_clk
+    out = []
+    for u, (cost, clk, conv) in pages.items():
+        if clk >= PAGE_MIN_CLICKS and conv / clk < avg * PAGE_BAD_RATIO:
+            out.append({"url": u, "cost": round(cost), "clk": round(clk), "conv": round(conv, 1),
+                        "cvr": round(conv / clk, 4), "avgCvr": round(avg, 4)})
+    return sorted(out, key=lambda x: -x["cost"])[:5]
 
 
 def ai_keywords(api, cid, items, text_ads, brand, ai_flag) -> list[dict]:
@@ -1288,6 +1344,17 @@ def build_report(api: NaverAds, client: dict, s: Settings, today: dt.date, *,
             extra["tracking"] = assess(*landing_order(landing_urls, landing_group, result["items"]), result["mode"] == "profit")
         except Exception as e:  # noqa: BLE001
             diagnostics.append(f"전환 추적 점검 실패: {type(e).__name__}")
+        try:
+            ls = landing_scores(landing_group, result["items"])
+            if ls:
+                extra["landingScores"] = ls
+                extra.setdefault("insights", []).extend({
+                    "type": "landing", "title": "광고 페이지가 판매를 막고 있음",
+                    "detail": f"{x['url'][:80]} — 이 페이지로 간 클릭 {x['clk']:,}번(광고비 {won(x['cost'])})의 전환율이 "
+                              f"{x['cvr'] * 100:.1f}%로 계정 평균 {x['avgCvr'] * 100:.1f}%의 절반도 안 됩니다. 입찰가보다 페이지를 고치는 게 먼저입니다 "
+                              "(첫 화면에 키워드에 맞는 상품 · 가격 · 연락 버튼, 휴대폰에서 빠르게)."} for x in ls)
+        except Exception as e:  # noqa: BLE001
+            diagnostics.append(f"페이지 성적 실패: {type(e).__name__}")
         if lead_info and lead_info["used"]:
             # 쇼핑검색 상품은 문의 추적이 못 셈 — '안 팔림'으로 판단해 자동 운영이 끄지 않게
             for p in extra.get("shoppingProducts") or []:

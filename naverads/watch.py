@@ -92,7 +92,7 @@ def runaway_candidates(watch: list[dict], stats: dict[str, dict]) -> list[dict]:
 
 
 def stop_runaway(dash, api: NaverAds, cid: str, now: dt.datetime) -> dict | None:
-    """자동 운영 고객: 오늘 돈 새는 키워드(평소 하루치 3배 넘게 · 전환 0)를 그날만 입찰가 30% 낮춤 — 다음 날 아침 원래대로."""
+    """자동 운영 고객: 오늘 돈 새는 키워드(평소 하루치 3배 넘게 · 전환 0)를 그날만 입찰가 20% 낮춤 — 다음 날 아침 원래대로."""
     watch = (dash.call("GET", f"/ads/api/clients/{cid}/watch-items") or {}).get("items") or []
     if not watch:
         return None
@@ -105,7 +105,7 @@ def stop_runaway(dash, api: NaverAds, cid: str, now: dt.datetime) -> dict | None
     if not done:
         return None
     saved = sum(max(0, int(d.get("today", 0)) - int(d.get("avg", 0))) for d in done)
-    return {"type": "runaway", "level": "주의", "title": f"돈 새는 키워드 {len(done)}개 입찰가를 30% 낮춤 (오늘만)",
+    return {"type": "runaway", "level": "주의", "title": f"돈 새는 키워드 {len(done)}개 입찰가를 20% 낮춤 (오늘만)",
             "detail": f"오늘 {now:%H}시까지 평소 하루치의 3배 넘게 썼는데 전환이 0인 키워드입니다 (평소보다 더 쓴 돈 약 {won(saved)}). "
                       "내일 아침 자동 운영이 원래 입찰가로 되돌린 뒤 평소대로 판단합니다."}
 
