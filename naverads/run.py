@@ -230,6 +230,10 @@ def is_managed(conf: dict) -> bool:
     return bool(conf.get("managed")) if "managed" in conf else bool(conf.get("enabled"))
 
 
+RUN_STARTED = time.time()
+RUN_BUDGET_S = int(os.environ.get("RUN_BUDGET_S", str(150 * 60)))   # 묶음 하나의 작업 시간 한도 (GitHub 은 3시간에 끊음)
+
+
 def main() -> None:
     mode = os.environ.get("MODE", "send").strip() or "send"
     if mode not in ("send", "dry-run", "test"):
@@ -324,6 +328,13 @@ def main() -> None:
     probed = False
     shapes_logged: set[str] = set()
     for n, client in enumerate(targets, 1):
+        # 묶음 하나는 3시간에 끊김 — 2시간 반이 넘으면 남은 고객은 예비 실행(1시간 뒤)이 이어서 하게 깔끔히 멈춤
+        if time.time() - RUN_STARTED > RUN_BUDGET_S:
+            rest = len(targets) - n + 1
+            results.append(f"{n}번째부터 {rest}곳: 시간이 모자라 이번엔 멈춤 — 예비 실행이 이어서 처리")
+            log(f"시간 한도 — 남은 {rest}곳은 예비 실행으로")
+            failed_partial += 1
+            break
         conf = configs.get(client["id"], {})
         if mode == "send" and not force and conf.get("sentOn") == today.isoformat():
             # 앞 실행이 도중에 멈춰 예비 실행이 다시 돌 때 두 번 안 가게. 다만 month 칸으로 월말 보고서를 다시 만들라고 했으면 그것만 함
@@ -785,6 +796,7 @@ def run_autopilot(dash, cid: str) -> str:
     무엇을 할지·안전장치(±30%·7일·대조군·이상 신호 날 쉼)는 홈페이지가 판단. 로그에는 개수만."""
     done, rest = [], []
     held_names: set[str] = set()      # 광고비 안전 한도에 걸려 멈춘 조치 (같은 항목을 여러 번 부를 때 한 번만 셈)
+    drift_names: set[str] = set()     # 네이버 값이 기록과 다르거나, 바꿨다는데 다시 읽어 보니 그대로인 조치
     for task, label in AUTOPILOT_TASKS:
         # 입찰가는 홈페이지가 한 번에 15개까지만 바꿈(네이버 호출 한도) — 남은 게 있고 진척이 있으면 몇 번 더 부름.
         # 키워드마다 7일 잠금이 있어 여러 번 불러도 한 키워드는 주 1회만 바뀜.
@@ -804,6 +816,8 @@ def run_autopilot(dash, cid: str) -> str:
                 return "⛔ " + str(r["skipped"])
             n += len(r.get("done") or [])
             held_names |= {str(x.get("name")) for x in r.get("skipped") or [] if isinstance(x, dict) and x.get("guard")}
+            drift_names |= {str(x.get("name")) for x in r.get("skipped") or [] if isinstance(x, dict)
+                            and (x.get("drift") or "다시 읽어 보니" in str(x.get("reason", "")))}
             if not (r.get("remaining") and r.get("done")):
                 break
         if n:
@@ -814,8 +828,11 @@ def run_autopilot(dash, cid: str) -> str:
     log(f"  자동 운영: {', '.join(done) or '바꿀 것 없음'}" + (f" · 한도로 멈춤 {held}개" if held else ""))
     hold_line = (f" 광고비 안전 한도에 걸려 멈춘 조치 {held}개는 하지 않았습니다 — 늘리거나 줄이는 폭을 키우려면 "
                  "설정에서 한도를 바꾸거나 대시보드에서 직접 적용해 주세요.") if held else ""
+    if drift_names:
+        hold_line += (f" ⚠️ 네이버의 실제 값이 기록과 다른 조치 {len(drift_names)}개 — 사람이 직접 바꿨거나 적용이 안 된 것입니다. "
+                      "대시보드의 조치 기록에서 확인해 주세요.")
     if not done:
-        return ("자동 운영:" + hold_line) if held else ""
+        return ("자동 운영:" + hold_line) if (held or drift_names) else ""
     return "자동 운영이 오늘 한 일: " + ", ".join(done) + (f" ({', '.join(rest)})" if rest else "") \
         + ". 대시보드의 조치 기록에서 확인하고 되돌릴 수 있습니다." + hold_line
 
