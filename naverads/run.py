@@ -118,6 +118,10 @@ class Dashboard:
     def put_tuning(self, cid: str, tuning: dict) -> None:
         self.call("PUT", f"/ads/api/clients/{cid}/tuning", tuning)
 
+    def put_run_summary(self, data: dict) -> None:
+        """실제 실행 결과(묶음별 분석 · 실패 · 자동 운영 수) — 콘솔 맨 위 '오늘 아침 실행 결과' 한 줄."""
+        self.call("PUT", "/ads/api/run-summary", data)
+
     def mark_sent(self, cid: str, day: str) -> None:
         self.call("PUT", f"/ads/api/clients/{cid}/sent", {"date": day})
 
@@ -185,6 +189,26 @@ def monthly_target(today: dt.date) -> tuple[int, int] | None:
     return None
 
 
+ZERO_WARN = ("⚠️ 오늘 아침 분석한 광고 계정이 0곳입니다 — 자동 운영도 아무 고객에게 돌지 않았습니다. "
+             "홈페이지 광고 화면에서 고객 카드의 'AI 관리'가 켜져 있는지, 고객별 네이버 키 · 대행사 키가 있는지 확인해 주세요.")
+
+
+def report_zero(today: dt.date) -> None:
+    """분석할 계정이 하나도 없는 날 — 조용히 끝내지 않고 운영사 결과 메일 · 콘솔에 경고 (첫 묶음만)."""
+    shard, shards = shard_of(os.environ)
+    if shard != 0:
+        return
+    text = f"{ZERO_WARN}\n네이버 광고 리포트 {today} — 대상 0곳"
+    if os.environ.get("SUMMARY_FILE"):
+        Path(os.environ["SUMMARY_FILE"]).write_text(text)
+    url, token = os.environ.get("DASHBOARD_URL", "").strip(), os.environ.get("DASHBOARD_TOKEN", "").strip()
+    if url and token:
+        try:
+            Dashboard(url, token).put_run_summary({"date": today.isoformat(), "shard": 0, "shards": shards, "total": 0, "targets": 0})
+        except Exception as e:  # noqa: BLE001
+            log(f"실행 결과 알리기 실패 ({type(e).__name__})")
+
+
 def is_managed(conf: dict) -> bool:
     """'AI 관리'(매일 아침 분석 · 자동 운영 대상). 홈페이지가 아직 이 칸을 안 주면(예전 판) 메일 발송 켜짐으로 대신."""
     conf = conf or {}
@@ -207,6 +231,8 @@ def main() -> None:
         if os.environ.get("GITHUB_STEP_SUMMARY"):
             with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as f:
                 f.write(msg + "\n")
+        if mode == "send":
+            report_zero(today)
         return
     try:
         accounts = load_accounts(make=NaverAds, extra=web_accounts)
@@ -255,6 +281,7 @@ def main() -> None:
             except Exception:  # noqa: BLE001
                 acts = []
 
+    total_targets = len(targets)          # 묶음으로 나누기 전 전체 — 0곳이면 경고 (예전엔 '할 일 없음'으로 조용히 끝남)
     only = {x.strip() for x in os.environ.get("ONLY", "").split(",") if x.strip()}
     if only:
         targets = [c for c in targets if c["id"] in only]
@@ -273,6 +300,7 @@ def main() -> None:
         log(f"월말 보고서도 만듭니다: {month[0]}-{month[1]:02d}")
     results = []
     failed = 0
+    done_n = auto_n = skip_n = 0
     failed_partial = 0      # 일일 처리는 됐지만 일부(월간 보고서)가 실패
     force = os.environ.get("FORCE_RESEND", "").strip() in ("1", "true")    # 사람이 손으로 돌린 send — 다시 보내려는 것
     probed = False
@@ -308,6 +336,7 @@ def main() -> None:
                 if "실패" in mnote:
                     failed_partial += 1
             results.append(line)
+            skip_n += 1
             continue
         s = Settings.from_dict(conf)
         client = {**client, "name": conf.get("name") or client["name"]}
@@ -464,6 +493,9 @@ def main() -> None:
                 note += mnote
                 if "실패" in mnote:
                     failed_partial += 1
+            done_n += 1
+            if auto_line and "바꿀 것 없음" not in auto_line.split("·")[0]:
+                auto_n += 1
             # 운영사 요약 메일에 자동 운영이 한 일을 그대로 (개수 · 종류만 — 고객 이름 · 키워드는 넣지 않음). 첫 고객부터 매일 아침 눈으로 확인
             results.append(f"{n}번째: 대시보드 갱신 · {note}" + (" · 🚀 오늘부터 자동 운영 실제 적용 시작 — 첫 주는 조치 기록을 같이 봐 주세요" if stage == "start" else "") + (f" · {auto_line.split(' 대시보드의')[0]}" if auto_line else "")
                            + (f" · 이상 신호 {alert_n}건" if alert_n else "")
@@ -487,6 +519,14 @@ def main() -> None:
 
     label = f" (묶음 {shard + 1}/{shards})" if shards > 1 else ""
     summary = f"네이버 광고 리포트 {today}{label} — 대상 {len(targets)}곳\n" + "\n".join(results)
+    if mode == "send" and not only and total_targets == 0 and shard == 0:
+        summary = ZERO_WARN + "\n\n" + summary
+    if mode == "send" and dash and not only:
+        try:
+            dash.put_run_summary({"date": today.isoformat(), "shard": shard, "shards": shards, "total": total_targets,
+                                  "targets": len(targets), "ok": done_n, "failed": failed, "auto": auto_n, "skipped": skip_n})
+        except Exception as e:  # noqa: BLE001
+            log(f"실행 결과 알리기 실패 ({type(e).__name__})")
     print("\n" + summary)
     if os.environ.get("GITHUB_STEP_SUMMARY"):
         with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as f:
