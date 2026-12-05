@@ -8,6 +8,7 @@
  *  - 매일 보낼 대상(통신판매 · 이메일 있음 · 아직 안 보냄 · 대행사 아님 · 수신거부 아님)을 골라서 알려줌
  *  - 보낸 결과를 "자동발송_로그" 탭과 "발송기록" 탭에 기록
  *  - 수신거부 / 반송된 주소를 "수신거부" 탭에 모아서 다음부터 제외
+ *  - 매일 "파워링크 광고주 DB"의 [이메일 있는 업체] 탭을 가장 먼저 보냄(새로 쌓이는 업체도 다음 날 자동 포함)
  *  - 파트너 풀 대상을 다 보내면 "예전 발송 명단" 시트(RESEND_SHEET_ID)에서 이어서 고름
  *
  * 메일을 직접 보내지는 않습니다(발송은 GitHub 에서 구글 워크스페이스 메일 서버로 함).
@@ -36,6 +37,13 @@ const EMAIL_RE = /^[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}$/;
 const RESEND_SHEET_ID = '1UXRpxDOkq_10uT4_wRLyYCk9nEwCztkGb9AU0dRTaKk';
 const RESEND_SKIP_DOMAINS = ['smartstore.naver.com'];   // 실제 메일함이 아닌 주소
 
+// 최우선으로 보낼 "파워링크 광고주 DB (유어팀)" → [이메일 있는 업체] 탭
+// A열 업체명, T열 이메일, V열 영업 상태(국세청), W열 하단 이메일(있으면 이것을 먼저 씀). 로그에는 "P행번호" 로 기록됨.
+const PRIORITY_SHEET_ID = '1DXoQYgXRDpfMzyIVmRYgB3hAFASRY-2tr7lwE7h-rUk';
+const PRIORITY_TAB = '이메일 있는 업체';
+const P_COL_NAME = 1, P_COL_EMAIL = 20, P_COL_STATUS = 22, P_COL_FOOTER_EMAIL = 23;
+const P_CLOSED_RE = /폐업|휴업/;
+
 /* ───────────────────── 처음 한 번만 실행 ───────────────────── */
 
 /** 처음 한 번 실행: 필요한 탭을 만들고, 비밀 토큰을 만들어 실행 로그에 보여줍니다. */
@@ -55,7 +63,7 @@ function setup() {
 /** 미리보기: 오늘 보낼 대상 수와 앞 10곳을 실행 로그에 보여줍니다(메일은 안 보냄). */
 function preview() {
   const r = computeTargets_(10);
-  Logger.log('남은 전체 대상: ' + r.remaining + '곳');
+  Logger.log('남은 전체 대상: ' + r.remaining + '곳 (최우선 ' + r.priorityRemaining + ' · 파트너 풀 ' + r.poolRemaining + ' · 예전 명단 ' + r.resendRemaining + ')');
   r.targets.forEach(function (t, i) { Logger.log((i + 1) + '. ' + t.name + ' <' + t.email + '>'); });
 }
 
@@ -140,6 +148,16 @@ function computeTargets_(limit) {
 
   const targets = [];
   const picked = new Set();
+
+  // 1순위: 파워링크 광고주 DB [이메일 있는 업체]
+  let priorityRemaining = 0;
+  if (PRIORITY_SHEET_ID) {
+    const pr = priorityTargets_(limit, doneEmails, picked, agEmails, agNames);
+    pr.targets.forEach(function (t) { targets.push(t); });
+    priorityRemaining = pr.remaining;
+  }
+
+  // 2순위: 파트너 풀
   let remaining = 0;
   for (let i = 0; i < n; i++) {
     if (String(subs[i][0]) !== TARGET_SUBTYPE) continue;
@@ -169,8 +187,37 @@ function computeTargets_(limit) {
     r.targets.forEach(function (t) { targets.push(t); });
     resendRemaining = r.remaining;
   }
-  return { ok: true, targets: targets, remaining: remaining + resendRemaining,
-           poolRemaining: remaining, resendRemaining: resendRemaining };
+  return { ok: true, targets: targets, remaining: priorityRemaining + remaining + resendRemaining,
+           priorityRemaining: priorityRemaining, poolRemaining: remaining, resendRemaining: resendRemaining };
+}
+
+function priorityTargets_(limit, doneEmails, picked, agEmails, agNames) {
+  const sh = SpreadsheetApp.openById(PRIORITY_SHEET_ID).getSheetByName(PRIORITY_TAB);
+  if (!sh) return { targets: [], remaining: 0 };
+  const n = sh.getLastRow() - 1;
+  if (n <= 0) return { targets: [], remaining: 0 };
+  const width = Math.min(sh.getLastColumn(), P_COL_FOOTER_EMAIL);
+  const vals = sh.getRange(2, 1, n, width).getValues();
+  const targets = [];
+  let remaining = 0;
+  for (let i = 0; i < n; i++) {
+    const row = vals[i];
+    const name = String(row[P_COL_NAME - 1] || '').trim();
+    const status = String(row[P_COL_STATUS - 1] || '');
+    if (P_CLOSED_RE.test(status)) continue;
+    if (AGENCY_NAME_RE.test(name) || agNames.has(normName_(name))) continue;
+    const cands = splitEmails_(width >= P_COL_FOOTER_EMAIL ? row[P_COL_FOOTER_EMAIL - 1] : '')
+      .concat(splitEmails_(row[P_COL_EMAIL - 1]));
+    if (cands.some(function (x) { return agEmails.has(x.toLowerCase()); })) continue;
+    const pick = cands.map(function (x) { return x.toLowerCase(); }).filter(function (l) {
+      return RESEND_SKIP_DOMAINS.indexOf(l.split('@')[1]) < 0 && !doneEmails.has(l) && !picked.has(l);
+    })[0];
+    if (!pick) continue;
+    picked.add(pick);
+    remaining++;
+    if (targets.length < limit) targets.push({ id: 'P' + (i + 2), name: name, email: pick });
+  }
+  return { targets: targets, remaining: remaining };
 }
 
 function resendTargets_(limit, doneEmails, picked) {
@@ -256,8 +303,8 @@ function ensureTab_(ss, name, header) {
   return sh;
 }
 
-/* ───────────────────── 매일 오전 7시 자동 발송 깨우기 ───────────────────── */
-// GitHub 예약 실행은 자주 늦거나 건너뛰어서, 구글 시간 트리거가 매일 오전 7시에 GitHub 발송을 직접 실행합니다.
+/* ───────────────────── 매일 오전 8시 30분 자동 발송 깨우기 ───────────────────── */
+// GitHub 예약 실행은 자주 늦거나 건너뛰어서, 구글 시간 트리거가 매일 오전 8시 30분쯤에 GitHub 발송을 직접 실행합니다.
 // 준비: [프로젝트 설정 → 스크립트 속성]에 GITHUB_TOKEN(Actions 읽기·쓰기 권한 토큰)을 넣고, setupDailyTrigger 를 한 번 실행.
 // 주말·쉬는 날은 GitHub 쪽(send.py)에서 알아서 건너뜁니다. 하루에 두 번 보내지도 않습니다.
 
@@ -265,18 +312,18 @@ const GH_REPO = 'tobe2111/revate';
 const GH_WORKFLOW = 'outreach.yml';
 const ALERT_TO = 'urteam.corp@gmail.com';
 
-/** 처음 한 번 실행: 매일 오전 7시(한국시간) 트리거를 만듭니다. 여러 번 실행해도 1개만 남습니다. */
+/** 처음 한 번 실행: 매일 오전 8시 30분(한국시간) 트리거를 만듭니다. 여러 번 실행해도 1개만 남습니다. */
 function setupDailyTrigger() {
   ScriptApp.getProjectTriggers().forEach(function (t) {
     if (t.getHandlerFunction() === 'triggerDailySend') ScriptApp.deleteTrigger(t);
   });
-  ScriptApp.newTrigger('triggerDailySend').timeBased().everyDays(1).atHour(7).nearMinute(0)
+  ScriptApp.newTrigger('triggerDailySend').timeBased().everyDays(1).atHour(8).nearMinute(30)
     .inTimezone('Asia/Seoul').create();
-  Logger.log('매일 오전 7시(한국시간) 자동 발송 예약 완료');
+  Logger.log('매일 오전 8시 30분쯤(한국시간) 자동 발송 예약 완료');
   triggerDailySend_(true);
 }
 
-/** 매일 오전 7시에 자동으로 실행됨 */
+/** 매일 오전 8시 30분쯤 자동으로 실행됨 */
 function triggerDailySend() { triggerDailySend_(false); }
 
 function triggerDailySend_(checkOnly) {

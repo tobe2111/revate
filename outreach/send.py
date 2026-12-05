@@ -603,7 +603,7 @@ def main() -> None:
     targets, remaining = res["targets"], res["remaining"]
     log(f"오늘 목표 {limit}통 · 받아온 대상 {len(targets)}곳 · 남은 전체 대상 {remaining}곳")
     if "resendRemaining" in res:
-        log(f"  └ 파트너 풀 {res.get('poolRemaining', 0)}곳 · 예전 발송 명단 {res['resendRemaining']}곳")
+        log(f"  └ 최우선(파워링크 광고주) {res.get('priorityRemaining', 0)}곳 · 파트너 풀 {res.get('poolRemaining', 0)}곳 · 예전 발송 명단 {res['resendRemaining']}곳")
     if mode == "dry-run":
         doms: dict[str, int] = {}
         for t in targets:
