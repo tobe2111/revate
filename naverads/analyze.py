@@ -278,6 +278,13 @@ def has_conversion_data(items: list[Item]) -> bool:
     return any(it.conv > 0 or it.sales > 0 for it in items)
 
 
+# 효율 모드에서도 '클릭 효율 좋은 키워드'는 증액 — 홈페이지가 이번 주 줄인 만큼만 늘림(총액 그대로).
+# 시뮬레이션(전환 추적 없는 시장 · 120개 · 8주 이익): 증액 없음 245.7만 · −321.0만 → 줄인 만큼만 증액 243.5만 · −245.5만(합계 +73만).
+# 한도 없이 늘리면 오히려 나빠짐(235.6만 · −325.5만) — 그래서 '줄인 만큼만'
+EFF_UP = True
+EFF_UP_CTR = 2.0      # 시뮬레이션(전환 추적 없는 시장 · 120개): 1.5배보다 2배가 두 시장 모두 조금 나음
+
+
 def judge_efficiency(items: list[Item], s: Settings) -> None:
     """전환 추적이 없는 계정용. 이익을 알 수 없으므로 '증액·중단'은 내지 않고
     클릭당 비용·클릭률·순위만으로 비싸게 사는 클릭을 찾아 감액을 권합니다."""
@@ -313,6 +320,11 @@ def judge_efficiency(items: list[Item], s: Settings) -> None:
         elif it.level == "keyword" and it.rank and it.rank <= 1.5 and avg_cpc and cpc > avg_cpc:
             it.verdict = "감액"
             notes.append(f"평균 {it.rank:.1f}위 유지 비용이 큼 → 2~3위로 낮춰도 됨")
+        elif EFF_UP and it.level == "keyword" and avg_ctr and ctr >= avg_ctr * EFF_UP_CTR and cpc <= avg_cpc \
+                and (not it.rank or it.rank > 2):
+            # 클릭률이 평균의 1.5배 넘고 클릭당 비용은 평균 이하 · 아직 1~2위가 아님 → 더 위로 (홈페이지는 같은 날 줄인 만큼만 늘림)
+            it.verdict = "증액"
+            notes.append(f"클릭률이 평균의 {ctr / avg_ctr:.1f}배인데 클릭당 비용은 평균 이하 — 더 위에 보이면 같은 돈으로 클릭이 늘어날 키워드")
         else:
             it.verdict = "유지"
             if avg_ctr and ctr >= avg_ctr * 1.5 and cpc <= avg_cpc:

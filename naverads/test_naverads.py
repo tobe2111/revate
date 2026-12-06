@@ -405,7 +405,7 @@ class EfficiencyModeTest(unittest.TestCase):
         res = analyze(items, s)
         self.assertEqual(res["mode"], "efficiency")
         v = {it.id: it.verdict for it in res["items"]}
-        self.assertEqual(v, {"a": "감액", "b": "유지", "c": "감액", "d": "판단 보류"})
+        self.assertEqual(v, {"a": "감액", "b": "증액", "c": "감액", "d": "판단 보류"})   # b: 클릭률 2.5배 · 싼 클릭 → 증액 (홈페이지가 줄인 만큼만)
         self.assertNotIn("중단 검토", v.values())
         self.assertEqual(res["lossCost"], 0)
         self.assertTrue(all(it.profit == 0 for it in res["items"]))
