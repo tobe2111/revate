@@ -1,0 +1,152 @@
+"""메타 리포트 → AI 코멘트 · 기본 요약 · 웹페이지(HTML).
+
+AI 는 네이버 리포트와 같은 연결(naverads/ai.py: API 키 또는 ID 페더레이션)을 씁니다.
+AI 를 못 쓰면 규칙으로 만든 기본 요약을 넣습니다.
+"""
+
+from __future__ import annotations
+
+import html
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "naverads"))
+
+from analyze import pct, won  # noqa: E402
+
+META_SYSTEM = """당신은 한국 온라인 광고 대행사의 시니어 퍼포먼스 마케터입니다.
+광고주(쇼핑몰·소상공인 사장님)에게 보내는 '메타(인스타그램·페이스북) 광고 코멘트'를 씁니다.
+
+원칙
+- 사장님이 바로 이해하도록 쉬운 한국어로. 전문용어(ROAS, CTR, 빈도 등)는 쓰면 괄호로 한 번 풀어 씁니다.
+- 숫자는 주어진 데이터에 있는 것만 씁니다. 지어내지 않습니다.
+- 마크다운 기호(**, #, `)를 쓰지 않습니다. 목록은 줄 앞에 '- '만 씁니다.
+- 매출이 아니라 '실제로 남은 돈(이익)' 기준으로 판단합니다.
+- 메타 화면의 매출에는 광고를 '보기만 하고' 산 구매가 섞여 있습니다. 이 리포트는 '누르고 산' 구매만 인정했다는 점을 필요하면 짧게 설명합니다.
+- 판단 단위는 광고(소재)와 광고세트입니다. 예산은 광고세트에 걸려 있으니 예산 이야기는 광고세트 이름으로 합니다.
+- 지친 소재(같은 사람에게 너무 자주 보여 클릭률이 떨어진 소재)가 있으면 '같은 메시지, 새 이미지·영상'으로 교체를 권합니다.
+- 메타는 예산을 한 번에 크게 바꾸면 학습이 다시 시작되므로, 늘리거나 줄일 때 20% 이내로 나눠서 하라고 권합니다.
+- 광고를 직접 바꾸지 않습니다. "~를 추천드립니다", "~를 검토해보세요" 처럼 제안만 합니다.
+- 형식: 인사 없이 바로 본문. 4~6개의 짧은 문단 또는 글머리표. 마지막 줄은 이번 주 가장 중요한 할 일 1가지.
+- '판단방식'이 전환 추적 없음이면 이익·손해를 말하지 말고, 메타 픽셀·전환 API 설정을 권한 뒤 클릭 효율로만 씁니다."""
+
+KEYS = ("name", "adgroup", "cost", "clk", "sales", "metaSales", "profit", "realRoas", "ctr", "verdict", "note")
+
+
+def payload(rep: dict) -> dict:
+    pick = lambda x: {k: x[k] for k in KEYS if k in x}
+    return {
+        "판단방식": "실제 이익 기준 (누르고 산 구매만 인정)" if rep["mode"] == "profit" else "전환 추적 없음 — 클릭 효율로만 판단",
+        "기간": rep["period"],
+        "설정": rep["settings"],
+        "손익분기ROAS": rep["breakEvenRoas"],
+        "합계": rep["totals"],
+        "판정별_소재수": rep["byVerdict"],
+        "손해중인광고비": rep["lossCost"],
+        "하루절약가능액": rep["saving"],
+        "광고세트": [pick(x) for x in rep["adsets"][:10]],
+        "소재": [pick(x) for x in rep["ads"][:15]],
+        "지친소재": rep["fatigue"],
+        "예산옮기기": rep["budgetMoves"],
+        "알림": rep["insights"],
+    }
+
+
+def rule_comment(rep: dict) -> list[str]:
+    """AI 없이도 보낼 수 있는 기본 요약."""
+    t = rep["totals"]
+    lines = []
+    if rep["mode"] == "profit":
+        lines.append(f"- 최근 {rep['period']['days']}일 메타 광고비 {won(t['cost'])}, 누르고 산 매출 {won(t['sales'])} "
+                     f"(실제 ROAS {pct(t['realRoas'])}, 손익분기 {pct(rep['breakEvenRoas'])}).")
+        lines.append(f"- 실제로 남은 돈: {won(t['profit'])}." if t["profit"] >= 0 else f"- 실제로는 {won(-t['profit'])} 손해입니다.")
+        if t["viewSales"]:
+            lines.append(f"- 메타 화면 매출 {won(t['metaSales'])} 중 {won(t['viewSales'])}는 '보기만 하고 산' 구매라 빼고 계산했습니다.")
+    else:
+        lines.append("- 구매 전환이 잡히지 않아 이익을 계산할 수 없습니다. 메타 픽셀·전환 API 설정을 먼저 권합니다.")
+    for m in rep["budgetMoves"][:3]:
+        lines.append(f"- 예산 옮기기: {m['from']} → {m['to']} 하루 {won(m['perDay'])}.")
+    for f in rep["fatigue"][:3]:
+        lines.append(f"- 지친 소재 '{f['name']}': 새 이미지·영상으로 교체를 권합니다.")
+    stop = [a["name"] for a in rep["ads"] if a["verdict"] == "중단 검토"][:3]
+    if stop:
+        lines.append("- 끄기 검토: " + ", ".join(stop))
+    return lines
+
+
+def ai_comment(rep: dict) -> str | None:
+    try:
+        from ai import _ask_text, ai_ready
+    except ImportError:          # anthropic 패키지가 없는 곳
+        return None
+    if not ai_ready():
+        return None
+    return _ask_text(META_SYSTEM, "다음 메타 광고 분석 데이터로 이번 코멘트를 써주세요.", payload(rep))
+
+
+# ───────── 웹페이지 ─────────
+BADGE = {"증액": "#16a34a", "유지": "#2563eb", "감액": "#d97706", "중단 검토": "#dc2626", "판단 보류": "#64748b"}
+
+
+def _e(x) -> str:
+    return html.escape(str(x))
+
+
+def _note(r: dict) -> str:
+    return f"<div class=note>{_e(r['note'])}</div>" if r.get("note") else ""
+
+
+def _table(rows: list[dict], label: str) -> str:
+    body = "".join(
+        f"<tr><td>{_e(r['name'])}<div class=sub>{_e(r.get('adgroup', '')) if r['level'] == 'ad' else _e(r.get('campaign', ''))}</div></td>"
+        f"<td class=n>{won(r['cost'])}</td><td class=n>{r['clk']:,}</td><td class=n>{won(r['sales'])}"
+        f"<div class=sub>메타 표시 {won(r.get('metaSales', r['sales']))}</div></td>"
+        f"<td class=n>{pct(r['realRoas'])}</td><td class=n>{won(r['profit'])}</td>"
+        f"<td><span class=badge style='background:{BADGE.get(r['verdict'], '#64748b')}'>{_e(r['verdict'])}</span>"
+        f"<div class=sub>{_e(r['action'])}</div>{_note(r)}</td></tr>"
+        for r in rows)
+    return (f"<table><thead><tr><th>{label}</th><th>광고비</th><th>링크 클릭</th><th>인정 매출</th>"
+            f"<th>실제 ROAS</th><th>실제 이익</th><th>판정</th></tr></thead><tbody>{body}</tbody></table>")
+
+
+def build_html(rep: dict, comment_lines: list[str], ai_used: bool) -> str:
+    t, acct = rep["totals"], rep.get("account") or {}
+    demo = "<div class=demo>연습용 가상 데이터입니다. 실제 광고 성과가 아닙니다.</div>" if acct.get("demo") else ""
+    kpis = [("광고비", won(t["cost"]), "부가세 포함" if rep["settings"]["vat"] else ""),
+            ("인정 매출", won(t["sales"]), "광고를 누르고 산 구매"),
+            ("실제 ROAS", pct(t["realRoas"]), f"손익분기 {pct(rep['breakEvenRoas'])}"),
+            ("실제 이익", won(t["profit"]), f"마진 {rep['settings']['margin']:g}% 기준")]
+    kpi_html = "".join(f"<div class=kpi><div class=k>{a}</div><div class=v>{b}</div><div class=sub>{c}</div></div>"
+                       for a, b, c in kpis)
+    gap = ""
+    if t["viewSales"]:
+        gap = (f"<div class=box><b>메타 화면 매출 {won(t['metaSales'])} (ROAS {pct(t['metaRoas'])})</b> 중 "
+               f"<b>{won(t['viewSales'])}</b>({pct(t['viewShare'])})는 광고를 <b>보기만 하고</b> 산 구매입니다. "
+               "광고가 없어도 샀을 사람이 섞여 있어 이 리포트에서는 뺐습니다.</div>")
+    ins = "".join(f"<li><b>{_e(i['title'])}</b><br>{_e(i['detail'])}</li>" for i in rep["insights"])
+    comment = "<br>".join(_e(x) for x in comment_lines)
+    return f"""<!doctype html><html lang=ko><head><meta charset=utf-8>
+<meta name=viewport content="width=device-width,initial-scale=1"><title>메타 광고 리포트</title><style>
+body{{font-family:-apple-system,'Apple SD Gothic Neo','Malgun Gothic',sans-serif;background:#f8fafc;color:#0f172a;margin:0;padding:24px 16px}}
+.wrap{{max-width:1000px;margin:auto}} h1{{font-size:22px;margin:0 0 4px}} h2{{font-size:17px;margin:28px 0 10px}}
+.sub{{color:#64748b;font-size:12px}} .note{{color:#b45309;font-size:12px;margin-top:2px}}
+.kpis{{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:10px;margin:16px 0}}
+.kpi,.box,.card{{background:#fff;border:1px solid #e2e8f0;border-radius:12px;padding:14px}}
+.k{{color:#64748b;font-size:13px}} .v{{font-size:22px;font-weight:700;margin:4px 0}}
+.box{{background:#fff7ed;border-color:#fed7aa;font-size:14px;line-height:1.6}}
+.demo{{background:#fef9c3;border:1px solid #fde047;border-radius:8px;padding:8px 12px;margin:10px 0;font-size:14px}}
+.card{{line-height:1.7;font-size:14px}} ul{{padding-left:18px;line-height:1.6;font-size:14px}} li{{margin-bottom:8px}}
+table{{width:100%;border-collapse:collapse;background:#fff;font-size:13px;border:1px solid #e2e8f0;border-radius:12px;overflow:hidden}}
+th,td{{padding:9px 8px;border-bottom:1px solid #f1f5f9;text-align:left;vertical-align:top}} th{{background:#f1f5f9;font-weight:600}}
+.n{{text-align:right;white-space:nowrap}} .badge{{color:#fff;border-radius:6px;padding:2px 8px;font-size:12px;white-space:nowrap}}
+.scroll{{overflow-x:auto}}
+</style></head><body><div class=wrap>
+<h1>메타 광고 리포트 · {_e(acct.get('name', ''))}</h1>
+<div class=sub>{_e(rep['period']['since'])} ~ {_e(rep['period']['until'])} ({rep['period']['days']}일) · 광고 설정은 바꾸지 않고 추천만 합니다</div>
+{demo}<div class=kpis>{kpi_html}</div>{gap}
+<h2>{'AI 코멘트' if ai_used else '요약'}</h2><div class=card>{comment}</div>
+<h2>꼭 볼 것</h2><ul>{ins or '<li>특별한 알림이 없습니다.</li>'}</ul>
+<h2>광고세트 (예산 단위)</h2><div class=scroll>{_table(rep['adsets'], '광고세트')}</div>
+<h2>광고 소재</h2><div class=scroll>{_table(rep['ads'], '소재')}</div>
+<p class=sub>판정: 실제 ROAS 가 손익분기의 1.3배 이상 증액, 1~1.3배 유지, 0.7~1배 감액, 그 아래 중단 검토. 링크 클릭 {rep['settings']['minClicks']}회 미만은 판단 보류.</p>
+</div></body></html>"""
