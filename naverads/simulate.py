@@ -209,6 +209,8 @@ class SimAPI(NaverAds):
                     sig = e["signups"] if day + dt.timedelta(days=1) < self.now else 0
                     imp += e["imp"]; clk += e["clk"]; cost += e["cost"]; rank_w += e["rank"] * e["imp"]
                     conv += n + sig; sales += amt
+        if ABLATE.get("no_conv"):        # 실험용: 전환 추적이 없는 계정 (효율 모드로 판단)
+            conv = sales = 0.0
         return {"impCnt": imp, "clkCnt": clk, "salesAmt": round(cost), "ccnt": conv, "convAmt": round(sales),
                 "avgRnk": rank_w / imp if imp else 0}
 
@@ -326,6 +328,22 @@ def apply_report(kws: list[Kw], rep: dict) -> int:
         drop = {id(i) for i in stops}
         items = [i for i in items if id(i) not in drop]
     step_cap = ABLATE.get("step_cap")    # 홈페이지 자동 운영: 입찰가 한 번에 바꾸는 폭 한도 (예: 0.3 = ±30%)
+    if ABLATE.get("net_zero"):
+        # 홈페이지 효율 모드 흉내: 늘리는 조치는 같은 날 줄인 만큼만 (광고비 총액이 늘지 않게) — 줄이기 먼저, 늘리기는 효율 좋은 순
+        days = max(1, rep.get("period", {}).get("days", 14))
+        dd = []
+        for it in items:
+            k = by.get(it["id"])
+            if not k or it["verdict"] not in ("증액", "감액"):
+                dd.append((it, 0.0)); continue
+            nb = it.get("suggestedBid") or k.bid * (1.2 if it["verdict"] == "증액" else 0.8)
+            dd.append((it, it["cost"] / days * (nb / k.bid - 1) if k.bid else 0.0))
+        room = -sum(d for _, d in dd if d < 0)
+        kept = [it for it, d in dd if d <= 0]
+        for it, d in sorted(((it, d) for it, d in dd if d > 0), key=lambda x: x[1]):
+            if d <= room:
+                room -= d; kept.append(it)
+        items = kept
     for it in items:
         k = by.get(it["id"])
         if not k:
