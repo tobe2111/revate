@@ -327,6 +327,13 @@ def apply_report(kws: list[Kw], rep: dict) -> int:
         stops = sorted((i for i in items if i["verdict"] == "중단 검토"), key=lambda i: i.get("profit") or 0)[stop_cap:]
         drop = {id(i) for i in stops}
         items = [i for i in items if id(i) not in drop]
+    floor = ABLATE.get("eff_floor")      # 실험용: 효율 모드 광고비 바닥 — 처음 광고비의 이 비율 아래로는 더 줄이지 않음
+    if floor and rep.get("mode") == "efficiency":
+        days = max(1, rep.get("period", {}).get("days", 14))
+        now = sum(i["cost"] for i in rep["items"] if i.get("level") == "keyword") / days
+        first = ABLATE.setdefault("_first", {}).setdefault(id(kws), now)
+        if now < first * floor:
+            items = [i for i in items if i["verdict"] not in ("감액", "중단 검토")]
     step_cap = ABLATE.get("step_cap")    # 홈페이지 자동 운영: 입찰가 한 번에 바꾸는 폭 한도 (예: 0.3 = ±30%)
     if ABLATE.get("net_zero"):
         # 홈페이지 효율 모드 흉내: 늘리는 조치는 같은 날 줄인 만큼만 (광고비 총액이 늘지 않게) — 줄이기 먼저, 늘리기는 효율 좋은 순
@@ -397,6 +404,11 @@ ABLATE: dict = {}       # 실험용: {"lag": 0, "shrink": False, "basis": "all",
 def run(seed: int, mode: str) -> dict:
     rng = random.Random(seed)
     kws = make_market(rng)
+    if ABLATE.get("fair_start"):        # 실험용: 이미 잘 관리된 계정 (입찰가가 최적 근처 ±25% 에서 시작)
+        fr = random.Random(seed * 31 + 5)
+        for k in kws:
+            b = k.best_bid()
+            k.bid = max(70, round((b or 70) * fr.uniform(0.8, 1.25) / 10) * 10)
     if mode == "oracle":
         for k in kws:
             b = k.best_bid()
