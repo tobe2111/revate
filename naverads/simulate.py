@@ -502,7 +502,7 @@ def run(seed: int, mode: str) -> dict:
             simulate_day(kws, day, sim_rng)
             nxt = day + dt.timedelta(days=1)
             if mode in ("ours", "simple") and nxt.weekday() == 0 and i >= ABLATE.get("start_day", 13):   # start_day: 자동 운영 시작을 늦춘 날 (켠 뒤 지켜보기 기간 흉내)
-                conf = {"margin": MARGIN * 100}
+                conf = {"margin": MARGIN * 100, **((ABLATE.get("conf") or {}) if mode == "ours" else {})}
                 if mode == "simple" or (mode == "ours" and ABLATE.get("basis") == "all"):
                     conf["convBasis"] = "all"
                 s = Settings.from_dict(conf)
