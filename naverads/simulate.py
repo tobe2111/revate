@@ -327,6 +327,33 @@ def apply_report(kws: list[Kw], rep: dict) -> int:
         stops = sorted((i for i in items if i["verdict"] == "중단 검토"), key=lambda i: i.get("profit") or 0)[stop_cap:]
         drop = {id(i) for i in stops}
         items = [i for i in items if id(i) not in drop]
+    fb = ABLATE.get("owner_fb")         # 실험용: 사장님 주간 한 줄 응답 '손님이 줄었다' 흉내 — 최근 7일 실제 판매가 시작 전보다 이 비율 넘게 줄면 감액 · 끄기를 멈춤
+    if fb and rep.get("mode") == "efficiency" and rep.get("_sim_day"):
+        today = rep["_sim_day"]
+        def buys(a, b):
+            if ABLATE.get("owner_fb_profit"):       # 매출 − 광고비(남는 돈)로 답함
+                return sum(sum(x for _, x in e["buys"]) * MARGIN - e["cost"] for k in kws for d, e in k.log.items() if a <= d < b)
+            return sum(len(e["buys"]) for k in kws for d, e in k.log.items() if a <= d < b)
+        st = ABLATE.setdefault("_fb0", {})
+        if id(kws) not in st:
+            st[id(kws)] = buys(today - dt.timedelta(days=14), today) / 2
+        base0, now = st[id(kws)], buys(today - dt.timedelta(days=7), today)
+        said = (now < base0 - abs(base0) * fb) if ABLATE.get("owner_fb_profit") else (base0 > 0 and now < base0 * (1 - fb))
+        err = ABLATE.get("owner_fb_err")       # 사장님 답이 이 확률로 반대로 나옴
+        if err and random.Random(hash((today.toordinal(), len(kws), round(base0)))).random() < err:
+            said = not said
+        streak = ABLATE.setdefault("_fbn", {"n": 0})
+        streak["n"] = streak["n"] + 1 if said else 0
+        if streak["n"] >= ABLATE.get("owner_fb_need", 1):
+            items = [i for i in items if i["verdict"] not in ("감액", "중단 검토")]
+            if ABLATE.get("owner_fb_restore"):         # 줄어든 만큼 되살림: 이번 주 판단과 상관없이 최근 깎인 입찰가를 조금 올림
+                for k in kws:
+                    k0 = ABLATE.setdefault("_bid0", {}).get(k.id)
+                    if k0 and k.bid < k0:
+                        k.bid = min(k0, round(k.bid * 1.15 / 10) * 10)
+    if fb and ABLATE.get("owner_fb_restore"):
+        for k in kws:
+            ABLATE.setdefault("_bid0", {}).setdefault(k.id, k.bid)
     floor = ABLATE.get("eff_floor")      # 실험용: 효율 모드 광고비 바닥 — 처음 광고비의 이 비율 아래로는 더 줄이지 않음
     if floor and rep.get("mode") == "efficiency":
         days = max(1, rep.get("period", {}).get("days", 14))
@@ -432,6 +459,8 @@ ABLATE: dict = {}       # 실험용: {"lag": 0, "shrink": False, "basis": "all",
 
 
 def run(seed: int, mode: str) -> dict:
+    for key in ("_first", "_fb0", "_bid0", "_fbn"):    # 실험 상태는 계정(시드)마다 새로
+        ABLATE.pop(key, None)
     rng = random.Random(seed)
     kws = make_market(rng)
     if ABLATE.get("fair_start"):        # 실험용: 이미 잘 관리된 계정 (입찰가가 최적 근처 ±25% 에서 시작)
