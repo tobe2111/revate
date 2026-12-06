@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import datetime as dt
 import email
+import hashlib
 import email.header
 import email.utils
 import email.policy
@@ -210,6 +211,15 @@ def personalize(template: str, name: str, is_html: bool) -> str:
     return template.replace("{{NAME}}", html_escape(name) if is_html else name)
 
 
+# 본문 A/B 비교: 받는 주소로 정해짐(같은 곳은 늘 같은 본문, 전체로는 반반). 제목·첫 문단 고르기와는 따로 섞임.
+BODY_FILES = [("A", "template.html"), ("B", "template_b.html")]   # A=이전 본문, B=AI 강조 본문
+
+
+def body_of(to_addr: str) -> int:
+    h = hashlib.md5(to_addr.strip().lower().encode()).digest()
+    return h[0] % len(BODY_FILES)
+
+
 def variant_of(to_addr: str) -> tuple[int, int]:
     """받는 주소로 정해지는 (제목 번호, 첫 문단 번호). 같은 곳은 늘 같은 조합, 전체로는 고르게 섞임."""
     h = sum(ord(c) for c in to_addr.strip().lower())
@@ -250,7 +260,7 @@ def build_message(to_addr: str, html: str, text: str, name: str = "", subject: s
     msg["From"] = Address(FROM_NAME, addr_spec=FROM_ADDR)
     msg["To"] = to_addr                      # 받는 사람은 항상 1명
     auto_subject, opening, label = pick_variant(to_addr, name, kw)
-    msg["X-UT-Variant"] = "kw" if label.endswith("키워드") else "op"
+    msg["X-UT-Variant"] = ("kw" if label.endswith("키워드") else "op") + ";" + BODY_FILES[body_of(to_addr)][0]
     html = html.replace("{{OPENING}}", html_escape(opening, quote=False))
     text = text.replace("{{OPENING}}", opening)
     msg["Subject"] = subject or auto_subject
@@ -454,10 +464,11 @@ def scan_mailbox(user: str, password: str) -> list[dict]:
     return items
 
 
-def sent_recipients(user: str, password: str, days: int) -> dict[str, tuple[int, bool]]:
-    """보낸편지함에서 최근 days 일 동안 우리 제휴 메일을 받은 주소 → (실제로 받은 제목 번호(0부터), 키워드 맞춤 여부)."""
+def sent_recipients(user: str, password: str, days: int) -> dict[str, tuple[int, bool, str]]:
+    """보낸편지함에서 최근 days 일 동안 우리 제휴 메일을 받은 주소
+    → (실제로 받은 제목 번호(0부터), 키워드 맞춤 여부, 본문 'A'/'B'/''(비교 시작 전))."""
     since = (dt.datetime.now(KST) - dt.timedelta(days=days)).strftime("%d-%b-%Y")
-    out: dict[str, tuple[int, bool]] = {}
+    out: dict[str, tuple[int, bool, str]] = {}
     imap = imaplib.IMAP4_SSL(IMAP_HOST, IMAP_PORT)
     try:
         imap.login(user, password)
@@ -474,7 +485,9 @@ def sent_recipients(user: str, password: str, days: int) -> dict[str, tuple[int,
                 if any(k in subj for k in REPLY_SUBJECT_KEYS) and "보고" not in subj:
                     to = parseaddr(decode_header(h.get("To")))[1].lower()
                     if to:
-                        out[to] = (0 if subj.strip() == SUBJECTS[0] else 1, (h.get("X-UT-Variant") or "").strip() == "kw")
+                        var = (h.get("X-UT-Variant") or "").strip().split(";")
+                        out[to] = (0 if subj.strip() == SUBJECTS[0] else 1, var[0] == "kw",
+                                   var[1] if len(var) > 1 else "")
     finally:
         try:
             imap.logout()
@@ -483,7 +496,7 @@ def sent_recipients(user: str, password: str, days: int) -> dict[str, tuple[int,
     return out
 
 
-def variant_report(sent: dict[str, tuple[int, bool]], found: list[dict]) -> str:
+def variant_report(sent: dict[str, tuple[int, bool, str]], found: list[dict]) -> str:
     """제목·첫 문단 조합별 보낸 수 · 답장 수 · 수신거부 수 (최근 STATS_DAYS 일)."""
     sent_set = set(sent)
     key = lambda a: (sent[a][0], -1 if sent[a][1] else variant_of(a)[1])  # noqa: E731  실제 받은 제목 · 첫 문단(-1=키워드)
@@ -500,8 +513,32 @@ def variant_report(sent: dict[str, tuple[int, bool]], found: list[dict]) -> str:
         elif f["reason"] == "수신거부 회신":
             stats[key(f["email"])][2] += 1
     if not stats:
-        return ""
-    lines = [f"[제목·첫 문단 조합별 반응 — 최근 {STATS_DAYS}일]",
+        return "\n".join(lines)
+    # 본문 A/B 비교표(맨 위)
+    body: dict[str, list[int]] = {}
+    for a in sent_set:
+        if sent[a][2]:
+            body.setdefault(sent[a][2], [0, 0, 0])[0] += 1
+    seen_b: set[tuple[str, str]] = set()
+    for f in found:
+        b = sent.get(f["email"], (0, False, ""))[2]
+        if not b or (f["email"], f["reason"]) in seen_b:
+            continue
+        seen_b.add((f["email"], f["reason"]))
+        if f["reason"] == "답장":
+            body[b][1] += 1
+        elif f["reason"] == "수신거부 회신":
+            body[b][2] += 1
+    lines = []
+    if body:
+        lines += [f"[본문 A/B 비교 — 최근 {STATS_DAYS}일] (A=이전 본문, B=AI 강조 본문)",
+                  "본문 | 보낸 곳 | 관심 답장 | 답장률 | 수신거부 | 수신거부율"]
+        for b in sorted(body):
+            n, r, u = body[b]
+            lines.append(f"본문{b} | {n} | {r} | {r / max(n, 1):.2%} | {u} | {u / max(n, 1):.2%}")
+        lines.append("※ 본문별로 1,000곳 이상 보낸 뒤에 비교하세요. 그 전에는 우연에 따른 차이가 큽니다.")
+        lines.append("")
+    lines += [f"[제목·첫 문단 조합별 반응 — 최근 {STATS_DAYS}일]",
              "조합 | 보낸 곳 | 답장 | 답장률 | 수신거부"]
     for (si, oi), (n, r, u) in sorted(stats.items(), key=lambda x: -(x[1][1] / max(x[1][0], 1))):
         lines.append(f"제목{si + 1}·{'키워드' if oi < 0 else f'문단{oi + 1}'} | {n} | {r} | {r / max(n, 1):.1%} | {u}")
@@ -596,8 +633,11 @@ def main() -> None:
         return
     smtp_user, smtp_pass = env("SMTP_USER"), env("SMTP_PASS")
     report_to = env("REPORT_TO")
-    html = (HERE / "template.html").read_text(encoding="utf-8")
-    text = html_to_text(html)
+    bodies = []
+    for _, fn in BODY_FILES:
+        h = (HERE / fn).read_text(encoding="utf-8")
+        bodies.append((h, html_to_text(h)))
+    html, text = bodies[0]
     today = dt.datetime.now(KST).date()
 
     if mode == "test":
@@ -606,7 +646,8 @@ def main() -> None:
         for n in range(1, 4):
             mailer = Mailer(smtp_user, smtp_pass)
             try:
-                tmsg = build_message(report_to, html, text, "테스트업체")
+                bh, bt = bodies[(n - 1) % len(bodies)]
+                tmsg = build_message(report_to, bh, bt, "테스트업체")
                 mailer.send(tmsg, report_to)
                 results.append(f"{n}번째: 성공")
             except Exception as e:  # noqa: BLE001
@@ -691,9 +732,10 @@ def main() -> None:
             break
         ts = dt.datetime.now(KST).strftime("%Y-%m-%d %H:%M")
         try:
-            msg = build_message(t["email"], html, text, t.get("name", ""), kw=t.get("kw", ""))
+            bh, bt = bodies[body_of(t["email"])]
+            msg = build_message(t["email"], bh, bt, t.get("name", ""), kw=t.get("kw", ""))
             mailer.send(msg, t["email"])
-            label = pick_variant(t["email"], t.get("name", ""), t.get("kw", ""))[2]
+            label = f"본문{BODY_FILES[body_of(t['email'])][0]}·" + pick_variant(t["email"], t.get("name", ""), t.get("kw", ""))[2]
             pending.append({**t, "ts": ts, "result": f"보냄 ({label})", "ok": True})
             ok += 1
             consecutive = 0
