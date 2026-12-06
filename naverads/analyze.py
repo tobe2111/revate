@@ -516,6 +516,7 @@ def rule_summary(result: dict, s: Settings, label: str = "항목") -> list[str]:
 
 
 INTENT_LOW, INTENT_HIGH = 30, 80
+INTENT_HIGH_KEEP = 0.5    # 의도가 강한 키워드의 감액은 원래 줄이려던 폭의 이 비율만 (0 이면 감액 취소)
 
 
 def apply_intent(items: list[Item], scores: dict[str, int], s: Settings) -> dict:
@@ -540,6 +541,16 @@ def apply_intent(items: list[Item], scores: dict[str, int], s: Settings) -> dict
         if it.verdict == "유지" and sc < INTENT_LOW and it.clk >= s.min_clicks and it.cost > 0 and avg_cpc and cpc >= avg_cpc * 0.8:
             set_verdict(it, "감액", s, f"검색 의도가 약함 (AI 점수 {sc}) — 손님이 될 클릭이 적음", "전환 추적이 없어 효율 · 의도로 판단")
         elif it.verdict == "감액" and sc >= INTENT_HIGH:
+            # 예전엔 '유지'로 되돌렸는데, 시뮬레이션(전환 추적 없는 계정 · 2개 시장 × 100개)에서 돈 새는 계정이 그대로 새서 나빠짐.
+            # 줄이는 폭을 절반만 남기면 돈 새는 계정 · 잘 관리되던 계정 4곳 모두 지금보다 나음 (AI 점수가 많이 틀려도)
+            if it.bid > 0:
+                tgt = it.suggested_bid if it.suggested_bid and it.suggested_bid < it.bid else it.bid * 0.8
+                nb = max(70, round((it.bid - (it.bid - tgt) * INTENT_HIGH_KEEP) / 10) * 10)
+                if nb < it.bid:
+                    set_verdict(it, "감액", s, f"구매 · 방문 의도가 강함 (AI 점수 {sc}) — 줄이는 폭을 절반으로", "전환 추적이 없어 효율 · 의도로 판단")
+                    it.suggested_bid = nb
+                    it.action = f"입찰가 {round(it.bid):,}원 → {nb:,}원"
+                    continue
             set_verdict(it, "유지", s, f"구매 · 방문 의도가 강함 (AI 점수 {sc}) — 비싸도 지킴", "전환 추적이 없어 효율 · 의도로 판단")
     return {"scored": sum(1 for it in kw if "intent" in it.extra), "lowShare": round(low_cost / total, 3) if total else 0,
             "lowCost": round(low_cost)}

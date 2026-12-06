@@ -3057,6 +3057,21 @@ class IntentScoreTest(unittest.TestCase):
         self.assertGreater(out["lowShare"], 0)
         self.assertEqual(b.to_dict().get("intent"), 92)
 
+    def test_high_intent_cut_is_halved_when_bid_known(self):
+        from analyze import apply_intent, judge_efficiency
+        s = Settings(min_clicks=10)
+        b = Item(id="b", name="이대만화카페", level="keyword", adgroup_id="g", clk=50, imp=3000, cost=50 * 400, bid=1000)
+        others = [Item(id=x, name=x, level="keyword", adgroup_id="g", clk=50, imp=1500, cost=50 * 120) for x in ("x", "y")]
+        judge_efficiency([b, *others], s)
+        self.assertEqual(b.verdict, "감액")
+        apply_intent([b, *others], {"이대만화카페": 92}, s)
+        self.assertEqual(b.verdict, "감액")                       # 의도 강함 → 줄이되 폭은 절반 (−20% → −10%)
+        self.assertEqual(b.suggested_bid, 900)
+        b2 = Item(id="b", name="이대만화카페", level="keyword", adgroup_id="g", clk=50, imp=3000, cost=50 * 400, bid=1000)
+        b2.verdict, b2.suggested_bid = "감액", 600                # 가성비 입찰가가 600원을 권했으면 → 800원
+        apply_intent([b2], {"이대만화카페": 92}, s)
+        self.assertEqual(b2.suggested_bid, 800)
+
     def test_setup_plan_flags_low_intent_spend(self):
         from setup_plan import setup_plan
         p = setup_plan({"mode": "efficiency", "client": {"name": "샵"}, "insights": [], "breakdown": {},
