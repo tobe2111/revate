@@ -282,7 +282,9 @@ def has_conversion_data(items: list[Item]) -> bool:
 # 시뮬레이션(전환 추적 없는 시장 · 120개 · 8주 이익): 증액 없음 245.7만 · −321.0만 → 줄인 만큼만 증액 243.5만 · −245.5만(합계 +73만).
 # 한도 없이 늘리면 오히려 나빠짐(235.6만 · −325.5만) — 그래서 '줄인 만큼만'
 EFF_UP = True
-EFF_UP_CTR = 2.0      # 시뮬레이션(전환 추적 없는 시장 · 120개): 1.5배보다 2배가 두 시장 모두 조금 나음
+EFF_UP_CTR = 2.0
+EFF_DOWN_CPC = 1.5    # 클릭당 비용이 그룹 평균의 이 배수 넘고 클릭률은 평균 아래 → 감액
+EFF_TOP_RANK = 1.5    # 평균 순위가 이보다 위(숫자 작음)인데 클릭당 비용이 평균 넘으면 → 감액      # 시뮬레이션(전환 추적 없는 시장 · 120개): 1.5배보다 2배가 두 시장 모두 조금 나음
 
 
 def judge_efficiency(items: list[Item], s: Settings) -> None:
@@ -314,10 +316,10 @@ def judge_efficiency(items: list[Item], s: Settings) -> None:
         notes = []
         if it.cost <= 0 or it.clk < s.min_clicks:
             it.verdict = "판단 보류"
-        elif avg_cpc and cpc > avg_cpc * 1.5 and ctr < avg_ctr:
+        elif avg_cpc and cpc > avg_cpc * EFF_DOWN_CPC and ctr < avg_ctr:
             it.verdict = "감액"
             notes.append(f"클릭당 {round(cpc):,}원 ({'같은 그룹' if it.adgroup_id in base else '계정'} 평균 {round(avg_cpc):,}원)인데 클릭률은 평균보다 낮음")
-        elif it.level == "keyword" and it.rank and it.rank <= 1.5 and avg_cpc and cpc > avg_cpc:
+        elif it.level == "keyword" and it.rank and it.rank <= EFF_TOP_RANK and avg_cpc and cpc > avg_cpc:
             it.verdict = "감액"
             notes.append(f"평균 {it.rank:.1f}위 유지 비용이 큼 → 2~3위로 낮춰도 됨")
         elif EFF_UP and it.level == "keyword" and avg_ctr and ctr >= avg_ctr * EFF_UP_CTR and cpc <= avg_cpc \
