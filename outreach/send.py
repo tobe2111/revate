@@ -707,6 +707,14 @@ def main() -> None:
             d = t["email"].split("@")[1].lower()
             doms[d] = doms.get(d, 0) + 1
         log("대상 메일 종류(상위): " + ", ".join(f"{d} {n}" for d, n in sorted(doms.items(), key=lambda x: -x[1])[:8]))
+        pri = [t for t in targets if str(t.get("id", "")).startswith("P")]
+        kws = [t for t in pri if t.get("kw")]
+        log(f"[배포 확인] 파워링크 업체 {len(pri)}곳 · 그중 키워드 있음 {len(kws)}곳"
+            + (" → 시트 연결 코드 최신 버전 배포됨" if kws else
+               (" → 키워드가 안 넘어옴: Apps Script 새 버전 배포 필요" if pri else " → 파워링크 업체가 없음(우선 발송 코드 배포 전이거나 다 보냄)")))
+        for t in targets[:5]:
+            log(f"  예시: {t.get('name', '')} <{t['email']}> 본문{BODY_FILES[body_of(t['email'])][0]} "
+                f"키워드={t.get('kw') or '-'}")
         log("dry-run 이라 발송하지 않았습니다.")
         return
 
