@@ -68,7 +68,7 @@ function setup() {
 function preview() {
   const r = computeTargets_(10);
   Logger.log('남은 전체 대상: ' + r.remaining + '곳 (최우선 ' + r.priorityRemaining + ' · 파트너 풀 ' + r.poolRemaining + ' · 예전 명단 ' + r.resendRemaining + ')');
-  r.targets.forEach(function (t, i) { Logger.log((i + 1) + '. ' + t.name + ' <' + t.email + '>'); });
+  r.targets.forEach(function (t, i) { Logger.log((i + 1) + '. ' + t.name + ' <' + t.email + '>' + (t.kw ? ' · 키워드: ' + t.kw : '')); });
 }
 
 /* ───────────────────── 웹 앱 (GitHub 가 호출) ───────────────────── */
@@ -211,6 +211,7 @@ function priorityTargets_(limit, doneEmails, picked, agEmails, agNames) {
     const cFooter = find(function (h) { return h.indexOf('하단 이메일') === 0; });
     const cEmail = find(function (h) { return h.indexOf('이메일') === 0 && h.indexOf('출처') < 0; });
     const cStatus = find(function (h) { return h.indexOf('영업 상태') === 0; });
+    const cKw = find(function (h) { return h.indexOf('최근 노출 키워드') === 0; });
     if (cName < 0 || (cEmail < 0 && cFooter < 0)) return;   // 이메일 열이 없는 탭(예: 영업 진행)
     const vals = sh.getRange(2, 1, n, w).getValues();
     for (let i = 0; i < n; i++) {
@@ -228,7 +229,8 @@ function priorityTargets_(limit, doneEmails, picked, agEmails, agNames) {
       if (!pick) continue;
       picked.add(pick);
       remaining++;
-      if (targets.length < limit) targets.push({ id: 'P' + sh.getName() + '!' + (i + 2), name: name, email: pick });
+      if (targets.length < limit) targets.push({ id: 'P' + sh.getName() + '!' + (i + 2), name: name, email: pick,
+                                                 kw: cKw >= 0 ? bestKeyword_(row[cKw]) : '' });
     }
   });
   return { targets: targets, remaining: remaining };
@@ -253,6 +255,17 @@ function resendTargets_(limit, doneEmails, picked) {
     if (targets.length < limit) targets.push({ id: 'R' + (i + 2), name: name, email: em });
   }
   return { targets: targets, remaining: remaining };
+}
+
+/** "이혼변호사(10위), 카페 창업(17위)" → 순위가 가장 높은 키워드 "이혼변호사" */
+function bestKeyword_(cell) {
+  let best = '', bestRank = 1e9;
+  String(cell || '').split(/,\s*/).forEach(function (part) {
+    const m = part.trim().match(/^(.+?)\s*\((\d+)위\)$/);
+    const kw = (m ? m[1] : part).trim(), rank = m ? parseInt(m[2], 10) : 999;
+    if (kw && rank < bestRank) { best = kw; bestRank = rank; }
+  });
+  return best.length > 1 && best.length <= 20 ? best : '';
 }
 
 function splitEmails_(cell) {

@@ -216,9 +216,22 @@ def variant_of(to_addr: str) -> tuple[int, int]:
     return h % len(SUBJECTS), (h // len(SUBJECTS)) % len(OPENINGS)
 
 
-def pick_variant(to_addr: str, name: str) -> tuple[str, str, str]:
-    """(제목, 첫 문단, 조합 이름 예: '제목2·문단3')."""
+KEYWORD_OPENING = ("네이버에서 '{kw}' 키워드로 파워링크 광고를 하고 계셔서, "
+                   "광고 최적화와 예산 절약 전략을 함께 드릴 수 있을 것 같아 연락드렸습니다.")
+
+
+def clean_keyword(kw: str) -> str:
+    """파워링크 시트의 노출 키워드. 이상하면 빈 값(→ 일반 첫 문단 사용)."""
+    kw = re.sub(r"\s+", " ", str(kw or "")).strip(" '\"")
+    if not (1 < len(kw) <= 20) or re.search(r"[<>{}@/\\]|https?:", kw):
+        return ""
+    return kw
+
+
+def pick_variant(to_addr: str, name: str, kw: str = "") -> tuple[str, str, str]:
+    """(제목, 첫 문단, 조합 이름 예: '제목2·문단3'). 키워드가 있으면 키워드 맞춤 첫 문단('제목2·키워드')."""
     si, oi = variant_of(to_addr)
+    kw = clean_keyword(kw)
     clean = clean_name(name)
     subj = SUBJECTS[si]
     if "{{NAME}}" in subj:
@@ -226,15 +239,19 @@ def pick_variant(to_addr: str, name: str) -> tuple[str, str, str]:
             subj = subj.replace("{{NAME}}", clean)
         else:
             si, subj = 0, SUBJECTS[0]
+    if kw:
+        return subj, KEYWORD_OPENING.format(kw=kw), f"제목{si + 1}·키워드"
     return subj, OPENINGS[oi], f"제목{si + 1}·문단{oi + 1}"
 
 
-def build_message(to_addr: str, html: str, text: str, name: str = "", subject: str | None = None) -> EmailMessage:
+def build_message(to_addr: str, html: str, text: str, name: str = "", subject: str | None = None,
+                  kw: str = "") -> EmailMessage:
     msg = EmailMessage(policy=email.policy.SMTP)
     msg["From"] = Address(FROM_NAME, addr_spec=FROM_ADDR)
     msg["To"] = to_addr                      # 받는 사람은 항상 1명
-    auto_subject, opening, _ = pick_variant(to_addr, name)
-    html = html.replace("{{OPENING}}", opening)
+    auto_subject, opening, label = pick_variant(to_addr, name, kw)
+    msg["X-UT-Variant"] = "kw" if label.endswith("키워드") else "op"
+    html = html.replace("{{OPENING}}", html_escape(opening, quote=False))
     text = text.replace("{{OPENING}}", opening)
     msg["Subject"] = subject or auto_subject
     msg["Date"] = format_datetime(dt.datetime.now(KST))
@@ -245,6 +262,44 @@ def build_message(to_addr: str, html: str, text: str, name: str = "", subject: s
     msg.set_content(personalize(text, name, False))
     msg.add_alternative(personalize(html, name, True), subtype="html")
     return msg
+
+
+# ───────── 받는 주소 점검(메일 서버가 있는 도메인인지) ─────────
+COMMON_DOMAINS = {"naver.com", "gmail.com", "daum.net", "hanmail.net", "nate.com", "kakao.com",
+                  "hotmail.com", "outlook.com", "icloud.com", "yahoo.com", "korea.kr"}
+_domain_cache: dict[str, bool] = {}
+
+
+def _doh(name: str, rtype: str) -> dict | None:
+    url = f"https://dns.google/resolve?name={urllib.parse.quote(name)}&type={rtype}"
+    try:
+        with urllib.request.urlopen(url, timeout=8) as r:
+            return json.loads(r.read().decode())
+    except Exception:
+        return None
+
+
+def domain_accepts_mail(addr: str) -> bool:
+    """도메인에 메일 서버(MX, 없으면 A)가 없으면 False. 확인 자체가 안 되면 True(보냄)."""
+    d = addr.rsplit("@", 1)[-1].lower().strip(".")
+    if d in COMMON_DOMAINS:
+        return True
+    if d in _domain_cache:
+        return _domain_cache[d]
+    ok = True
+    mx = _doh(d, "MX")
+    if mx is not None:
+        if mx.get("Status") == 3:                      # 도메인이 없음
+            ok = False
+        elif mx.get("Status") == 0:
+            answers = [a for a in mx.get("Answer", []) if a.get("type") == 15]
+            if answers:
+                ok = not all(a.get("data", "").strip() in ("0 .", "0") for a in answers)   # null MX = 메일 안 받음
+            else:
+                a = _doh(d, "A")
+                ok = a is None or bool([x for x in a.get("Answer", []) if x.get("type") == 1])
+    _domain_cache[d] = ok
+    return ok
 
 
 # ───────── 구글 메일 서버 ─────────
@@ -399,10 +454,10 @@ def scan_mailbox(user: str, password: str) -> list[dict]:
     return items
 
 
-def sent_recipients(user: str, password: str, days: int) -> dict[str, int]:
-    """보낸편지함에서 최근 days 일 동안 우리 제휴 메일을 받은 주소 → 실제로 받은 제목 번호(0부터)."""
+def sent_recipients(user: str, password: str, days: int) -> dict[str, tuple[int, bool]]:
+    """보낸편지함에서 최근 days 일 동안 우리 제휴 메일을 받은 주소 → (실제로 받은 제목 번호(0부터), 키워드 맞춤 여부)."""
     since = (dt.datetime.now(KST) - dt.timedelta(days=days)).strftime("%d-%b-%Y")
-    out: dict[str, int] = {}
+    out: dict[str, tuple[int, bool]] = {}
     imap = imaplib.IMAP4_SSL(IMAP_HOST, IMAP_PORT)
     try:
         imap.login(user, password)
@@ -410,7 +465,7 @@ def sent_recipients(user: str, password: str, days: int) -> dict[str, int]:
         typ, data = imap.search(None, "SINCE", since)
         ids = data[0].split() if typ == "OK" and data and data[0] else []
         for i in range(0, len(ids), 500):
-            typ, rows = imap.fetch(b",".join(ids[i:i + 500]), "(BODY.PEEK[HEADER.FIELDS (TO SUBJECT)])")
+            typ, rows = imap.fetch(b",".join(ids[i:i + 500]), "(BODY.PEEK[HEADER.FIELDS (TO SUBJECT X-UT-VARIANT)])")
             for r in rows or []:
                 if not isinstance(r, tuple):
                     continue
@@ -419,7 +474,7 @@ def sent_recipients(user: str, password: str, days: int) -> dict[str, int]:
                 if any(k in subj for k in REPLY_SUBJECT_KEYS) and "보고" not in subj:
                     to = parseaddr(decode_header(h.get("To")))[1].lower()
                     if to:
-                        out[to] = 0 if subj.strip() == SUBJECTS[0] else 1
+                        out[to] = (0 if subj.strip() == SUBJECTS[0] else 1, (h.get("X-UT-Variant") or "").strip() == "kw")
     finally:
         try:
             imap.logout()
@@ -428,10 +483,10 @@ def sent_recipients(user: str, password: str, days: int) -> dict[str, int]:
     return out
 
 
-def variant_report(sent: dict[str, int], found: list[dict]) -> str:
+def variant_report(sent: dict[str, tuple[int, bool]], found: list[dict]) -> str:
     """제목·첫 문단 조합별 보낸 수 · 답장 수 · 수신거부 수 (최근 STATS_DAYS 일)."""
     sent_set = set(sent)
-    key = lambda a: (sent[a], variant_of(a)[1])  # noqa: E731  실제 받은 제목 · 첫 문단
+    key = lambda a: (sent[a][0], -1 if sent[a][1] else variant_of(a)[1])  # noqa: E731  실제 받은 제목 · 첫 문단(-1=키워드)
     stats: dict[tuple[int, int], list[int]] = {}
     for a in sent_set:
         stats.setdefault(key(a), [0, 0, 0])[0] += 1
@@ -449,7 +504,7 @@ def variant_report(sent: dict[str, int], found: list[dict]) -> str:
     lines = [f"[제목·첫 문단 조합별 반응 — 최근 {STATS_DAYS}일]",
              "조합 | 보낸 곳 | 답장 | 답장률 | 수신거부"]
     for (si, oi), (n, r, u) in sorted(stats.items(), key=lambda x: -(x[1][1] / max(x[1][0], 1))):
-        lines.append(f"제목{si + 1}·문단{oi + 1} | {n} | {r} | {r / max(n, 1):.1%} | {u}")
+        lines.append(f"제목{si + 1}·{'키워드' if oi < 0 else f'문단{oi + 1}'} | {n} | {r} | {r / max(n, 1):.1%} | {u}")
     lines.append("(제목1=[제휴] …광고비 10% 환급 제안 / 제목2=[제휴] …네이버 광고 예산 페이백 제안의 건)")
     return "\n".join(lines)
 
@@ -599,7 +654,8 @@ def main() -> None:
 
     # 2) 대상 받아오기
     limit = today_limit(today)
-    res = sheet.targets(limit)
+    # 주소 점검에서 빠지는 곳을 채우려고 조금 넉넉히 받아옴(보내는 건 limit 통까지만)
+    res = sheet.targets(limit + max(5, limit // 7) if limit else 0)
     targets, remaining = res["targets"], res["remaining"]
     log(f"오늘 목표 {limit}통 · 받아온 대상 {len(targets)}곳 · 남은 전체 대상 {remaining}곳")
     if "resendRemaining" in res:
@@ -620,16 +676,24 @@ def main() -> None:
     ok = fail = 0
     consecutive = 0
     stop_reason = ""
-    gap = delay_range(len(targets))
+    gap = delay_range(min(limit, len(targets)))
+    skipped = 0
     for i, t in enumerate(targets, 1):
+        if ok >= limit:
+            break
+        if not domain_accepts_mail(t["email"]):
+            ts = dt.datetime.now(KST).strftime("%Y-%m-%d %H:%M")
+            pending.append({**t, "ts": ts, "result": "건너뜀: 메일 서버 없는 주소", "ok": False})
+            skipped += 1
+            continue
         if time.time() - started > STOP_AFTER_SEC:
-            stop_reason = f"시간 제한으로 {i - 1}통에서 멈춤 (남은 곳은 다음 날 발송)"
+            stop_reason = f"시간 제한으로 {ok}통 보내고 멈춤 (남은 곳은 다음 날 발송)"
             break
         ts = dt.datetime.now(KST).strftime("%Y-%m-%d %H:%M")
         try:
-            msg = build_message(t["email"], html, text, t.get("name", ""))
+            msg = build_message(t["email"], html, text, t.get("name", ""), kw=t.get("kw", ""))
             mailer.send(msg, t["email"])
-            label = pick_variant(t["email"], t.get("name", ""))[2]
+            label = pick_variant(t["email"], t.get("name", ""), t.get("kw", ""))[2]
             pending.append({**t, "ts": ts, "result": f"보냄 ({label})", "ok": True})
             ok += 1
             consecutive = 0
@@ -651,23 +715,25 @@ def main() -> None:
             if consecutive >= MAX_CONSECUTIVE_ERRORS * 3:
                 stop_reason = f"연속 실패가 많아 중단: {str(e)[:200]}"
                 break
-        if i >= 50 and fail / i > RUN_FAIL_LIMIT:
-            stop_reason = f"즉시 거절 비율 {fail / i:.0%} (기준 {RUN_FAIL_LIMIT:.0%} 초과)로 중단"
+        tried = ok + fail
+        if tried >= 50 and fail / tried > RUN_FAIL_LIMIT:
+            stop_reason = f"즉시 거절 비율 {fail / tried:.0%} (기준 {RUN_FAIL_LIMIT:.0%} 초과)로 중단"
             break
         if len(pending) >= RECORD_EVERY:
             sheet.record(pending)
             pending = []
         if i % 50 == 0:
             log(f"진행 {i}/{len(targets)} (성공 {ok}, 실패 {fail})")
-        if i < len(targets):
+        if i < len(targets) and ok < limit:
             time.sleep(random.uniform(*gap))
     sheet.record(pending)
     mailer.close()
 
     minutes = (time.time() - started) / 60
-    left = max(remaining - ok - fail, 0)
+    left = max(remaining - ok - fail - skipped, 0)
     summary = (
         f"날짜: {today}\n오늘 목표: {limit}통\n성공: {ok}통\n실패: {fail}통\n"
+        f"건너뜀(메일 서버 없는 주소): {skipped}곳\n"
         f"걸린 시간: 약 {minutes:.0f}분\n남은 대상: 약 {left}곳\n"
         + (f"중단 사유: {stop_reason}\n" if stop_reason else "")
         + "\n자세한 내역은 시트의 '자동발송_로그' 탭을 확인하세요."
