@@ -37,12 +37,16 @@ const EMAIL_RE = /^[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}$/;
 const RESEND_SHEET_ID = '1UXRpxDOkq_10uT4_wRLyYCk9nEwCztkGb9AU0dRTaKk';
 const RESEND_SKIP_DOMAINS = ['smartstore.naver.com'];   // 실제 메일함이 아닌 주소
 
-// 최우선으로 보낼 "파워링크 광고주 DB (유어팀)" → [이메일 있는 업체] 탭
-// A열 업체명, T열 이메일, V열 영업 상태(국세청), W열 하단 이메일(있으면 이것을 먼저 씀). 로그에는 "P행번호" 로 기록됨.
+// 최우선으로 보낼 "파워링크 광고주 DB (유어팀)" 시트
+// PRIORITY_TABS 에 적은 탭을 순서대로 봅니다. 비워 두면([]) 시트의 모든 탭을 왼쪽부터 봅니다.
+// 각 탭의 1행 제목으로 열을 찾습니다: "업체명", "이메일…"(이메일 출처 제외), "하단 이메일", "영업 상태…"
+// → 탭 이름이나 열 순서가 바뀌어도, 새 탭이 생겨도 그대로 동작합니다. 이메일 열이 없는 탭은 건너뜁니다.
+// 로그에는 "P탭이름!행번호" 로 기록됩니다.
 const PRIORITY_SHEET_ID = '1DXoQYgXRDpfMzyIVmRYgB3hAFASRY-2tr7lwE7h-rUk';
-const PRIORITY_TAB = '이메일 있는 업체';
-const P_COL_NAME = 1, P_COL_EMAIL = 20, P_COL_STATUS = 22, P_COL_FOOTER_EMAIL = 23;
+const PRIORITY_TABS = [];
 const P_CLOSED_RE = /폐업|휴업/;
+// 오타·가짜로 보이는 주소(반송되면 발송 평판이 떨어짐)
+const BAD_DOMAIN_RE = /^(naver\.co|nave\.com|naver\.com\.com|hanmail\.netm|site\.co\.kr|untitled\.tld|example\.com)$|\.com\.com$|\.netm$/i;
 
 /* ───────────────────── 처음 한 번만 실행 ───────────────────── */
 
@@ -192,31 +196,41 @@ function computeTargets_(limit) {
 }
 
 function priorityTargets_(limit, doneEmails, picked, agEmails, agNames) {
-  const sh = SpreadsheetApp.openById(PRIORITY_SHEET_ID).getSheetByName(PRIORITY_TAB);
-  if (!sh) return { targets: [], remaining: 0 };
-  const n = sh.getLastRow() - 1;
-  if (n <= 0) return { targets: [], remaining: 0 };
-  const width = Math.min(sh.getLastColumn(), P_COL_FOOTER_EMAIL);
-  const vals = sh.getRange(2, 1, n, width).getValues();
+  const ss = SpreadsheetApp.openById(PRIORITY_SHEET_ID);
+  const sheets = PRIORITY_TABS.length
+    ? PRIORITY_TABS.map(function (t) { return ss.getSheetByName(t); }).filter(function (x) { return x; })
+    : ss.getSheets();
   const targets = [];
   let remaining = 0;
-  for (let i = 0; i < n; i++) {
-    const row = vals[i];
-    const name = String(row[P_COL_NAME - 1] || '').trim();
-    const status = String(row[P_COL_STATUS - 1] || '');
-    if (P_CLOSED_RE.test(status)) continue;
-    if (AGENCY_NAME_RE.test(name) || agNames.has(normName_(name))) continue;
-    const cands = splitEmails_(width >= P_COL_FOOTER_EMAIL ? row[P_COL_FOOTER_EMAIL - 1] : '')
-      .concat(splitEmails_(row[P_COL_EMAIL - 1]));
-    if (cands.some(function (x) { return agEmails.has(x.toLowerCase()); })) continue;
-    const pick = cands.map(function (x) { return x.toLowerCase(); }).filter(function (l) {
-      return RESEND_SKIP_DOMAINS.indexOf(l.split('@')[1]) < 0 && !doneEmails.has(l) && !picked.has(l);
-    })[0];
-    if (!pick) continue;
-    picked.add(pick);
-    remaining++;
-    if (targets.length < limit) targets.push({ id: 'P' + (i + 2), name: name, email: pick });
-  }
+  sheets.forEach(function (sh) {
+    const n = sh.getLastRow() - 1, w = sh.getLastColumn();
+    if (n <= 0 || w <= 0) return;
+    const head = sh.getRange(1, 1, 1, w).getValues()[0].map(function (h) { return String(h).trim(); });
+    const find = function (test) { for (let c = 0; c < w; c++) if (test(head[c])) return c; return -1; };
+    const cName = find(function (h) { return h === '업체명'; });
+    const cFooter = find(function (h) { return h.indexOf('하단 이메일') === 0; });
+    const cEmail = find(function (h) { return h.indexOf('이메일') === 0 && h.indexOf('출처') < 0; });
+    const cStatus = find(function (h) { return h.indexOf('영업 상태') === 0; });
+    if (cName < 0 || (cEmail < 0 && cFooter < 0)) return;   // 이메일 열이 없는 탭(예: 영업 진행)
+    const vals = sh.getRange(2, 1, n, w).getValues();
+    for (let i = 0; i < n; i++) {
+      const row = vals[i];
+      const name = String(row[cName] || '').trim();
+      if (cStatus >= 0 && P_CLOSED_RE.test(String(row[cStatus] || ''))) continue;
+      if (AGENCY_NAME_RE.test(name) || agNames.has(normName_(name))) continue;
+      const cands = (cFooter >= 0 ? splitEmails_(row[cFooter]) : [])
+        .concat(cEmail >= 0 ? splitEmails_(row[cEmail]) : []);
+      if (cands.some(function (x) { return agEmails.has(x.toLowerCase()); })) continue;
+      const pick = cands.map(function (x) { return x.toLowerCase(); }).filter(function (l) {
+        const d = l.split('@')[1];
+        return RESEND_SKIP_DOMAINS.indexOf(d) < 0 && !BAD_DOMAIN_RE.test(d) && !doneEmails.has(l) && !picked.has(l);
+      })[0];
+      if (!pick) continue;
+      picked.add(pick);
+      remaining++;
+      if (targets.length < limit) targets.push({ id: 'P' + sh.getName() + '!' + (i + 2), name: name, email: pick });
+    }
+  });
   return { targets: targets, remaining: remaining };
 }
 
