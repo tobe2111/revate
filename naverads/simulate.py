@@ -370,6 +370,36 @@ def apply_report(kws: list[Kw], rep: dict) -> int:
     return n
 
 
+def sim_intent(kws, rep, noise, rng):
+    """실험용: AI 검색 의도 점수 흉내 — 키워드 구매 확률의 순위(0~100) + 잡음(표준편차 noise 점).
+    실제 apply_intent 와 같은 규칙: 80 이상은 감액을 '유지'로 되돌리고, 30 미만에 비싸게 사면 감액."""
+    import analyze as _an
+    by = {k.id: k for k in kws}
+    order = sorted(kws, key=lambda k: k.p_buy)
+    pct = {k.id: 100 * n / max(1, len(order) - 1) for n, k in enumerate(order)}
+    kw = [i for i in rep["items"] if i.get("level") == "keyword" and i["id"] in by]
+    cost, clk = sum(i["cost"] for i in kw), sum(i.get("clk", 0) for i in kw)
+    avg = cost / clk if clk else 0
+    out = []
+    for it in rep["items"]:
+        k = by.get(it["id"])
+        if not k or it.get("level") != "keyword":
+            out.append(it); continue
+        sc = pct[k.id] + rng.gauss(0, noise)
+        cpc = it["cost"] / it["clk"] if it.get("clk") else 0
+        if it["verdict"] == "감액" and sc >= _an.INTENT_HIGH:
+            soft = ABLATE.get("intent_soft")    # None: 감액 취소 · 숫자: 줄이는 폭에 이 비율만 남김 (0.5 = 절반만)
+            if soft is None:
+                it = {**it, "verdict": "유지", "suggestedBid": None}
+            else:
+                nb = it.get("suggestedBid") or k.bid * 0.8
+                it = {**it, "suggestedBid": max(70, round((k.bid - (k.bid - nb) * soft) / 10) * 10)}
+        elif it["verdict"] == "유지" and sc < _an.INTENT_LOW and it.get("clk", 0) >= 10 and avg and cpc >= avg * 0.8:
+            it = {**it, "verdict": "감액", "suggestedBid": None}
+        out.append(it)
+    return {**rep, "items": out}
+
+
 def true_profit(kws: list[Kw], since: dt.date) -> dict:
     cost = sales = 0.0
     for k in kws:
@@ -455,6 +485,8 @@ def run(seed: int, mode: str) -> dict:
                     a = decision_accuracy(kws, rep)
                     for key in acc:
                         acc[key] += a[key]
+                if ABLATE.get("intent_noise") is not None and rep.get("mode") == "efficiency":
+                    rep = sim_intent(kws, rep, ABLATE["intent_noise"], random.Random(seed * 17 + 3))
                 if i < ABLATE.get("up_start_day", 0):          # 실험용: 이 날 전에는 줄이는 조치만 (늘리는 조치는 지켜보기)
                     rep = {**rep, "items": [it for it in rep["items"] if it["verdict"] != "증액"]}
                 rep["_sim_day"] = nxt
