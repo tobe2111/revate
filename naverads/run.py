@@ -451,6 +451,11 @@ def main() -> None:
                     report["weeklyMemo"] = memo
                     lines = ["📌 이번 주 우선순위 (AI 마케터)"] + memo.splitlines() + [""] + list(lines)
             log(f"{n}번째: 분석 완료 (항목 {report['itemCount']}개, API {api.calls - before}회, AI {'O' if comment else 'X'})")
+            if report.get("mode") == "efficiency":    # 전환 추적 없는 계정: AI 검색 의도 판단이 실제로 돌았는지 (개수만)
+                it = report.get("intent") or {}
+                fail = any(isinstance(d, str) and d.startswith("검색 의도 점수 실패") for d in report.get("diagnostics") or [])
+                n_sc = int(it.get("scored") or 0)
+                log("  검색 의도: 실패" if fail else f"  검색 의도: {n_sc}개 점수")
 
             if mode == "dry-run":
                 results.append(f"{n}번째: 미리보기 OK — 항목 {report['itemCount']}개")
