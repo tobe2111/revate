@@ -44,6 +44,7 @@ const RESEND_SKIP_DOMAINS = ['smartstore.naver.com'];   // 실제 메일함이 �
 // 로그에는 "P탭이름!행번호" 로 기록됩니다.
 const PRIORITY_SHEET_ID = '1DXoQYgXRDpfMzyIVmRYgB3hAFASRY-2tr7lwE7h-rUk';
 const PRIORITY_TABS = [];
+const PRIORITY_SENT_TAB = '메일 보낸 업체';   // 파워링크 시트에 만드는 발송 현황 탭(대상 고를 때는 건너뜀)
 const P_CLOSED_RE = /폐업|휴업/;
 // 오타·가짜로 보이는 주소(반송되면 발송 평판이 떨어짐)
 const BAD_DOMAIN_RE = /^(naver\.co|nave\.com|naver\.com\.com|hanmail\.netm|site\.co\.kr|untitled\.tld|example\.com)$|\.com\.com$|\.netm$/i;
@@ -199,7 +200,7 @@ function priorityTargets_(limit, doneEmails, picked, agEmails, agNames) {
   const ss = SpreadsheetApp.openById(PRIORITY_SHEET_ID);
   const sheets = PRIORITY_TABS.length
     ? PRIORITY_TABS.map(function (t) { return ss.getSheetByName(t); }).filter(function (x) { return x; })
-    : ss.getSheets();
+    : ss.getSheets().filter(function (x) { return x.getName() !== PRIORITY_SENT_TAB; });
   const targets = [];
   let remaining = 0;
   sheets.forEach(function (sh) {
@@ -286,6 +287,22 @@ function record_(rows) {
   const log = ensureTab_(ss, TAB_LOG, ['발송일시(KST)', 'pool ID', '업체명', '이메일', '결과']);
   const values = rows.map(function (r) { return [r.ts, String(r.id), r.name, r.email, r.result]; });
   log.getRange(log.getLastRow() + 1, 1, values.length, 5).setValues(values);
+
+  // 파워링크 업체는 파워링크 시트의 [메일 보낸 업체] 탭에도 남김(어느 업체에 보냈는지 바로 보이게)
+  const pRows = rows.filter(function (r) { return String(r.id).charAt(0) === 'P'; });
+  if (pRows.length && PRIORITY_SHEET_ID) {
+    try {
+      const pss = SpreadsheetApp.openById(PRIORITY_SHEET_ID);
+      const ps = ensureTab_(pss, PRIORITY_SENT_TAB, ['발송일시(KST)', '업체명', '받은 주소', '결과', '키워드', '원래 탭!행']);
+      const pv = pRows.map(function (r) {
+        const ref = String(r.id).slice(1);
+        return [r.ts, r.name, r.email, r.result, r.kw || '', ref];
+      });
+      ps.getRange(ps.getLastRow() + 1, 1, pv.length, 6).setValues(pv);
+    } catch (err) {
+      Logger.log('파워링크 시트 기록 실패: ' + err);
+    }
+  }
 
   const okEmails = rows.filter(function (r) { return r.ok; }).map(function (r) { return [r.email]; });
   if (okEmails.length) {
