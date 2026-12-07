@@ -77,7 +77,7 @@ class NaverAds:
         self._open = opener or urllib.request.urlopen
         self.calls = 0
         self.bad_stat_ids: set[str] = set()     # 성과 조회를 지원하지 않는 대상 (이 계정 동안 다시 묻지 않음)
-        # 고객 한 곳에 쓸 수 있는 시각(초 단위 time.time()). 넘으면 더 부르지 않고 바로 실패 —
+        # 고객 한 곳에 쓸 수 있는 시각(초 단위 time.time()). 넘으면 더 부르지 않고 바로 실패,
         # 응답이 없는 계정 하나가 묶음의 3시간을 다 써서 뒤 고객들이 그날 리포트를 못 받는 일을 막음
         self.deadline: float | None = None
 

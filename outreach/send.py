@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""유어팀 제휴 제안 메일 — 매일 자동 발송 (토큰 없이 코드로만 동작).
+"""유어팀 제휴 제안 메일, 매일 자동 발송 (토큰 없이 코드로만 동작).
 
 GitHub Actions 가 매일 아침 실행합니다.
   1) jiwon@ur-team.com 메일함에서 '수신거부' 회신과 반송 메일을 찾아 시트의 "수신거부" 탭에 등록
@@ -16,7 +16,7 @@ GitHub Actions 가 매일 아침 실행합니다.
   REPORT_TO        결과 보고를 받을 주소
 선택
   MODE             send(기본) | dry-run(대상만 확인) | test(REPORT_TO 로 3통, 서버 확인용)
-                   | seed(SEED_TO 주소들로 본문A·B·후속 메일을 1통씩 — 받은편지함/스팸 위치 확인용)
+                   | seed(SEED_TO 주소들로 본문A·B·후속 메일을 1통씩, 받은편지함/스팸 위치 확인용)
   SEED_TO          seed 때 받을 주소들(쉼표로 구분, GitHub Secret). 비우면 REPORT_TO
   DAILY_LIMIT      숫자를 넣으면 아래 워밍업 일정 대신 이 값 사용
   WARMUP_START     워밍업 시작일(YYYY-MM-DD). 비우면 코드의 WARMUP_START 사용
@@ -94,7 +94,7 @@ OFF_DATES = {
     "2027-03-01",  # 삼일절
 }
 
-MAX_DELAY = 60.0                # 메일 사이 평균 쉬는 시간(초) 상한 — 적게 보내는 날은 띄엄띄엄
+MAX_DELAY = 60.0                # 메일 사이 평균 쉬는 시간(초) 상한, 적게 보내는 날은 띄엄띄엄
 SEND_WINDOW_SEC = 4 * 3600      # 하루 발송을 이 시간 안에 끝냄 (GitHub 실행 시간 제한 5시간 안쪽)
 STOP_AFTER_SEC = 4.5 * 3600     # 이 시간이 지나면 남은 건 다음 날로 넘기고 보고
 RECORD_EVERY = 10               # 몇 통마다 시트에 기록할지
@@ -240,7 +240,7 @@ def clean_name(name: str) -> str:
 
 
 def personalize(template: str, name: str, is_html: bool) -> str:
-    """첫 줄 '안녕하세요 {업체명} 담당자님' — 업체명이 없거나 이상하면 '안녕하세요 담당자님'."""
+    """첫 줄 '안녕하세요 {업체명} 담당자님', 업체명이 없거나 이상하면 '안녕하세요 담당자님'."""
     name = clean_name(name)
     if not name:
         return template.replace("{{NAME}} ", "").replace("{{NAME}}", "")
@@ -440,7 +440,7 @@ def is_fatal(err: Exception) -> bool:
 
 
 def is_sender_auth_error(err: Exception) -> bool:
-    """보내는 도메인 인증(SPF/DKIM/DMARC) 문제 — 받는 업체 탓이 아니므로 즉시 중단하고 기록하지 않음."""
+    """보내는 도메인 인증(SPF/DKIM/DMARC) 문제, 받는 업체 탓이 아니므로 즉시 중단하고 기록하지 않음."""
     s = str(err).lower()
     return any(k in s for k in ("5.7.26", "5.7.25", "5.7.27", "unauthenticated", "spf", "dkim", "dmarc"))
 
@@ -518,7 +518,7 @@ def scan_mailbox(user: str, password: str) -> list[dict]:
             m = email.message_from_bytes(full[0][1])
             text = body_text(m)
             if bounce and is_temporary_delay(subj, text):
-                continue   # '일시적인 문제, 나중에 다시 보냄' 안내 — 아직 실패가 아니므로 반송으로 세지 않음
+                continue   # '일시적인 문제, 나중에 다시 보냄' 안내, 아직 실패가 아니므로 반송으로 세지 않음
             if bounce:
                 found = re.findall(r"(?im)^(?:final|original)-recipient:\s*rfc822;\s*<?([^\s>]+@[^\s>]+)>?", text)
                 if not found:
@@ -608,14 +608,14 @@ def variant_report(sent: dict[str, tuple[int, bool, str]], found: list[dict]) ->
             body[b][2] += 1
     lines = []
     if body:
-        lines += [f"[본문 A/B 비교 — 최근 {STATS_DAYS}일] (A=이전 본문, B=AI 강조 본문)",
+        lines += [f"[본문 A/B 비교, 최근 {STATS_DAYS}일] (A=이전 본문, B=AI 강조 본문)",
                   "본문 | 보낸 곳 | 관심 답장 | 답장률 | 수신거부 | 수신거부율"]
         for b in sorted(body):
             n, r, u = body[b]
             lines.append(f"본문{b} | {n} | {r} | {r / max(n, 1):.2%} | {u} | {u / max(n, 1):.2%}")
         lines.append("※ 본문별로 1,000곳 이상 보낸 뒤에 비교하세요. 그 전에는 우연에 따른 차이가 큽니다.")
         lines.append("")
-    lines += [f"[제목·첫 문단 조합별 반응 — 최근 {STATS_DAYS}일]",
+    lines += [f"[제목·첫 문단 조합별 반응, 최근 {STATS_DAYS}일]",
              "조합 | 보낸 곳 | 답장 | 답장률 | 수신거부"]
     for (si, oi), (n, r, u) in sorted(stats.items(), key=lambda x: -(x[1][1] / max(x[1][0], 1))):
         lines.append(f"제목{si + 1}·{'키워드' if oi < 0 else f'문단{oi + 1}'} | {n} | {r} | {r / max(n, 1):.1%} | {u}")
@@ -719,7 +719,7 @@ def reply_list(found: list[dict], days: int = 3) -> str:
     rs = [f for f in found if f["reason"] in ("답장", "수신거부 회신")]
     if not rs:
         return f"[최근 {UNSUB_LOOKBACK_DAYS}일 jiwon 메일함에 온 답장] 없음"
-    seen, lines = set(), [f"[최근 {UNSUB_LOOKBACK_DAYS}일 jiwon 메일함에 온 답장] {len(rs)}건 — jiwon 메일함에서 확인하세요"]
+    seen, lines = set(), [f"[최근 {UNSUB_LOOKBACK_DAYS}일 jiwon 메일함에 온 답장] {len(rs)}건, jiwon 메일함에서 확인하세요"]
     for f in rs:
         if (f["email"], f["reason"]) in seen:
             continue
@@ -738,10 +738,10 @@ def safety_check(found: list[dict], sent: int) -> str:
     br, ur = len(bounces) / sent, len(unsubs) / sent
     log(f"안전장치: 최근 {SAFETY_WINDOW_DAYS}일 발송 {sent}통 · 반송 {len(bounces)}건({br:.1%}) · 수신거부 {len(unsubs)}건({ur:.1%})")
     if br > BOUNCE_LIMIT:
-        return (f"반송 비율 {br:.1%} (기준 {BOUNCE_LIMIT:.0%} 초과) — 없는 주소가 많습니다. "
+        return (f"반송 비율 {br:.1%} (기준 {BOUNCE_LIMIT:.0%} 초과), 없는 주소가 많습니다. "
                 "대상 목록을 정리한 뒤 다시 켜세요.")
     if ur > UNSUB_LIMIT:
-        return (f"수신거부 비율 {ur:.1%} (기준 {UNSUB_LIMIT:.0%} 초과) — 받는 분들의 거부가 많습니다. "
+        return (f"수신거부 비율 {ur:.1%} (기준 {UNSUB_LIMIT:.0%} 초과), 받는 분들의 거부가 많습니다. "
                 "발송량을 줄이거나 내용을 바꾼 뒤 다시 켜세요.")
     return ""
 

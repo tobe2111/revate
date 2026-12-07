@@ -2,7 +2,7 @@ name: 네이버 광고 AI 리포트
 
 on:
   schedule:
-    # 매일 한국시간 08:00 (UTC 23:00 전날) — 실제로는 홈페이지가 8시에 이 실행을 직접 시작함(GitHub 예약은 몇 시간씩 늦을 때가 많음).
+    # 매일 한국시간 08:00 (UTC 23:00 전날), 실제로는 홈페이지가 8시에 이 실행을 직접 시작함(GitHub 예약은 몇 시간씩 늦을 때가 많음).
     # 아래 예약은 그게 안 왔을 때의 예비. 하루에 한 번만 처리하고, 예비 실행은 "오늘 이미 처리함"이면 건너뜀.
     - cron: "0 23 * * *"
     - cron: "0 0 * * *"
@@ -28,7 +28,7 @@ on:
         default: false
         type: boolean
       resend:
-        description: "오늘 이미 받은 고객에게도 다시 보내기 (보통은 끄고 — 못 받은 고객에게만 보냄)"
+        description: "오늘 이미 받은 고객에게도 다시 보내기 (보통은 끄고, 못 받은 고객에게만 보냄)"
         required: false
         default: false
         type: boolean
@@ -36,15 +36,15 @@ on:
 permissions:
   contents: read
   actions: write   # 하루 1회 표시(캐시) + 60일 무활동 시 예약 꺼짐 방지
-  id-token: write  # AI 연결(ID 페더레이션) — 실행마다 몇 분짜리 출입증을 받아 Anthropic 에 보여 줌 (키 보관 없음)
+  id-token: write  # AI 연결(ID 페더레이션), 실행마다 몇 분짜리 출입증을 받아 Anthropic 에 보여 줌 (키 보관 없음)
 
 concurrency:
-  # 시험 · 점검 실행(콘솔 '지금 실행')이 같은 줄에 서면 기다리던 08:20 예비 실행을 밀어내 취소시킬 수 있음 — 종류별로 줄을 나눔
+  # 시험 · 점검 실행(콘솔 '지금 실행')이 같은 줄에 서면 기다리던 08:20 예비 실행을 밀어내 취소시킬 수 있음, 종류별로 줄을 나눔
   group: naver-ads-report-${{ inputs.mode || 'send' }}
   cancel-in-progress: false
 
 jobs:
-  # 연결 점검 — 아무것도 바꾸거나 보내지 않음
+  # 연결 점검, 아무것도 바꾸거나 보내지 않음
   check:
     if: github.repository == 'tobe2111/revate' && github.event_name == 'workflow_dispatch' && inputs.mode == 'check'
     runs-on: ubuntu-latest
@@ -67,7 +67,7 @@ jobs:
           REPORT_LINK_BASE: ${{ vars.REPORT_LINK_BASE }}
           DASHBOARD_TOKEN: ${{ secrets.DASHBOARD_TOKEN }}
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
-          # AI 연결 — ID 페더레이션. 아래 번호는 비밀이 아닙니다 (규칙이 이 저장소 main 의 실행만 받아 줌).
+          # AI 연결, ID 페더레이션. 아래 번호는 비밀이 아닙니다 (규칙이 이 저장소 main 의 실행만 받아 줌).
           # Variables 탭에 같은 이름을 넣으면 그 값이 우선. 키(ANTHROPIC_API_KEY)가 있으면 키가 우선입니다.
           ANTHROPIC_FEDERATION_RULE_ID: ${{ vars.ANTHROPIC_FEDERATION_RULE_ID || 'fdrl_01M8GoKiQyGzXw3ux1quLbMd' }}
           ANTHROPIC_ORGANIZATION_ID: ${{ vars.ANTHROPIC_ORGANIZATION_ID || '3f407877-f315-4c21-8d5e-ad2db8c7f624' }}
@@ -77,10 +77,10 @@ jobs:
           REPORT_TO: ${{ secrets.REPORT_TO }}
         run: python naverads/check.py
 
-  # 고객사를 SHARDS 묶음으로 나눠 동시에 처리 (고객번호 순으로 차례로 — 같은 고객은 매일 같은 묶음).
+  # 고객사를 SHARDS 묶음으로 나눠 동시에 처리 (고객번호 순으로 차례로, 같은 고객은 매일 같은 묶음).
   # '오늘 보냄' 표시도 묶음마다 따로: 한 묶음이 실패해 예비 실행이 돌아도, 이미 보낸 묶음은 다시 보내지 않음.
-  # 묶음 수 정하기 — 'AI 관리' 고객 10곳마다 한 묶음 (최소 4 · 최대 16). 업체마다 자기 네이버 열쇠라 네이버 한도는 업체별이고,
-  # 늘어나는 건 실행 시간(묶음 하나 3시간 한도) — 업체가 늘면 묶음을 늘려 시간 안에 끝나게. 못 물으면 4.
+  # 묶음 수 정하기, 'AI 관리' 고객 10곳마다 한 묶음 (최소 4 · 최대 16). 업체마다 자기 네이버 열쇠라 네이버 한도는 업체별이고,
+  # 늘어나는 건 실행 시간(묶음 하나 3시간 한도), 업체가 늘면 묶음을 늘려 시간 안에 끝나게. 못 물으면 4.
   plan:
     if: github.repository == 'tobe2111/revate' && (github.event_name == 'schedule' || inputs.mode != 'check')
     runs-on: ubuntu-latest
@@ -121,7 +121,7 @@ jobs:
         id: day
         run: echo "date=$(TZ=Asia/Seoul date +%F)" >> "$GITHUB_OUTPUT"
 
-      # 예약 실행만 '오늘 이미 보냄'을 봄 — 사람이 손으로 돌린 send 는 언제나 실행 (다시 보내려고 누른 것)
+      # 예약 실행만 '오늘 이미 보냄'을 봄, 사람이 손으로 돌린 send 는 언제나 실행 (다시 보내려고 누른 것)
       - name: 이 묶음은 오늘 이미 보냈는지 확인
         id: done
         if: env.MODE == 'send' && github.event_name == 'schedule'
@@ -134,8 +134,8 @@ jobs:
       - name: 오늘은 이미 보냄 → 건너뜀
         if: env.MODE == 'send' && steps.done.outputs.cache-hit == 'true'
         run: |
-          echo "묶음 ${{ matrix.shard }} — 오늘(${{ steps.day.outputs.date }})은 이미 보냈습니다." >> "$GITHUB_STEP_SUMMARY"
-          echo "묶음 $(( ${{ matrix.shard }} + 1 ))/${{ needs.plan.outputs.n }} — 오늘은 이미 보냄 (예약 실행이 건너뜀)" > "ads-summary-${{ matrix.shard }}.txt"
+          echo "묶음 ${{ matrix.shard }}, 오늘(${{ steps.day.outputs.date }})은 이미 보냈습니다." >> "$GITHUB_STEP_SUMMARY"
+          echo "묶음 $(( ${{ matrix.shard }} + 1 ))/${{ needs.plan.outputs.n }}, 오늘은 이미 보냄 (예약 실행이 건너뜀)" > "ads-summary-${{ matrix.shard }}.txt"
 
       - uses: actions/checkout@v4
         if: steps.done.outputs.cache-hit != 'true'
@@ -171,7 +171,7 @@ jobs:
           REPORT_LINK_BASE: ${{ vars.REPORT_LINK_BASE }}
           DASHBOARD_TOKEN: ${{ secrets.DASHBOARD_TOKEN }}
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
-          # AI 연결 — ID 페더레이션. 아래 번호는 비밀이 아닙니다 (규칙이 이 저장소 main 의 실행만 받아 줌).
+          # AI 연결, ID 페더레이션. 아래 번호는 비밀이 아닙니다 (규칙이 이 저장소 main 의 실행만 받아 줌).
           # Variables 탭에 같은 이름을 넣으면 그 값이 우선. 키(ANTHROPIC_API_KEY)가 있으면 키가 우선입니다.
           ANTHROPIC_FEDERATION_RULE_ID: ${{ vars.ANTHROPIC_FEDERATION_RULE_ID || 'fdrl_01M8GoKiQyGzXw3ux1quLbMd' }}
           ANTHROPIC_ORGANIZATION_ID: ${{ vars.ANTHROPIC_ORGANIZATION_ID || '3f407877-f315-4c21-8d5e-ad2db8c7f624' }}
