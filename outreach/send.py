@@ -118,7 +118,7 @@ UNSUB_WORDS = ("수신거부", "수신 거부", "거부합니다", "보내지 �
 FOLLOWUP_AFTER_DAYS = 3         # 첫 메일 후 며칠 지나면 보낼지
 FOLLOWUP_MAX_DAYS = 10          # 이보다 오래된 첫 메일에는 보내지 않음
 FOLLOWUP_FROM = "2026-12-08"    # 이 날짜 이후 첫 메일만 대상 (고객사 제외 목록이 들어간 뒤부터)
-FOLLOWUP_SHARE = 0.5            # 하루 발송량 중 후속 메일이 차지할 수 있는 최대 비율 (나머지는 새 업체)
+FOLLOWUP_SHARE = 1.0            # 후속 메일은 새 업체 발송량과 별도. 하루 최대 (새 업체 한도 × 이 값)통
 FOLLOWUP_TEXT = """안녕하세요, 대표님.
 유어팀 정지원입니다.
 
@@ -899,7 +899,7 @@ def main() -> None:
     ok = fail = 0
     consecutive = 0
     stop_reason = ""
-    gap = delay_range(min(limit, len(targets)))
+    gap = delay_range(min(limit, len(targets)) + min(fup_cap, len(fups)))
     skipped = 0
     fup_ok = 0
     for f in fups[:fup_cap]:
@@ -919,7 +919,6 @@ def main() -> None:
         time.sleep(random.uniform(*gap))
     if fup_ok:
         log(f"후속 메일 {fup_ok}통 보냄")
-    limit = max(limit - fup_ok, 0)
     for i, t in enumerate(targets, 1):
         if stop_reason:
             break
@@ -983,7 +982,7 @@ def main() -> None:
     minutes = (time.time() - started) / 60
     left = max(remaining - ok - fail - skipped, 0)
     summary = (
-        f"날짜: {today}\n오늘 목표: {limit + fup_ok}통 (후속 메일 {fup_ok} + 새 업체 {limit})\n"
+        f"날짜: {today}\n오늘 새 업체 목표: {limit}통 (후속 메일은 별도)\n"
         f"새 업체 성공: {ok}통\n실패: {fail}통\n후속 메일(첫 메일 {FOLLOWUP_AFTER_DAYS}일 뒤 무응답 업체): {fup_ok}통\n"
         f"건너뜀(메일 서버 없음·부적합 주소): {skipped}곳\n"
         f"걸린 시간: 약 {minutes:.0f}분\n남은 대상: 약 {left}곳\n"
