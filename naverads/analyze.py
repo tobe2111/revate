@@ -456,12 +456,15 @@ def analyze(items: list[Item], s: Settings) -> dict:
     }
 
 
+MAX_STEP = 0.3      # 입찰가를 한 번에 바꾸는 최대 폭 (홈페이지 자동 운영의 ±30% 와 같게)
+
+
 def bid_in_range(bid: float, factor: float) -> float:
     """지금 입찰가 × factor 를 10원 단위로. 반올림해도 ±30% 와 최소 70원을 넘지 않음
     (예: 90원 × 1.3 = 117 → 120 은 +33% 라 110 으로)."""
     import math
-    lo = max(70, math.ceil(bid * 0.7 / 10) * 10)
-    hi = max(lo, math.floor(bid * 1.3 / 10) * 10)
+    lo = max(70, math.ceil(bid * (1 - MAX_STEP) / 10) * 10)
+    hi = max(lo, math.floor(bid * (1 + MAX_STEP) / 10) * 10)
     return float(min(hi, max(lo, round(bid * factor / 10) * 10)))
 
 
