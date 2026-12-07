@@ -462,7 +462,7 @@ ABLATE: dict = {}       # 실험용: {"lag": 0, "shrink": False, "basis": "all",
 
 
 def run(seed: int, mode: str) -> dict:
-    for key in ("_first", "_fb0", "_bid0", "_fbn"):    # 실험 상태는 계정(시드)마다 새로
+    for key in ("_first", "_fb0", "_bid0", "_fbn", "_cls"):    # 실험 상태는 계정(시드)마다 새로
         ABLATE.pop(key, None)
     rng = random.Random(seed)
     kws = make_market(rng)
@@ -517,6 +517,21 @@ def run(seed: int, mode: str) -> dict:
                     a = decision_accuracy(kws, rep)
                     for key in acc:
                         acc[key] += a[key]
+                ad = ABLATE.get("adaptive")      # 실험용: 첫 리포트의 '1위권 광고비 비중'으로 계정마다 세게/약하게 줄일지 고름
+                if ad and rep.get("mode") == "efficiency" and "_cls" not in ABLATE:
+                    kwi = [x for x in rep["items"] if x.get("level") == "keyword"]
+                    tot = sum(x["cost"] for x in kwi) or 1
+                    top = sum(x["cost"] for x in kwi if x.get("rank") and x["rank"] <= 1.5) / tot
+                    cls = "agg" if top >= ad["thr"] else "gentle"
+                    ABLATE["_cls"] = cls
+                    for key, val in (ad.get(cls) or {}).items():
+                        if "." in key:
+                            mod, attr = key.split(".")
+                            m = importlib.import_module(mod)
+                            saved_patch.append((m, attr, getattr(m, attr)))
+                            setattr(m, attr, val)
+                        else:
+                            ABLATE[key] = val
                 if ABLATE.get("intent_noise") is not None and rep.get("mode") == "efficiency":
                     rep = sim_intent(kws, rep, ABLATE["intent_noise"], random.Random(seed * 17 + 3))
                 if i < ABLATE.get("up_start_day", 0):          # 실험용: 이 날 전에는 줄이는 조치만 (늘리는 조치는 지켜보기)
