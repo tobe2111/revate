@@ -7,6 +7,7 @@
  * 하는 일
  *  - 매일 보낼 대상(통신판매 · 이메일 있음 · 아직 안 보냄 · 대행사 아님 · 수신거부 아님)을 골라서 알려줌
  *  - 보낸 결과를 "자동발송_로그" 탭과 "발송기록" 탭에 기록
+ *  - [제외 업체] 탭(우리 고객사 등)에 적힌 업체명·이메일·도메인은 어떤 명단에서도 보내지 않음
  *  - 수신거부 / 반송된 주소를 "수신거부" 탭에 모아서 다음부터 제외
  *  - 매일 "파워링크 광고주 DB"의 [이메일 있는 업체] 탭을 가장 먼저 보냄(새로 쌓이는 업체도 다음 날 자동 포함)
  *  - 파트너 풀 대상을 다 보내면 "예전 발송 명단" 시트(RESEND_SHEET_ID)에서 이어서 고름
@@ -18,6 +19,7 @@ const TAB_POOL = 'pool';
 const TAB_LOG = '자동발송_로그';
 const TAB_SENT = '발송기록';
 const TAB_SUPPRESS = '수신거부';
+const TAB_EXCLUDE = '제외 업체';   // 우리 고객사 등 절대 보내면 안 되는 곳: A 업체명 · B 이메일 또는 도메인 · C 메모
 
 // pool 탭 열 번호 (A=1)
 const COL_ID = 1;      // A  ID
@@ -142,6 +144,9 @@ function computeTargets_(limit) {
     });
   }
 
+  // 우리 고객사 등 제외 업체
+  const ex = loadExclusions_(ss);
+
   // 마케팅 대행사 목록
   const agEmails = new Set(), agNames = new Set();
   for (let i = 0; i < n; i++) {
@@ -157,7 +162,7 @@ function computeTargets_(limit) {
   // 1순위: 파워링크 광고주 DB [이메일 있는 업체]
   let priorityRemaining = 0;
   if (PRIORITY_SHEET_ID) {
-    const pr = priorityTargets_(limit, doneEmails, picked, agEmails, agNames);
+    const pr = priorityTargets_(limit, doneEmails, picked, agEmails, agNames, ex);
     pr.targets.forEach(function (t) { targets.push(t); });
     priorityRemaining = pr.remaining;
   }
@@ -180,6 +185,7 @@ function computeTargets_(limit) {
       return !doneEmails.has(l) && !picked.has(l);
     })[0];
     if (!pick) continue;
+    if (isExcluded_(ex, [name], pick)) continue;
     picked.add(pick.toLowerCase());
     remaining++;
     if (targets.length < limit) targets.push({ id: id, name: name, email: pick });
@@ -188,7 +194,7 @@ function computeTargets_(limit) {
   // 파트너 풀이 모자라면 예전 발송 명단에서 이어서 고름
   let resendRemaining = 0;
   if (targets.length < limit && RESEND_SHEET_ID) {
-    const r = resendTargets_(limit - targets.length, doneEmails, picked);
+    const r = resendTargets_(limit - targets.length, doneEmails, picked, ex);
     r.targets.forEach(function (t) { targets.push(t); });
     resendRemaining = r.remaining;
   }
@@ -196,7 +202,7 @@ function computeTargets_(limit) {
            priorityRemaining: priorityRemaining, poolRemaining: remaining, resendRemaining: resendRemaining };
 }
 
-function priorityTargets_(limit, doneEmails, picked, agEmails, agNames) {
+function priorityTargets_(limit, doneEmails, picked, agEmails, agNames, ex) {
   const ss = SpreadsheetApp.openById(PRIORITY_SHEET_ID);
   const sheets = PRIORITY_TABS.length
     ? PRIORITY_TABS.map(function (t) { return ss.getSheetByName(t); }).filter(function (x) { return x; })
@@ -213,6 +219,7 @@ function priorityTargets_(limit, doneEmails, picked, agEmails, agNames) {
     const cEmail = find(function (h) { return h.indexOf('이메일') === 0 && h.indexOf('출처') < 0; });
     const cStatus = find(function (h) { return h.indexOf('영업 상태') === 0; });
     const cKw = find(function (h) { return h.indexOf('최근 노출 키워드') === 0; });
+    const cBiz = find(function (h) { return h === '상호'; });
     if (cName < 0 || (cEmail < 0 && cFooter < 0)) return;   // 이메일 열이 없는 탭(예: 영업 진행)
     const vals = sh.getRange(2, 1, n, w).getValues();
     for (let i = 0; i < n; i++) {
@@ -228,6 +235,7 @@ function priorityTargets_(limit, doneEmails, picked, agEmails, agNames) {
         return RESEND_SKIP_DOMAINS.indexOf(d) < 0 && !BAD_DOMAIN_RE.test(d) && !doneEmails.has(l) && !picked.has(l);
       })[0];
       if (!pick) continue;
+      if (isExcluded_(ex, [name, cBiz >= 0 ? row[cBiz] : ''], pick)) continue;
       picked.add(pick);
       remaining++;
       if (targets.length < limit) targets.push({ id: 'P' + sh.getName() + '!' + (i + 2), name: name, email: pick,
@@ -237,7 +245,7 @@ function priorityTargets_(limit, doneEmails, picked, agEmails, agNames) {
   return { targets: targets, remaining: remaining };
 }
 
-function resendTargets_(limit, doneEmails, picked) {
+function resendTargets_(limit, doneEmails, picked, ex) {
   const sh = SpreadsheetApp.openById(RESEND_SHEET_ID).getSheets()[0];
   const n = sh.getLastRow() - 1;
   if (n <= 0) return { targets: [], remaining: 0 };
@@ -251,6 +259,7 @@ function resendTargets_(limit, doneEmails, picked) {
     if (doneEmails.has(em) || picked.has(em)) continue;
     const name = String(vals[i][0] || '');
     if (AGENCY_NAME_RE.test(name)) continue;
+    if (isExcluded_(ex, [name], em)) continue;
     picked.add(em);
     remaining++;
     if (targets.length < limit) targets.push({ id: 'R' + (i + 2), name: name, email: em });
@@ -267,6 +276,33 @@ function bestKeyword_(cell) {
     if (kw && rank < bestRank) { best = kw; bestRank = rank; }
   });
   return best.length > 1 && best.length <= 20 ? best : '';
+}
+
+/** [제외 업체] 탭 읽기. 없으면 만들고 예시를 넣음. */
+function loadExclusions_(ss) {
+  const sh = ensureTab_(ss, TAB_EXCLUDE, ['업체명 (주식회사·(주)·띄어쓰기 무시하고 똑같은 이름이면 제외)',
+                                          '이메일 또는 도메인 (예: abc@naver.com 또는 vision.co.kr)', '메모']);
+  if (sh.getLastRow() === 1) sh.getRange(2, 1, 1, 3).setValues([['주식회사 비전', '', '우리 고객사']]);
+  const ex = { names: new Set(), emails: new Set(), domains: new Set() };
+  if (sh.getLastRow() > 1) {
+    sh.getRange(2, 1, sh.getLastRow() - 1, 2).getValues().forEach(function (r) {
+      const nn = normName_(r[0]);
+      if (nn) ex.names.add(nn.toLowerCase());
+      String(r[1] || '').split(/[,;\s]+/).forEach(function (x) {
+        x = x.trim().toLowerCase().replace(/^@/, '').replace(/^https?:\/\//, '').replace(/^www\./, '').replace(/\/.*$/, '');
+        if (!x) return;
+        if (x.indexOf('@') > 0) ex.emails.add(x); else ex.domains.add(x);
+      });
+    });
+  }
+  return ex;
+}
+
+/** 제외 업체에 해당하면 true. names: 이 업체를 가리키는 이름들(업체명·상호), email: 보낼 주소 */
+function isExcluded_(ex, names, email) {
+  const em = String(email || '').toLowerCase(), dom = em.split('@')[1] || '';
+  if (ex.emails.has(em) || ex.domains.has(dom)) return true;
+  return names.some(function (n) { const nn = normName_(n).toLowerCase(); return nn && ex.names.has(nn); });
 }
 
 function splitEmails_(cell) {
