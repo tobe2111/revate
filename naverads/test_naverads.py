@@ -4362,3 +4362,39 @@ class SiteDownTest(unittest.TestCase):
         from unittest import mock
         with mock.patch.dict(os.environ, {"REPORT_TO": "", "SMTP_USER": ""}):
             watch.alert_site_down("x (HTTP 500)", dt.datetime(2026, 12, 7, 2))    # 메일 설정 없으면 조용히 넘어감
+
+
+class DetailBreakdownTest(unittest.TestCase):
+    # 네이버 AD_DETAIL 줄: 날짜, 광고주, 캠페인, 그룹, 키워드, 소재, 비즈채널, 시간, 지역, 매체, PC/모바일, 노출, 클릭, 비용, 순위합, 조회
+    AD = {"2026-12-06": [
+        ["20261206", "1", "cmp-1", "grp-1", "nkw-a", "nad-1", "bsn-1", "9", "11", "27758", "M", "100", "10", "5000", "300", "0"],
+        ["20261206", "1", "cmp-1", "grp-1", "nkw-a", "nad-1", "bsn-1", "21", "11", "27758", "P", "50", "2", "1200", "100", "0"],
+        ["20261206", "1", "cmp-2", "grp-2", "nkw-b", "nad-2", "bsn-1", "9", "11", "27758", "M", "40", "4", "800", "80", "0"],
+        ["garbage"]]}
+    CONV = {"2026-12-06": [["20261206", "1", "cmp-1", "grp-1", "nkw-a", "nad-1", "bsn-1", "9", "11", "27758", "M", "1", "1", "2", "60000"]]}
+
+    def test_hour_and_device_totals(self):
+        from insights import detail_breakdown
+        h, d, ok, bad = detail_breakdown(self.AD, self.CONV)
+        self.assertEqual((ok, bad), (3, 1))
+        self.assertEqual(h["9"]["clkCnt"], 14)
+        self.assertEqual(h["9"]["salesAmt"], 5800)
+        self.assertEqual(h["9"]["ccnt"], 2)
+        self.assertEqual(h["9"]["convAmt"], 60000)
+        self.assertEqual(d["P"]["clkCnt"], 2)
+        self.assertEqual(d["M"]["impCnt"], 140)
+
+    def test_column_order_shift_still_read(self):
+        from insights import detail_breakdown
+        shifted = {"d": [["20261206", "1", "cmp-1", "grp-1", "nkw-a", "nad-1", "bsn-1", "x", "13", "11", "27758", "P", "7", "3", "900"]]}
+        h, d, ok, _ = detail_breakdown(shifted)
+        self.assertEqual(ok, 1)
+        self.assertEqual(h["13"]["clkCnt"], 3)
+        self.assertEqual(d["P"]["salesAmt"], 900)
+
+    def test_index_keyword_device_and_campaign_hours(self):
+        from insights import detail_index
+        ix = detail_index(self.AD)
+        self.assertEqual(ix["kwdev"]["nkw-a"]["M"]["clkCnt"], 10)
+        self.assertEqual(ix["kwdev"]["nkw-a"]["P"]["clkCnt"], 2)
+        self.assertEqual(ix["camphour"]["2026-12-06"]["cmp-1"]["21"]["salesAmt"], 1200)
