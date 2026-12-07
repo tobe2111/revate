@@ -1,4 +1,4 @@
-"""업종별 학습 공유 — 새로 들어온 업체도 같은 업종 업체들이 이미 다듬은 판정 기준으로 첫날부터 시작.
+"""업종별 학습 공유, 새로 들어온 업체도 같은 업종 업체들이 이미 다듬은 판정 기준으로 첫날부터 시작.
 
 업종은 세팅안 칸에 적은 업종(있으면) 또는 업체 이름에서 알아봄. 같은 업종에서 자기 데이터(조치 결과 ·
 시뮬레이션)로 기준을 다듬은 업체가 2곳 이상이면 그 기준들의 가운데 값을, 아직 기준이 없는 업체에 씀.
@@ -38,7 +38,7 @@ def own_basis(t: dict | None) -> bool:
 
 
 def industry_seeds(configs: dict) -> dict[str, dict]:
-    """{고객번호: 업종 출발 기준} — 기준이 아직 없고 같은 업종에 다듬은 업체가 2곳 이상일 때만."""
+    """{고객번호: 업종 출발 기준}, 기준이 아직 없고 같은 업종에 다듬은 업체가 2곳 이상일 때만."""
     def cat(c):
         brief = c.get("setupBrief") if isinstance(c.get("setupBrief"), dict) else {}
         return category(c.get("name", ""), brief.get("business", ""))

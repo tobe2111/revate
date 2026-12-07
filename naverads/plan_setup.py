@@ -1,4 +1,4 @@
-"""세팅안 — 새로 맡은 업체(또는 다시 짜려는 계정)의 파워링크를 처음부터 설계.
+"""세팅안, 새로 맡은 업체(또는 다시 짜려는 계정)의 파워링크를 처음부터 설계.
 
 입력(운영사가 고객 설정에 적음): 업종 · 지역 · 홈페이지(선택) · 하루 예산(선택).
 1) 네이버 키워드 도구로 연관 키워드와 월간 검색수를 모음 (힌트 = 업종 낱말 · 지역+업종)
@@ -19,7 +19,7 @@ from naver_api import to_num
 MIN_MONTHLY = 30          # 한 달 검색수가 이보다 적으면 뺌
 MAX_KEYWORDS = 120
 EST_CTR = 0.02            # 예상 클릭률 (보수적으로)
-START_POSITION = 3        # 시작 목표 순위 — 1위 싸움은 비싸고, 3위 안팎이 클릭당 효율이 좋음
+START_POSITION = 3        # 시작 목표 순위, 1위 싸움은 비싸고, 3위 안팎이 클릭당 효율이 좋음
 BID_MIN, BID_MAX = 70, 3000
 
 
@@ -72,7 +72,7 @@ def group_keywords(kws: list[dict], business: str, region: str) -> list[dict]:
         groups.append({"name": plain_text(str(g.get("name", "")))[:30] or "그룹", "keywords": ks,
                        "headline": plain_text(str(g.get("headline", "")))[:15], "description": plain_text(str(g.get("description", "")))[:45]})
     rest = [k["keyword"] for k in kws if k["keyword"] not in used]
-    if rest:       # AI 가 없거나 빠뜨린 키워드 — 지역 / 일반으로 단순히
+    if rest:       # AI 가 없거나 빠뜨린 키워드, 지역 / 일반으로 단순히
         loc = [k for k in rest if any(k == x["keyword"] and x["local"] for x in kws)]
         gen = [k for k in rest if k not in loc]
         for name, ks in (("지역 키워드", loc), ("일반 키워드", gen)):
@@ -91,14 +91,14 @@ def build_setup_draft(api, cid: str, brief: dict, existing: set[str]) -> dict | 
     bids = {}
     try:
         bids = api.position_bids_kw(cid, {k["keyword"]: START_POSITION for k in kws})
-    except Exception:  # noqa: BLE001 — 예상 입찰가를 못 받아도 세팅안은 냄
+    except Exception:  # noqa: BLE001, 예상 입찰가를 못 받아도 세팅안은 냄
         pass
     by = {k["keyword"]: k for k in kws}
     for k in kws:
         b = bids.get(k["keyword"]) or 0
         k["bid"] = int(min(BID_MAX, max(BID_MIN, round(b / 10) * 10))) if b else None
         k["estDaily"] = round(k["monthly"] / 30 * EST_CTR * (k["bid"] or 0) * 0.8)
-    # 하루 예산이 있으면 그 안에 들도록 입찰가를 함께 낮춤 (지역 키워드는 덜 낮춤 — 전환 가능성이 높음)
+    # 하루 예산이 있으면 그 안에 들도록 입찰가를 함께 낮춤 (지역 키워드는 덜 낮춤, 전환 가능성이 높음)
     budget = to_num(brief.get("budget"))
     total = sum(k["estDaily"] for k in kws)
     if budget and total > budget:

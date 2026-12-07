@@ -23,8 +23,8 @@ WIN_PRIOR = 10        # 키워드별 계약 기록을 평균 쪽으로 당기는
 STALE_HOURS = 72      # 코드 신호가 이만큼 끊기면 경보
 CLICKS_FOR_CHECK = 100
 LEAD_RATE_MAX = 0.5   # 키워드 광고 문의는 그 키워드 네이버 클릭의 절반까지만 믿음 (가짜 신호 막기)
-SUSPECT_RATE = 0.3    # 계정 전체 문의율이 이보다 높으면 가짜 신호 의심 — 판단에 쓰지 않음
-MIN_LEADS = 3        # 계정 전체 광고 문의가 이보다 적으면 판단에 쓰지 않음 (우연에 휘둘림) — 참고로만 붙임
+SUSPECT_RATE = 0.3    # 계정 전체 문의율이 이보다 높으면 가짜 신호 의심, 판단에 쓰지 않음
+MIN_LEADS = 3        # 계정 전체 광고 문의가 이보다 적으면 판단에 쓰지 않음 (우연에 휘둘림), 참고로만 붙임
 TYPE_NAMES = {"call": "전화", "kakao": "카카오톡", "talk": "톡톡", "book": "네이버 예약", "form": "상담 신청", "done": "완료 페이지", "buy": "결제"}
 
 
@@ -72,7 +72,7 @@ def apply_leads(items: list[Item], data: dict | None, lead_value: float = 0, mar
             it.extra["leadVisits"] = m["visits"]
             if m["leads"] and it.cost:
                 it.extra["cpl"] = round(it.cost / m["leads"])
-    # 광고그룹마다 '광고 클릭 중 우리 코드가 잡은 방문' 비율 — 너무 적으면 그 그룹 광고는 코드 없는 페이지로 가는 것.
+    # 광고그룹마다 '광고 클릭 중 우리 코드가 잡은 방문' 비율, 너무 적으면 그 그룹 광고는 코드 없는 페이지로 가는 것.
     # 그 키워드들은 문의 0 이 '안 팔림'이 아니라 '못 셈'이라 판단에서 뺌 (판단 보류)
     grp: dict[str, list[float]] = {}
     for it in items:
@@ -84,7 +84,7 @@ def apply_leads(items: list[Item], data: dict | None, lead_value: float = 0, mar
     for it in items:
         if it.level == "keyword" and it.adgroup_id in blind:
             it.extra["untracked"] = True
-    # 가짜 신호 막기 — 문의 추적 코드는 공개돼 있어 누구나 가짜 문의를 보낼 수 있음. 네이버가 센 클릭은 바깥에서 못 바꾸므로,
+    # 가짜 신호 막기, 문의 추적 코드는 공개돼 있어 누구나 가짜 문의를 보낼 수 있음. 네이버가 센 클릭은 바깥에서 못 바꾸므로,
     # 키워드의 광고 문의는 그 키워드의 네이버 클릭의 LEAD_RATE_MAX 를 넘게 믿지 않음 (넘는 몫은 버림).
     capped = 0
     for it in items:
@@ -120,7 +120,7 @@ def apply_leads(items: list[Item], data: dict | None, lead_value: float = 0, mar
     if use:
         if per_lead <= 0:
             # 손익분기 = 계정 평균 문의당 비용 → 평균보다 싸게 받는 키워드가 '이익', 비싸게 받는 키워드가 '손해'
-            # 광고비는 뒤에서 부가세 1.1 을 곱해 판단하므로 문의 가치도 같은 기준으로 — 아니면 평균 키워드가 늘 손익분기의 91% 로 '감액'
+            # 광고비는 뒤에서 부가세 1.1 을 곱해 판단하므로 문의 가치도 같은 기준으로, 아니면 평균 키워드가 늘 손익분기의 91% 로 '감액'
             per_lead = (cost * (1.1 if vat else 1) / ad_leads) / (margin / 100) if ad_leads else 0
             implied = True
             source = "implied"
@@ -136,7 +136,7 @@ def apply_leads(items: list[Item], data: dict | None, lead_value: float = 0, mar
             k_rate = (float(w.get("won") or 0) + WIN_PRIOR * rate) / (float(w.get("marked") or 0) + WIN_PRIOR)
             if w:
                 it.extra["won"] = int(w.get("won") or 0)
-            # 결제 금액(홈페이지가 보낸 숫자)은 판단에 쓰지 않음 — 바깥에서 부풀릴 수 있어서. 보여 주기만
+            # 결제 금액(홈페이지가 보낸 숫자)은 판단에 쓰지 않음, 바깥에서 부풀릴 수 있어서. 보여 주기만
             it.sales = n * deal * k_rate
     clean_total = {k: total.get(k, 0) for k in ("visits", "adVisits", "naverVisits", "leads", "adLeads", "naverLeads", "otherLeads", "value")}
     return {
@@ -156,11 +156,11 @@ def apply_leads(items: list[Item], data: dict | None, lead_value: float = 0, mar
         "queries": [q for q in (data.get("queries") or []) if q.get("q")][:15],
         "daily": data.get("daily") or [],
         "note": ("" if use else
-                 "광고 클릭 수에 비해 문의가 비정상적으로 많아(누가 가짜 신호를 보내고 있을 수 있음) 이번엔 판단에 쓰지 않았습니다 — 운영사가 확인합니다."
+                 "광고 클릭 수에 비해 문의가 비정상적으로 많아(누가 가짜 신호를 보내고 있을 수 있음) 이번엔 판단에 쓰지 않았습니다, 운영사가 확인합니다."
                  if suspect else
                  "네이버 전환 추적이 있어 판단은 네이버 숫자로 하고, 문의 수는 참고로 보여 드립니다." if naver_conv else
                  f"광고로 온 문의가 아직 {ad_leads}건이라 판단에 쓰기엔 적습니다 ({MIN_LEADS}건부터 씀)." if total.get("adVisits") else
-                 "아직 키워드가 붙은 광고 방문이 없습니다 — 네이버 '자동 추적 URL 파라미터'가 켜져 있는지 확인해 주세요."),
+                 "아직 키워드가 붙은 광고 방문이 없습니다, 네이버 '자동 추적 URL 파라미터'가 켜져 있는지 확인해 주세요."),
     }
 
 
@@ -195,7 +195,7 @@ REPEAT_ALERT_SHARE = 0.05  # 광고 방문의 5% 를 넘으면 경고
 
 
 def health(info: dict, kw_clicks: float, now=None, kw_cost: float = 0) -> list[dict]:
-    """문의 추적이 제대로 도는지 — 코드가 빠졌거나, 네이버 '자동 추적 URL 파라미터'가 꺼졌거나, 광고 도착 페이지에 코드가 없는 것."""
+    """문의 추적이 제대로 도는지, 코드가 빠졌거나, 네이버 '자동 추적 URL 파라미터'가 꺼졌거나, 광고 도착 페이지에 코드가 없는 것."""
     import datetime as dt
     out: list[dict] = []
     if not info:
@@ -259,7 +259,7 @@ def negative_queries(info: dict, items: list[Item], group_names: dict, existing:
         camp, gname = group_names[gid]
         out.append({"term": term, "campaign": camp, "adgroup": gname, "adgroupId": gid,
                     "cost": round(q["visits"] * (c / k if k else 0)), "clk": int(q["visits"]), "kind": "lead",
-                    "reason": f"광고로 {int(q['visits'])}번 들어왔는데 문의 0건 (평소라면 {q['visits'] * rate:.1f}건) — 문의 추적 기준 · 사람이 확인"})
+                    "reason": f"광고로 {int(q['visits'])}번 들어왔는데 문의 0건 (평소라면 {q['visits'] * rate:.1f}건), 문의 추적 기준 · 사람이 확인"})
     return sorted(out, key=lambda x: -x["cost"])[:15]
 
 
@@ -340,6 +340,6 @@ def lead_positive_queries(info: dict, items: list[Item], group_names: dict, exis
             continue
         camp, gname = group_names[gid]
         out.append({"term": term, "campaign": camp, "adgroup": gname, "adgroupId": gid, "clk": int(q.get("visits") or 0),
-                    "cost": 0, "ctr": 0, "leads": int(q["leads"]), "kind": "lead",   # 사람이 확인 후 등록 (자동 운영의 새 키워드 시험에서 뺌 — 바깥 신호라서)
-                    "reason": f"광고로 {int(q.get('visits') or 0)}번 들어와 문의 {int(q['leads'])}건 — 키워드로 등록하면 입찰가를 따로 걸 수 있음"})
+                    "cost": 0, "ctr": 0, "leads": int(q["leads"]), "kind": "lead",   # 사람이 확인 후 등록 (자동 운영의 새 키워드 시험에서 뺌, 바깥 신호라서)
+                    "reason": f"광고로 {int(q.get('visits') or 0)}번 들어와 문의 {int(q['leads'])}건, 키워드로 등록하면 입찰가를 따로 걸 수 있음"})
     return sorted(out, key=lambda x: (-x["leads"], -x["clk"]))[:10]

@@ -1,4 +1,4 @@
-"""실행 계획표 — 리포트 곳곳에 흩어진 제안을 '할 일 한 줄'로 모아, 기대 효과(원) 큰 순으로 세웁니다.
+"""실행 계획표, 리포트 곳곳에 흩어진 제안을 '할 일 한 줄'로 모아, 기대 효과(원) 큰 순으로 세웁니다.
 
 사람 마케터가 하는 일: "이번 주 이것부터 하세요. 하면 한 달에 얼마가 아껴집니다. 이건 확실하고 저건 아직 데이터가 적습니다."
 이 모듈이 그 말을 숫자로 만듭니다. 줄마다
@@ -10,7 +10,7 @@ from __future__ import annotations
 
 SEARCH_TERM_DAYS = 7      # 검색어 보고서 기간 (collect.SEARCH_TERM_DAYS 와 같게)
 NEW_KW_CTR = 0.02         # AI 새 키워드 클릭 어림에 쓰는 클릭률 (collect.AI_KW_EST_CTR 와 같게)
-DOWN_KEEP = 0.6           # 입찰가를 낮추면 광고비가 그 비율만큼 그대로 줄지 않음(순위가 조금 내려가며 클릭 단가가 덜 내려감) — 보수적으로
+DOWN_KEEP = 0.6           # 입찰가를 낮추면 광고비가 그 비율만큼 그대로 줄지 않음(순위가 조금 내려가며 클릭 단가가 덜 내려감), 보수적으로
 SEG_SHARE = 0.08          # 광고비의 8% 이상 쓰는 구간만
 SEG_CPC = 1.3             # 평균보다 클릭당 비용이 30% 이상 비싼 구간
 PLAN_MAX = 15
@@ -36,8 +36,8 @@ WEIGHT_GROUPS = 5         # 가중치 '적용' 버튼을 달 광고그룹 수 (�
 
 
 def weight_targets(items: list[dict], device: str, w: int) -> tuple[list[dict], float]:
-    """기기 가중치를 바꿀 광고그룹 — 광고비가 큰 순으로. 홈페이지 '적용'이 이 id 로 리포트에 있는 제안인지 확인함.
-    w 는 '목표 가중치'(절대값) — 이미 그 이하면 홈페이지가 바꾸지 않음 (같은 제안을 다시 눌러 계속 내려가지 않게).
+    """기기 가중치를 바꿀 광고그룹, 광고비가 큰 순으로. 홈페이지 '적용'이 이 id 로 리포트에 있는 제안인지 확인함.
+    w 는 '목표 가중치'(절대값), 이미 그 이하면 홈페이지가 바꾸지 않음 (같은 제안을 다시 눌러 계속 내려가지 않게).
     둘째 값은 이 광고그룹들이 계정 키워드 광고비에서 차지하는 몫 (효과 어림에 씀)."""
     cost: dict[str, list] = {}
     for it in items:
@@ -52,13 +52,13 @@ def weight_targets(items: list[dict], device: str, w: int) -> tuple[list[dict], 
 
 
 def _sig(words) -> str:
-    """묶음 할 일(제외 키워드 n개 등)의 id 꼬리 — 내용이 바뀌면 새 할 일로 보아 '며칠째 대기'가 이어지지 않게."""
+    """묶음 할 일(제외 키워드 n개 등)의 id 꼬리, 내용이 바뀌면 새 할 일로 보아 '며칠째 대기'가 이어지지 않게."""
     import hashlib
     return hashlib.sha1("|".join(sorted(str(w) for w in words)).encode()).hexdigest()[:8]
 
 
 def _conf(clk: float, min_clicks: float) -> str:
-    """판단에 쓴 클릭 수로 확실도 — 사람 마케터가 '아직 표본이 적다'고 말하는 기준을 숫자로."""
+    """판단에 쓴 클릭 수로 확실도, 사람 마케터가 '아직 표본이 적다'고 말하는 기준을 숫자로."""
     m = max(min_clicks or 30, 1)
     return "높음" if clk >= m * 3 else "보통" if clk >= m else "낮음"
 
@@ -97,17 +97,17 @@ def build_plan(report: dict) -> list[dict]:
         where = f"캠페인 '{it.get('campaign', '')}' → 광고그룹 '{grp}' → 키워드 '{name}'"
         if v == "중단 검토":
             why = f"{days}일 광고비 {_won(cost)} · 클릭 {clk:,}번" + (f" · 남은 돈 {_won(it.get('profit') or 0)}" if profit_mode else "")
-            add(f"stop:{it.get('id')}", "stop", f"'{name}' ({grp}) 광고 끄기", why + (f" — {it['note']}" if it.get("note") else ""),
+            add(f"stop:{it.get('id')}", "stop", f"'{name}' ({grp}) 광고 끄기", why + (f", {it['note']}" if it.get("note") else ""),
                 "auto", conf, save=0 if profit_mode else cost / days,       # 이익 계정은 '더 남는 돈'만 (아낀 돈과 겹쳐 두 번 세지 않게)
                 gain=(-(it.get("profit") or 0)) / days if profit_mode else 0,
                 extra={"where": where, "steps": NAVER + where + " → 상태를 OFF 로",
-                       "caution": "끄기 전에 마진율이 맞는지 먼저 확인하세요 — 마진이 실제보다 낮게 들어가 있으면 이익 나는 키워드도 손해로 보입니다."})
+                       "caution": "끄기 전에 마진율이 맞는지 먼저 확인하세요, 마진이 실제보다 낮게 들어가 있으면 이익 나는 키워드도 손해로 보입니다."})
         elif v == "감액" and cost > 0:
             frac = (1 - sb / bid) if bid and 0 < sb < bid else step
             to = f" {bid:,}원 → {sb:,}원" if bid and 0 < sb < bid else f" {round(step * 100)}% 낮추기"
             add(f"down:{it.get('id')}", "down", f"'{name}' ({grp}) 입찰가{to}",
                 f"{days}일 광고비 {_won(cost)} · 클릭 {clk:,}번" + (f" · 평균 {it['rank']}위" if it.get("rank") else "")
-                + (f" — {it['note']}" if it.get("note") else ""),
+                + (f", {it['note']}" if it.get("note") else ""),
                 "auto", conf, save=cost / days * frac * DOWN_KEEP,
                 extra={"where": where, "steps": NAVER + where + f" → 입찰가를{to.replace(' → ', '에서 ').rstrip()}{'으로' if '→' in to else ''} 바꾸기"})
         elif v == "증액" and clk > 0:
@@ -115,24 +115,24 @@ def build_plan(report: dict) -> list[dict]:
             to = f" {bid:,}원 → {sb:,}원" if bid and sb > bid else f" {round(step * 100)}% 올리기"
             add(f"up:{it.get('id')}", "up", f"'{name}' ({grp}) 입찰가{to}",
                 (f"{days}일 남은 돈 {_won(it.get('profit') or 0)} · " if profit_mode else "") + f"클릭 {clk:,}번"
-                + (f" — {it['note']}" if it.get("note") else ""),
+                + (f", {it['note']}" if it.get("note") else ""),
                 "auto", conf, clicks=clk / days * frac,
                 gain=(it.get("profit") or 0) / days * frac * 0.5 if profit_mode and (it.get("profit") or 0) > 0 else 0,
                 extra={"where": where, "steps": NAVER + where + f" → 입찰가를{to.replace(' → ', '에서 ').rstrip()}{'으로' if '→' in to else ''} 바꾸기"})
 
-    # 1-1) 업체명 키워드가 1~2위 밖 — 내 이름을 검색한 손님을 경쟁사에 뺏길 수 있음 (싸고 사려는 손님이라 위로)
+    # 1-1) 업체명 키워드가 1~2위 밖, 내 이름을 검색한 손님을 경쟁사에 뺏길 수 있음 (싸고 사려는 손님이라 위로)
     for it in sorted((i for i in items if i.get("brand") and (i.get("rank") or 0) > BRAND_TOP
                       and i.get("verdict") != "중단 검토"), key=lambda i: -(i.get("imp") or 0))[:2]:
         same = next((o for o in out if o["id"] == f"up:{it.get('id')}"), None)
         if same:                           # 이미 '올리기'로 나왔으면 그 줄에 이유만 더함
-            same["why"] += f" · 업체명 키워드인데 평균 {it.get('rank')}위 — 1위를 지키는 게 좋습니다"
+            same["why"] += f" · 업체명 키워드인데 평균 {it.get('rank')}위, 1위를 지키는 게 좋습니다"
             continue
         add(f"brand:{it.get('id')}", "up", f"업체명 키워드 '{it.get('name')}' 1위 지키기 (지금 평균 {it.get('rank')}위)",
             "업체명을 검색한 손님은 이미 사려는 사람입니다. 1~2위 밖이면 경쟁사 광고가 위에 떠 손님을 가져갈 수 있습니다. "
             "업체명 키워드는 경쟁이 적어 보통 싸게 1위를 지킵니다.",
             NAVER + "키워드 → 입찰가를 '순위별 예상 입찰가'의 1위 값으로", "높음",
             clicks=(it.get("clk") or 0) / days * 0.3)
-    # 1-2) 쇼핑검색 상품 — 광고비가 크고 광고비에 비해 덜 팔리는 상품은 '끄기' 대신 입찰가부터 (주력 상품이면 매출이 크게 빠짐)
+    # 1-2) 쇼핑검색 상품, 광고비가 크고 광고비에 비해 덜 팔리는 상품은 '끄기' 대신 입찰가부터 (주력 상품이면 매출이 크게 빠짐)
     prods = [p for p in report.get("shoppingProducts") or [] if (p.get("cost") or 0) > 0]
     ptot_sales = sum(p.get("sales") or 0 for p in prods) or 0
     for p in sorted((x for x in prods if x.get("verdict") in ("중단 검토", "감액")), key=lambda x: -(x.get("cost") or 0))[:3]:
@@ -144,17 +144,17 @@ def build_plan(report: dict) -> list[dict]:
             "auto", _conf(p.get("clk") or 0, min_clk),
             save=cost / days * 0.25 * DOWN_KEEP,
             extra={"where": where, "apply": [{"op": "bid_down", "id": p.get("id"), "label": "입찰가 낮추기"}], "steps": NAVER + where + " → 입찰가를 지금보다 20~30% 낮게 (예: 500원 → 350~400원)",
-                   **({"caution": f"끄지는 마세요 — 쇼핑 매출의 {share:.0%}를 이 상품이 만듭니다. 2주 뒤 매출 · 광고비를 보고 다시 판단합니다."}
+                   **({"caution": f"끄지는 마세요, 쇼핑 매출의 {share:.0%}를 이 상품이 만듭니다. 2주 뒤 매출 · 광고비를 보고 다시 판단합니다."}
                       if share >= 0.15 else {})})
     for p in sorted((x for x in prods if x.get("verdict") == "증액"), key=lambda x: -(x.get("sales") or 0))[:2]:
         cost, sales = p.get("cost") or 0, p.get("sales") or 0
         where = f"캠페인 '{p.get('campaign', '')}' → 광고그룹 '{p.get('adgroup', '')}' → 상품 '{p.get('name', '')[:30]}'"
         add(f"shopup:{p.get('id')}", "up", f"쇼핑 상품 '{p.get('name', '')[:24]}' 입찰가 10~20% 올리기",
-            f"{days}일 광고비 {_won(cost)} → 매출 {_won(sales)}" + (f" (광고비의 {sales / cost:.1f}배 — 잘 팔림)" if cost else ""),
+            f"{days}일 광고비 {_won(cost)} → 매출 {_won(sales)}" + (f" (광고비의 {sales / cost:.1f}배, 잘 팔림)" if cost else ""),
             "auto", _conf(p.get("clk") or 0, min_clk),
             clicks=(p.get("clk") or 0) / days * 0.15,
             extra={"where": where, "apply": [{"op": "bid_up", "id": p.get("id"), "label": "입찰가 올리기"}], "steps": NAVER + where + " → 입찰가를 지금보다 10~20% 높게"})
-    # 2) 제외 키워드 — 한 줄로 묶음
+    # 2) 제외 키워드, 한 줄로 묶음
     neg = report.get("negativeKeywords") or []
     if neg:
         cost = sum(n.get("cost") or 0 for n in neg)
@@ -165,7 +165,7 @@ def build_plan(report: dict) -> list[dict]:
             "auto", "높음" if sure else "보통", save=cost / SEARCH_TERM_DAYS,
             extra={"terms": [n["term"] for n in neg[:20]]})
 
-    # 3) 새 키워드 — 실제 검색어(클릭 확인) · AI 제안(검색수 확인)
+    # 3) 새 키워드, 실제 검색어(클릭 확인) · AI 제안(검색수 확인)
     pos = report.get("positiveKeywords") or []
     if pos:
         real = [p for p in pos if p.get("source") != "ai"]
@@ -178,20 +178,20 @@ def build_plan(report: dict) -> list[dict]:
         if ai:
             parts.append(f"네이버 연관 검색어에서 고른 말 {len(ai)}개 (월 검색 합계 {sum(p.get('monthly') or 0 for p in ai):,}회)")
         add("add:" + _sig(p["term"] for p in pos), "add", f"새 키워드 {len(pos)}개 등록: " + ", ".join(p["term"] for p in pos[:5]) + (" 등" if len(pos) > 5 else ""),
-            " · ".join(parts) + " — 키워드로 등록하면 입찰가를 따로 정하고 성과를 따로 봅니다",
+            " · ".join(parts) + ", 키워드로 등록하면 입찰가를 따로 정하고 성과를 따로 봅니다",
             "auto", "보통" if real else "낮음", clicks=clicks,
             extra={"terms": [p["term"] for p in pos[:20]]})
 
     ex = report.get("expansion")
     if ex:
         add("exp:" + _sig(t["term"] for t in ex.get("terms") or []), "neg", ex["title"], ex["detail"],
-            NAVER + "광고그룹 → 기본 설정 → '확장 검색' · 'AI 확장' — 먼저 제외 키워드로 막아 보고, 그래도 새면 끕니다",
+            NAVER + "광고그룹 → 기본 설정 → '확장 검색' · 'AI 확장', 먼저 제외 키워드로 막아 보고, 그래도 새면 끕니다",
             "보통", save=(ex.get("cost") or 0) / SEARCH_TERM_DAYS * 0.5)   # 넓힌 말의 절반쯤이 헛돈이라고 보수적으로 어림
     for r in (report.get("reach") or [])[:5]:
         if any(o["id"] == f"up:{r['id']}" for o in out):
             continue                       # 이미 '올리기'로 나온 키워드는 겹치지 않게
-        add(f"reach:{r['id']}", "up", f"'{r['name']}' ({r['adgroup']}) 노출 늘리기 — 순위 올리기 · 예산 확인",
-            f"월 검색 {r['monthly']:,}회 중 약 {round(r['share'] * 100)}%에만 보임 (평균 {r['rank']}위, 클릭률 {round(r['ctr'] * 100, 1)}% — 그룹 평균 이상)",
+        add(f"reach:{r['id']}", "up", f"'{r['name']}' ({r['adgroup']}) 노출 늘리기, 순위 올리기 · 예산 확인",
+            f"월 검색 {r['monthly']:,}회 중 약 {round(r['share'] * 100)}%에만 보임 (평균 {r['rank']}위, 클릭률 {round(r['ctr'] * 100, 1)}%, 그룹 평균 이상)",
             "auto", "보통", clicks=r.get("clicksDay") or 0)
     # 4) 예산
     for b in report.get("budgetShift") or []:
@@ -200,7 +200,7 @@ def build_plan(report: dict) -> list[dict]:
     for b in report.get("budgetLimited") or []:
         add(f"budget:{b.get('campaignId')}", "budget", b.get("title", ""), b.get("detail", ""), "budget", "보통")
 
-    # 5) 시간대 · 기기 — 이익 기준 제안은 리포트 인사이트에서, 전환이 없는 계정은 클릭 단가로
+    # 5) 시간대 · 기기, 이익 기준 제안은 리포트 인사이트에서, 전환이 없는 계정은 클릭 단가로
     for x in report.get("insights") or []:
         if x.get("type") in ("hour", "device", "weekday"):
             add(f"seg:{x['type']}:{x['title']}", "segment", x["title"], x.get("detail", ""), "segment", "보통")
@@ -229,7 +229,7 @@ def build_plan(report: dict) -> list[dict]:
                     dev = DEVICE_API.get(r["key"]) if kind == "device" else None
                     targets, share = weight_targets(items, dev, w) if dev else ([], 1.0)
                     add(f"cpc:{kind}:{r['key']}", "segment", f"{label} '{r['key']}' 입찰 가중치 {w}% 로 낮추기",
-                        f"이 구간 클릭 1번에 {_won(c / k)} — 평균 {_won(avg)}보다 비쌈 ({days}일 광고비 {_won(c)})",
+                        f"이 구간 클릭 1번에 {_won(c / k)}, 평균 {_won(avg)}보다 비쌈 ({days}일 광고비 {_won(c)})",
                         "segment", _conf(k, min_clk), save=c / days * (1 - w / 100) * DOWN_KEEP * share,   # 버튼이 닿는 광고그룹 몫만
                         extra={"apply": targets} if targets else None)
 
@@ -240,7 +240,7 @@ def build_plan(report: dict) -> list[dict]:
             f" (확실도 {round((t.get('confidence') or 0) * 100)}%)", "auto", "높음")
     for q in report.get("lowQuality") or []:
         add(f"qi:{q.get('id')}", "quality", f"'{q.get('name')}' 품질지수 올리기 ({q.get('qi')}단계)",
-            f"{q.get('fix', '')} — 품질지수가 오르면 같은 순위를 더 싸게 삽니다 ({days}일 광고비 {_won(q.get('cost') or 0)})",
+            f"{q.get('fix', '')}, 품질지수가 오르면 같은 순위를 더 싸게 삽니다 ({days}일 광고비 {_won(q.get('cost') or 0)})",
             "quality", "보통", save=(q.get("cost") or 0) / days * 0.1)
     for x in report.get("structure") or report.get("insights") or []:
         if str(x.get("title", "")).startswith("뜻이 다른 키워드가 섞인"):
@@ -256,22 +256,22 @@ def build_plan(report: dict) -> list[dict]:
                    "steps": NAVER + "광고그룹 → 확장소재 탭 → 추가 → 홍보문구에 아래 초안을 넣기: "
                             + " / ".join(f"{e['adgroup']}: {e['promo'][0]}" for e in ext if e.get("promo"))[:300]})
 
-    # 0) 비즈머니가 곧 바닥남 — 광고가 멈추면 다른 할 일이 다 소용없으므로 맨 위
+    # 0) 비즈머니가 곧 바닥남, 광고가 멈추면 다른 할 일이 다 소용없으므로 맨 위
     bal = next((a for a in report.get("alerts") or [] if a.get("type") == "balance"), None)
     if bal and (bal.get("daysLeft") or 0) < 2:
         d = bal.get("daysLeft") or 0
-        add("money:bizmoney", "money", f"비즈머니 충전 — 잔액 {_won(bal.get('bizmoney') or 0)}, 약 {d:.1f}일치",
-            f"하루 평균 광고비 {_won(bal.get('avgCost') or 0)} — " + ("오늘 안에 광고가 멈출 수 있습니다" if d < 1 else "내일쯤 광고가 멈출 수 있습니다"),
+        add("money:bizmoney", "money", f"비즈머니 충전, 잔액 {_won(bal.get('bizmoney') or 0)}, 약 {d:.1f}일치",
+            f"하루 평균 광고비 {_won(bal.get('avgCost') or 0)}, " + ("오늘 안에 광고가 멈출 수 있습니다" if d < 1 else "내일쯤 광고가 멈출 수 있습니다"),
             "manual", "높음", extra={"urgent": True, "where": "네이버 광고시스템 오른쪽 위 '비즈머니'",
                                      "steps": "비즈머니 → 충전하기. '자동 충전'을 켜 두면 잔액이 떨어질 때마다 알아서 채워져 다시 멈추지 않습니다."})
 
-    # 7) 세팅 점검표의 할 일 (전환 추적 · 예산 없음 등) — 돈으로 못 재지만 영향이 큰 것
+    # 7) 세팅 점검표의 할 일 (전환 추적 · 예산 없음 등), 돈으로 못 재지만 영향이 큰 것
     have = {o["kind"] for o in out}
     for r in (report.get("setupPlan") or {}).get("items", []):
         if r.get("status") != "todo" or SETUP_KIND.get(r.get("area")) in have:   # 위에서 이미 구체적인 할 일로 나온 영역은 빼기
             continue
         if not any(o["title"] == r.get("title") for o in out):
-            add(f"setup:{r.get('area')}:{r.get('title')}", "setup", f"{r.get('area')} — {r.get('title')}", "",
+            add(f"setup:{r.get('area')}:{r.get('title')}", "setup", f"{r.get('area')}, {r.get('title')}", "",
                 r.get("action") or "", "높음", extra={"impact": r.get("impact", 2)})
 
     # 끄라고 한 키워드에 '품질 올리기 · 입찰가 바꾸기 · 노출 늘리기'를 함께 말하지 않음 (서로 어긋나는 지시)
@@ -282,7 +282,7 @@ def build_plan(report: dict) -> list[dict]:
         v = o["gainDay"] + o["saveDay"] + o["clicksDay"] * acct_cpc * 0.5
         if o.pop("urgent", False):
             return 1e12
-        if o["kind"] == "setup":                # 돈으로 못 재는 세팅 — 전환 추적처럼 영향이 아주 큰 것(5)만 맨 위로
+        if o["kind"] == "setup":                # 돈으로 못 재는 세팅, 전환 추적처럼 영향이 아주 큰 것(5)만 맨 위로
             v += 1e6 if o.get("impact", 2) >= 5 else o.get("impact", 2) * 300
         return v * {"높음": 1.0, "보통": 0.8, "낮음": 0.5}[o["confidence"]]
     out.sort(key=score, reverse=True)

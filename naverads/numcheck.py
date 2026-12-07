@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import re
 
-# '1만 1천 원' 같은 묶음까지. 앞 마디에는 단위가 꼭 있어야 함 — 단위 없는 숫자가 이어지면 되돌아보기가 폭발(멈춤)하므로
+# '1만 1천 원' 같은 묶음까지. 앞 마디에는 단위가 꼭 있어야 함, 단위 없는 숫자가 이어지면 되돌아보기가 폭발(멈춤)하므로
 AMOUNT_RE = re.compile(r"((?:\d[\d,]*(?:\.\d+)?[ \t]*(?:억|천만|백만|만|천)[ \t]*)*\d[\d,]*(?:\.\d+)?[ \t]*(?:억|천만|백만|만|천)?)[ \t]*원")
 PART_RE = re.compile(r"(\d[\d,]*(?:\.\d+)?)\s*(억|천만|백만|만|천)?")
 PCT_RE = re.compile(r"(\d[\d,]*(?:\.\d+)?)\s*%")
@@ -53,7 +53,7 @@ def _amount(span: str) -> float:
 
 
 def _ratios(data) -> list[float]:
-    """같은 묶음(한 키워드 · 한 캠페인 · 합계 등) 안의 숫자끼리 나눈 값만 허용 — 클릭당 비용(광고비 ÷ 클릭),
+    """같은 묶음(한 키워드 · 한 캠페인 · 합계 등) 안의 숫자끼리 나눈 값만 허용, 클릭당 비용(광고비 ÷ 클릭),
     클릭률(클릭 ÷ 노출), 하루 평균(합계 ÷ 일수) 같은 것. 서로 다른 묶음끼리 아무렇게나 나누면 지어낸 숫자도 맞게 됨."""
     out: list[float] = []
 
@@ -80,7 +80,7 @@ def unknown_numbers(text: str, data) -> list[str]:
     ratios = []
     for n in nums:
         ratios += [abs(n), abs(n) * 100]              # 3.12 → 312%, 0.25 → 25%
-    derived_pct = [d * 100 for d in div if d < 10]    # 나눠서 나온 비율은 더 좁게(±0.5%p) — 넓으면 아무 숫자나 맞음
+    derived_pct = [d * 100 for d in div if d < 10]    # 나눠서 나온 비율은 더 좁게(±0.5%p), 넓으면 아무 숫자나 맞음
     bad = []
     for m in AMOUNT_RE.finditer(text):
         v = _amount(m.group(1))

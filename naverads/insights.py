@@ -1,4 +1,4 @@
-"""'더 아낄 수 있는 곳' 찾기 — 요일·시간대·기기·검색어·광고 문구.
+"""'더 아낄 수 있는 곳' 찾기, 요일·시간대·기기·검색어·광고 문구.
 
 모든 판단은 '실제 이익' 기준(전환 추적이 있는 계정)입니다. 전환 추적이 없는 계정은
 요일·시간대·기기 손익을 말하지 않고, 검색어·문구처럼 클릭 효율로 볼 수 있는 것만 봅니다.
@@ -137,7 +137,7 @@ def parse_search_terms(rows: list[list[str]]) -> list[dict]:
     return out
 
 
-# 단어가 다른 말 속에 들어 있을 뿐인 경우 — '따뜻한'의 '뜻', '중고등'의 '중고', '재택근무 의자'의 '재택',
+# 단어가 다른 말 속에 들어 있을 뿐인 경우, '따뜻한'의 '뜻', '중고등'의 '중고', '재택근무 의자'의 '재택',
 # '케이크 만들기 키트'의 '만들기' 는 사려는 사람의 말이라 막으면 안 됨
 JUNK_FALSE = {
     "뜻": ("따뜻", "뜻깊", "뜻밖"),
@@ -155,12 +155,12 @@ def junk_hit(word: str, low: str) -> bool:
         return False
     if any(x in low for x in JUNK_FALSE.get(w, ())):
         return False
-    if w == "뜻":                      # 한 글자 — 끝에 오거나 '뜻이 · 뜻은 · 뜻풀이'일 때만
+    if w == "뜻":                      # 한 글자, 끝에 오거나 '뜻이 · 뜻은 · 뜻풀이'일 때만
         return low.rstrip().endswith("뜻") or any(x in low for x in ("뜻이", "뜻은", "뜻풀이", " 뜻"))
     return True
 
 
-# '무료'가 들어가도 사려는 사람의 말 — 제외 키워드 판단 전에 지움
+# '무료'가 들어가도 사려는 사람의 말, 제외 키워드 판단 전에 지움
 BUYER_PHRASES = ("무료주차", "무료 주차", "무료배송", "무료 배송", "무료체험", "무료 체험", "무료견적", "무료 견적", "무료상담", "무료 상담", "무료설치", "무료 설치",
                  "무료반품", "무료 반품", "무료교환", "무료 교환")
 
@@ -180,7 +180,7 @@ def negative_candidates(terms: list[dict], items: list[dict], group_names: dict[
             a[f] += t[f]
     keywords = {i["name"].replace(" ", "") for i in items if i["level"] == "keyword"}
     kw_text = " ".join(i["name"].lower() for i in items if i["level"] == "keyword")
-    # 업체가 일부러 사는 말은 '살 사람 아님'이 아님 — 중고 매장의 '중고', DIY 키트 판매처의 '만들기' 등
+    # 업체가 일부러 사는 말은 '살 사람 아님'이 아님, 중고 매장의 '중고', DIY 키트 판매처의 '만들기' 등
     junk_words = [w for w in JUNK_WORDS if w.lower() not in kw_text]
     # 광고그룹은 이름이 아니라 ID 로 (다른 캠페인의 같은 이름 '기본 그룹'이 섞이지 않게).
     # '나쁜 그룹' = 그 그룹 광고비의 절반 넘게가 감액·중단 검토 키워드에서 나감 (키워드 하나만 감액이어도 나쁜 그룹으로 보던 것을 고침)
@@ -204,7 +204,7 @@ def negative_candidates(terms: list[dict], items: list[dict], group_names: dict[
         low = term.lower()
         for ok_phrase in BUYER_PHRASES:          # '무료배송' 의 '무료'는 사려는 사람
             low = low.replace(ok_phrase, " ")
-        # 순서가 바뀐 꼴('배송비 무료' · '상담무료' · '견적 무료')도 사려는 사람 — 같은 검색어에 이 말이 있으면 '무료'를 지움
+        # 순서가 바뀐 꼴('배송비 무료' · '상담무료' · '견적 무료')도 사려는 사람, 같은 검색어에 이 말이 있으면 '무료'를 지움
         if "무료" in low and any(r in low for r in BUYER_ROOTS):
             low = low.replace("무료", " ")
         junk = next((w for w in junk_words if junk_hit(w, low)), None)
@@ -212,8 +212,8 @@ def negative_candidates(terms: list[dict], items: list[dict], group_names: dict[
         squashed = term.replace(" ", "").lower()
         if junk:
             # 잘 되는 그룹(광고비 절반 넘게가 증액·유지)에서는 자동으로 막지 않고 사람이 봄
-            # 자동 등록(junk)은 '손해 쪽' 그룹에서만 — 잘 되는 그룹 · 반반 · 표에 없는 그룹은 사람이 봄
-            reason, kind = f"'{junk}'(이)가 들어간 검색어 — 살 사람이 아닐 가능성이 큼", ("junk" if gid in bad_groups else "review")
+            # 자동 등록(junk)은 '손해 쪽' 그룹에서만, 잘 되는 그룹 · 반반 · 표에 없는 그룹은 사람이 봄
+            reason, kind = f"'{junk}'(이)가 들어간 검색어, 살 사람이 아닐 가능성이 큼", ("junk" if gid in bad_groups else "review")
         elif gid in bad_groups and squashed not in keywords and a["clk"] >= 3 \
                 and not any(k and k in squashed for k in good_kw):   # 잘 되는 키워드가 들어간 검색어는 막지 않음
             reason, kind = "성과가 나쁜 광고그룹에서 등록하지 않은 검색어로 클릭이 남 (검색어별 구매 수는 네이버가 주지 않아 사람이 확인)", "review"
@@ -246,7 +246,7 @@ def low_ctr_ads(ads: list[dict], min_imp: int = 1000, limit: int = 5) -> list[di
 
 
 def winning_ads(ads: list[dict], min_imp: int = 1000, limit: int = 5) -> list[dict]:
-    """이 계정에서 가장 잘 눌린 문구 (노출이 충분한 것 중 클릭률 높은 순) — AI 가 새 문구를 쓸 때 참고."""
+    """이 계정에서 가장 잘 눌린 문구 (노출이 충분한 것 중 클릭률 높은 순), AI 가 새 문구를 쓸 때 참고."""
     rows = [{**a, "ctr": a["clk"] / a["imp"]} for a in ads if a.get("imp", 0) >= min_imp and a.get("headline")]
     rows.sort(key=lambda a: -a["ctr"])
     return rows[:limit]
