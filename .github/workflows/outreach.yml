@@ -6,11 +6,11 @@ on:
   workflow_dispatch:
     inputs:
       mode:
-        description: "send = 실제 발송 / dry-run = 대상만 확인 / test = 보고 주소로 3통(서버 확인용) / auto = 매일 자동 발송(구글 Apps Script 가 오전 8시 30분에 부름)"
+        description: "send = 실제 발송 / dry-run = 대상만 확인 / test = 보고 주소로 3통(서버 확인용) / seed = SEED_TO 주소들로 시험 발송(받은편지함·스팸 위치 확인) / auto = 매일 자동 발송(구글 Apps Script 가 오전 8시 30분에 부름)"
         required: true
         default: dry-run
         type: choice
-        options: [dry-run, test, send, auto]
+        options: [dry-run, test, seed, send, auto]
 
 permissions:
   contents: read
@@ -69,6 +69,7 @@ jobs:
           SMTP_USER: ${{ secrets.SMTP_USER }}
           SMTP_PASS: ${{ secrets.SMTP_PASS }}
           REPORT_TO: ${{ secrets.REPORT_TO }}
+          SEED_TO: ${{ secrets.SEED_TO }}
         run: python outreach/send.py
 
       - name: 오늘 보냄 표시
