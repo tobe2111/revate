@@ -421,6 +421,9 @@ def sim_intent(kws, rep, noise, rng):
             else:
                 nb = it.get("suggestedBid") or k.bid * 0.8
                 it = {**it, "suggestedBid": max(70, round((k.bid - (k.bid - nb) * soft) / 10) * 10)}
+        elif it["verdict"] == "유지" and sc >= ABLATE.get("intent_up", 999) and it.get("clk", 0) >= 10 \
+                and (not avg or cpc <= avg * ABLATE.get("intent_up_cpc", 99)):
+            it = {**it, "verdict": "증액", "suggestedBid": None}      # 실험용: 의도 강한 키워드는 키움 (홈페이지는 줄인 만큼만)
         elif it["verdict"] == "유지" and sc < _an.INTENT_LOW and it.get("clk", 0) >= 10 and avg and cpc >= avg * 0.8:
             it = {**it, "verdict": "감액", "suggestedBid": None}
         out.append(it)
