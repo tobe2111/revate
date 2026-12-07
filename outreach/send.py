@@ -16,6 +16,8 @@ GitHub Actions 가 매일 아침 실행합니다.
   REPORT_TO        결과 보고를 받을 주소
 선택
   MODE             send(기본) | dry-run(대상만 확인) | test(REPORT_TO 로 3통, 서버 확인용)
+                   | seed(SEED_TO 주소들로 본문A·B·후속 메일을 1통씩 — 받은편지함/스팸 위치 확인용)
+  SEED_TO          seed 때 받을 주소들(쉼표로 구분, GitHub Secret). 비우면 REPORT_TO
   DAILY_LIMIT      숫자를 넣으면 아래 워밍업 일정 대신 이 값 사용
   WARMUP_START     워밍업 시작일(YYYY-MM-DD). 비우면 코드의 WARMUP_START 사용
 
@@ -111,6 +113,26 @@ UNSUB_LIMIT = 0.01              # 수신거부 회신 1% 초과 → 멈춤 (스�
 RUN_FAIL_LIMIT = 0.10           # 발송 중 즉시 거절 10% 초과(50통 이후) → 그날 중단
 REPLY_SUBJECT_KEYS = ("제휴", "광고비 절감 제안", "10% 환급 제안", "12% 환급 제안", "페이백 제안", "네이버 광고")   # 우리 메일에 대한 답장으로 볼 제목
 UNSUB_WORDS = ("수신거부", "수신 거부", "거부합니다", "보내지 마", "unsubscribe")
+
+# ───────── 후속 메일 (첫 메일에 반응이 없는 곳에 한 번만 짧게 다시) ─────────
+FOLLOWUP_AFTER_DAYS = 3         # 첫 메일 후 며칠 지나면 보낼지
+FOLLOWUP_MAX_DAYS = 10          # 이보다 오래된 첫 메일에는 보내지 않음
+FOLLOWUP_FROM = "2026-12-08"    # 이 날짜 이후 첫 메일만 대상 (고객사 제외 목록이 들어간 뒤부터)
+FOLLOWUP_SHARE = 0.5            # 하루 발송량 중 후속 메일이 차지할 수 있는 최대 비율 (나머지는 새 업체)
+FOLLOWUP_TEXT = """안녕하세요, 대표님. 유어팀 정지원입니다.
+
+며칠 전 보내드린 네이버 광고 페이백 제안, 혹시 보셨을까요?
+
+지금 쓰시는 광고비는 그대로, 매달 광고비의 12% 이상을 돌려받으실 수 있습니다.
+(월 300만 원 집행하시면 매달 36만 원)
+
+관심 있으시면 이 메일에 "네"라고만 답장 주세요.
+지금 광고 계정에서 새는 비용이 없는지 무료 진단부터 해드리겠습니다.
+
+정지원 드림
+유어팀코퍼레이션 · 010-4504-6300
+
+원치 않으시면 '수신거부'라고 답장 주세요. 다시 연락드리지 않겠습니다."""
 
 
 def log(msg: str) -> None:
@@ -273,6 +295,24 @@ def build_message(to_addr: str, html: str, text: str, name: str = "", subject: s
     msg["List-Unsubscribe"] = f"<mailto:{FROM_ADDR}?subject={unsub}>"
     msg.set_content(personalize(text, name, False))
     msg.add_alternative(personalize(html, name, True), subtype="html")
+    return msg
+
+
+def build_followup(to_addr: str, orig_subject: str, orig_msgid: str) -> EmailMessage:
+    """첫 메일과 같은 대화로 묶이는 짧은 글자 메일 (꾸밈·링크 없음 → 기본 받은편지함에 들어갈 가능성↑)."""
+    msg = EmailMessage(policy=email.policy.SMTP)
+    msg["From"] = Address(FROM_NAME, addr_spec=FROM_ADDR)
+    msg["To"] = to_addr
+    subj = re.sub(r"^\s*(re\s*:\s*)+", "", orig_subject, flags=re.I)
+    msg["Subject"] = "Re: " + subj
+    msg["Date"] = format_datetime(dt.datetime.now(KST))
+    msg["Message-ID"] = make_msgid(domain=FROM_ADDR.split("@")[1])
+    if orig_msgid:
+        msg["In-Reply-To"] = orig_msgid
+        msg["References"] = orig_msgid
+    msg["Reply-To"] = FROM_ADDR
+    msg["X-UT-Followup"] = "1"
+    msg.set_content(FOLLOWUP_TEXT)
     return msg
 
 
@@ -499,11 +539,13 @@ def sent_recipients(user: str, password: str, days: int) -> dict[str, tuple[int,
         typ, data = imap.search(None, "SINCE", since)
         ids = data[0].split() if typ == "OK" and data and data[0] else []
         for i in range(0, len(ids), 500):
-            typ, rows = imap.fetch(b",".join(ids[i:i + 500]), "(BODY.PEEK[HEADER.FIELDS (TO SUBJECT X-UT-VARIANT)])")
+            typ, rows = imap.fetch(b",".join(ids[i:i + 500]), "(BODY.PEEK[HEADER.FIELDS (TO SUBJECT X-UT-VARIANT X-UT-FOLLOWUP)])")
             for r in rows or []:
                 if not isinstance(r, tuple):
                     continue
                 h = email.message_from_bytes(r[1])
+                if h.get("X-UT-Followup"):
+                    continue   # 후속 메일은 조합 통계에서 뺌
                 subj = decode_header(h.get("Subject"))
                 if any(k in subj for k in REPLY_SUBJECT_KEYS) and "보고" not in subj:
                     to = parseaddr(decode_header(h.get("To")))[1].lower()
@@ -536,7 +578,7 @@ def variant_report(sent: dict[str, tuple[int, bool, str]], found: list[dict]) ->
         elif f["reason"] == "수신거부 회신":
             stats[key(f["email"])][2] += 1
     if not stats:
-        return "\n".join(lines)
+        return ""
     # 본문 A/B 비교표(맨 위)
     body: dict[str, list[int]] = {}
     for a in sent_set:
@@ -603,6 +645,75 @@ def count_sent(user: str, password: str, days: int) -> int:
             imap.logout()
         except Exception:  # noqa: BLE001
             pass
+
+
+def followup_targets(user: str, password: str, found: list[dict]) -> list[dict]:
+    """보낸편지함에서 후속 메일을 보낼 곳: 첫 메일 후 FOLLOWUP_AFTER_DAYS~FOLLOWUP_MAX_DAYS 일 지났고,
+    답장·수신거부·반송이 없고(같은 회사 도메인에서 온 답장 포함), 아직 후속 메일을 안 보낸 곳. 오래된 것부터."""
+    now = dt.datetime.now(KST)
+    since = max(now - dt.timedelta(days=FOLLOWUP_MAX_DAYS + 7),
+                dt.datetime.fromisoformat(FOLLOWUP_FROM).replace(tzinfo=KST))
+    start = dt.datetime.fromisoformat(FOLLOWUP_FROM).replace(tzinfo=KST)
+    firsts: dict[str, dict] = {}
+    done: set[str] = set()
+    imap = imaplib.IMAP4_SSL(IMAP_HOST, IMAP_PORT)
+    try:
+        imap.login(user, password)
+        imap.select(sent_folder(imap), readonly=True)
+        typ, data = imap.search(None, "SINCE", since.strftime("%d-%b-%Y"))
+        ids = data[0].split() if typ == "OK" and data and data[0] else []
+        for i in range(0, len(ids), 500):
+            typ, rows = imap.fetch(b",".join(ids[i:i + 500]),
+                                   "(BODY.PEEK[HEADER.FIELDS (TO SUBJECT DATE MESSAGE-ID X-UT-VARIANT X-UT-FOLLOWUP)])")
+            for r in rows or []:
+                if not isinstance(r, tuple):
+                    continue
+                h = email.message_from_bytes(r[1])
+                to = parseaddr(decode_header(h.get("To")))[1].lower()
+                if not to:
+                    continue
+                if h.get("X-UT-Followup"):
+                    done.add(to)
+                    continue
+                if not h.get("X-UT-Variant"):
+                    continue   # 보고·테스트 등 제휴 첫 메일이 아닌 것
+                try:
+                    when = email.utils.parsedate_to_datetime(h.get("Date")).astimezone(KST)
+                except Exception:  # noqa: BLE001
+                    continue
+                if to not in firsts or when < firsts[to]["when"]:
+                    firsts[to] = {"email": to, "when": when, "subject": decode_header(h.get("Subject")),
+                                  "msgid": (h.get("Message-ID") or "").strip()}
+    finally:
+        try:
+            imap.logout()
+        except Exception:  # noqa: BLE001
+            pass
+    reacted = {f["email"] for f in found}
+    reacted_doms = {e.rpartition("@")[2] for e in reacted} - COMMON_DOMAINS
+    out = []
+    for to, f in firsts.items():
+        age = (now - f["when"]).days
+        if f["when"] < start or age < FOLLOWUP_AFTER_DAYS or age > FOLLOWUP_MAX_DAYS:
+            continue
+        if to in done or to in reacted or to.rpartition("@")[2] in reacted_doms or unsuitable_address(to):
+            continue
+        out.append(f)
+    return sorted(out, key=lambda x: x["when"])
+
+
+def reply_list(found: list[dict], days: int = 3) -> str:
+    """보고 메일에만 넣는 최근 답장 목록 (공개 로그에는 남기지 않음)."""
+    rs = [f for f in found if f["reason"] in ("답장", "수신거부 회신")]
+    if not rs:
+        return f"[최근 {UNSUB_LOOKBACK_DAYS}일 jiwon 메일함에 온 답장] 없음"
+    seen, lines = set(), [f"[최근 {UNSUB_LOOKBACK_DAYS}일 jiwon 메일함에 온 답장] {len(rs)}건 — jiwon 메일함에서 확인하세요"]
+    for f in rs:
+        if (f["email"], f["reason"]) in seen:
+            continue
+        seen.add((f["email"], f["reason"]))
+        lines.append(f"· {f['reason']}: {f['email']}")
+    return "\n".join(lines)
 
 
 def safety_check(found: list[dict], sent: int) -> str:
@@ -687,6 +798,27 @@ def main() -> None:
             sys.exit(1)
         return
 
+    if mode == "seed":
+        # 받은편지함 위치 확인: 주소마다 본문A·본문B·후속 메일을 실제와 똑같이 1통씩
+        seeds = [a.strip() for a in os.environ.get("SEED_TO", "").split(",") if "@" in a] or [report_to]
+        n_ok = 0
+        mailer = Mailer(smtp_user, smtp_pass)
+        try:
+            for a in seeds:
+                for bi, (bh, bt) in enumerate(bodies):
+                    m = build_message(a, bh, bt, "테스트업체", kw="테스트키워드")
+                    m.replace_header("Subject", f"{m['Subject']} [{BODY_FILES[bi][0]}]")
+                    mailer.send(m, a)
+                    n_ok += 1
+                    time.sleep(20)
+                mailer.send(build_followup(a, SUBJECT, ""), a)
+                n_ok += 1
+                time.sleep(20)
+        finally:
+            mailer.close()
+        log(f"시험 발송 {len(seeds)}개 주소 · {n_ok}통 완료. 각 메일함에서 기본/프로모션/업데이트/스팸 중 어디 있는지 확인하세요.")
+        return
+
     sheet = Sheet(env("SHEET_API_URL"), env("SHEET_API_TOKEN"))
 
     # 1) 수신거부·반송 반영
@@ -724,6 +856,13 @@ def main() -> None:
     log(f"오늘 목표 {limit}통 · 받아온 대상 {len(targets)}곳 · 남은 전체 대상 {remaining}곳")
     if "resendRemaining" in res:
         log(f"  └ 최우선(파워링크 광고주) {res.get('priorityRemaining', 0)}곳 · 파트너 풀 {res.get('poolRemaining', 0)}곳 · 예전 발송 명단 {res['resendRemaining']}곳")
+    fups: list[dict] = []
+    try:
+        fups = followup_targets(smtp_user, smtp_pass, found)
+    except Exception as e:  # noqa: BLE001
+        log(f"후속 메일 대상 확인은 건너뜀: {type(e).__name__}")
+    fup_cap = int(limit * FOLLOWUP_SHARE)
+    log(f"후속 메일 대상 {len(fups)}곳 (오늘 최대 {fup_cap}통)")
     if mode == "dry-run":
         doms: dict[str, int] = {}
         for t in targets:
@@ -750,7 +889,28 @@ def main() -> None:
     stop_reason = ""
     gap = delay_range(min(limit, len(targets)))
     skipped = 0
+    fup_ok = 0
+    for f in fups[:fup_cap]:
+        if stop_reason or time.time() - started > STOP_AFTER_SEC:
+            break
+        try:
+            mailer.send(build_followup(f["email"], f["subject"], f["msgid"]), f["email"])
+            fup_ok += 1
+            consecutive = 0
+        except (smtplib.SMTPException, OSError) as e:
+            consecutive += 1
+            if is_fatal(e) and (consecutive >= MAX_CONSECUTIVE_ERRORS or isinstance(e, smtplib.SMTPAuthenticationError)
+                                or is_sender_auth_error(e)):
+                stop_reason = f"메일 서버 한도/인증 오류로 중단: {str(e)[:200]}"
+                break
+            mailer.close()
+        time.sleep(random.uniform(*gap))
+    if fup_ok:
+        log(f"후속 메일 {fup_ok}통 보냄")
+    limit = max(limit - fup_ok, 0)
     for i, t in enumerate(targets, 1):
+        if stop_reason:
+            break
         if ok >= limit:
             break
         why = unsuitable_address(t["email"])
@@ -811,7 +971,8 @@ def main() -> None:
     minutes = (time.time() - started) / 60
     left = max(remaining - ok - fail - skipped, 0)
     summary = (
-        f"날짜: {today}\n오늘 목표: {limit}통\n성공: {ok}통\n실패: {fail}통\n"
+        f"날짜: {today}\n오늘 목표: {limit + fup_ok}통 (후속 메일 {fup_ok} + 새 업체 {limit})\n"
+        f"새 업체 성공: {ok}통\n실패: {fail}통\n후속 메일(첫 메일 {FOLLOWUP_AFTER_DAYS}일 뒤 무응답 업체): {fup_ok}통\n"
         f"건너뜀(메일 서버 없음·부적합 주소): {skipped}곳\n"
         f"걸린 시간: 약 {minutes:.0f}분\n남은 대상: 약 {left}곳\n"
         + (f"중단 사유: {stop_reason}\n" if stop_reason else "")
@@ -826,9 +987,10 @@ def main() -> None:
     log(summary.replace("\n", " | "))
 
     # 4) 보고 메일
-    send_report(smtp_user, smtp_pass, report_to, f"[자동발송 보고] {today} 제휴 제안 메일 결과", summary)
+    send_report(smtp_user, smtp_pass, report_to, f"[자동발송 보고] {today} 제휴 제안 메일 결과",
+                summary + "\n\n" + reply_list(found))
     write_summary(summary)
-    if stop_reason and ok == 0:
+    if stop_reason and ok == 0 and fup_ok == 0:
         sys.exit(1)
 
 
