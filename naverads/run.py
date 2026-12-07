@@ -63,7 +63,7 @@ def env(name: str, required: bool = True) -> str:
 
 
 def link_base(dash) -> str:
-    """메일 · 알림톡에 넣는 고객 링크의 앞부분. REPORT_LINK_BASE(예: https://ads.ur-team.com)가 있으면 그 주소로 —
+    """메일 · 알림톡에 넣는 고객 링크의 앞부분. REPORT_LINK_BASE(예: https://ads.ur-team.com)가 있으면 그 주소로,
     자동 실행이 홈페이지와 주고받는 길(DASHBOARD_URL)은 그대로 두고 고객에게 보이는 주소만 바꿈."""
     v = (os.environ.get("REPORT_LINK_BASE") or "").strip().rstrip("/")
     return v if v.startswith("https://") else dash.url

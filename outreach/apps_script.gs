@@ -1,5 +1,5 @@
 /**
- * 유어팀 제휴 제안 메일 — 구글 시트 연결 코드 (Apps Script)
+ * 유어팀 제휴 제안 메일, 구글 시트 연결 코드 (Apps Script)
  *
  * 이 코드는 "유어애즈 파트너 풀 (자동 동기화)" 시트의
  * [확장 프로그램] → [Apps Script] 에 붙여넣어 사용합니다.
@@ -351,7 +351,7 @@ function record_(rows) {
   return { ok: true, written: values.length };
 }
 
-/** items: [{email, reason}] — 이미 있는 주소는 건너뜀 */
+/** items: [{email, reason}], 이미 있는 주소는 건너뜀 */
 function suppress_(items) {
   const ss = SpreadsheetApp.getActiveSpreadsheet();
   const sh = ensureTab_(ss, TAB_SUPPRESS, ['이메일', '이유', '등록일시(KST)']);
