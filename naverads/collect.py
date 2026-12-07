@@ -390,6 +390,15 @@ def _extras(api, cid, s, result, daily, camp_name, group_names, product_items, t
         if got:
             h, dv, ok, bad = got
             diagnostics.append(f"모양 나눔 상세 보고서 줄 {ok} · 못 읽음 {bad}")
+            # 칸을 바로 읽었는지 스스로 확인: 보고서에서 센 클릭 합 ÷ 같은 기간 실제 클릭 합 (1 근처여야 맞음)
+            days = {(until_date - dt.timedelta(days=i)).isoformat() for i in range(DETAIL_DAYS)}
+            real = sum(to_num(d.get("clk")) for d in daily if d.get("date") in days)
+            got_clk = sum(to_num(v.get("clkCnt")) for v in dv.values())
+            if real > 0:
+                ratio = got_clk / real
+                diagnostics.append(f"모양 상세 보고서 클릭 맞춤 {ratio:.2f}")
+                if not 0.8 <= ratio <= 1.25:      # 칸을 잘못 읽은 것 — 틀린 숫자로 판단하지 않게 버림
+                    h, dv = {}, {}
             if h and not breakdown.get("hour"):
                 breakdown["hour"] = breakdown_rows(scaled(h), s, "hour")
             if dv and not breakdown.get("device"):
