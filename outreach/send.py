@@ -53,7 +53,7 @@ KST = dt.timezone(dt.timedelta(hours=9))
 # ───────── 설정 ─────────
 FROM_ADDR = "jiwon@ur-team.com"
 FROM_NAME = "정지원(유어팀)"
-SUBJECT = "[제휴] 네이버 광고 AI 관리 + 광고비 10% 환급 제안"
+SUBJECT = "[제휴] 네이버 광고 AI 관리 + 광고비 12% 환급 제안"
 # 같은 메일이 대량으로 반복되지 않게 제목·첫 문단을 번갈아 씀 ({{NAME}} = 업체명, 없으면 1번 제목)
 SUBJECTS = [
     SUBJECT,
@@ -109,7 +109,7 @@ SAFETY_MIN_SENT = 300           # 이만큼은 보내 본 뒤부터 비율을 �
 BOUNCE_LIMIT = 0.05             # 반송 5% 초과 → 멈춤 (주소 목록 품질 문제, 계속 보내면 평판 하락)
 UNSUB_LIMIT = 0.01              # 수신거부 회신 1% 초과 → 멈춤 (스팸 신고도 비슷하게 늘고 있다는 신호)
 RUN_FAIL_LIMIT = 0.10           # 발송 중 즉시 거절 10% 초과(50통 이후) → 그날 중단
-REPLY_SUBJECT_KEYS = ("제휴", "광고비 절감 제안", "10% 환급 제안", "페이백 제안", "네이버 광고")   # 우리 메일에 대한 답장으로 볼 제목
+REPLY_SUBJECT_KEYS = ("제휴", "광고비 절감 제안", "10% 환급 제안", "12% 환급 제안", "페이백 제안", "네이버 광고")   # 우리 메일에 대한 답장으로 볼 제목
 UNSUB_WORDS = ("수신거부", "수신 거부", "거부합니다", "보내지 마", "unsubscribe")
 
 
@@ -509,7 +509,7 @@ def sent_recipients(user: str, password: str, days: int) -> dict[str, tuple[int,
                     to = parseaddr(decode_header(h.get("To")))[1].lower()
                     if to:
                         var = (h.get("X-UT-Variant") or "").strip().split(";")
-                        out[to] = (0 if subj.strip() == SUBJECTS[0] else 1, var[0] == "kw",
+                        out[to] = (0 if "환급 제안" in subj else 1, var[0] == "kw",   # 제목1=환급(10%→12%) · 제목2=페이백
                                    var[1] if len(var) > 1 else "")
     finally:
         try:
@@ -565,7 +565,7 @@ def variant_report(sent: dict[str, tuple[int, bool, str]], found: list[dict]) ->
              "조합 | 보낸 곳 | 답장 | 답장률 | 수신거부"]
     for (si, oi), (n, r, u) in sorted(stats.items(), key=lambda x: -(x[1][1] / max(x[1][0], 1))):
         lines.append(f"제목{si + 1}·{'키워드' if oi < 0 else f'문단{oi + 1}'} | {n} | {r} | {r / max(n, 1):.1%} | {u}")
-    lines.append("(제목1=[제휴] …광고비 10% 환급 제안 / 제목2=[제휴] …네이버 광고 예산 페이백 제안의 건)")
+    lines.append("(제목1=[제휴] …광고비 12% 환급 제안(12/7까지는 10%) / 제목2=[제휴] …네이버 광고 예산 페이백 제안의 건)")
     return "\n".join(lines)
 
 
