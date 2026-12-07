@@ -251,3 +251,74 @@ def winning_ads(ads: list[dict], min_imp: int = 1000, limit: int = 5) -> list[di
     rows.sort(key=lambda a: -a["ctr"])
     return rows[:limit]
 
+
+
+# ---------- 시간대 · 기기: 상세 보고서(StatReport AD_DETAIL)에서 ----------
+# /stats 의 breakdown(hh24 · pcMblTp)이 모든 계정에서 빈 응답이라(2026-12 실행 기록 13번 모두 '첫줄=없음')
+# 시간대 · 기기 칸이 늘 비었음 → 하루치 상세 보고서의 줄마다 있는 '시간 · PC/모바일' 칸을 모아 같은 모양으로 만듦.
+# 열 순서(네이버 문서): 날짜, 광고주, 캠페인, 광고그룹, 키워드, 소재, 비즈채널, 시간, 지역, 매체, PC/모바일, 노출, 클릭, 비용, …
+# 앞쪽 칸이 늘거나 줄어도 읽히게: 'P'·'M' 칸을 PC/모바일로, 그 세 칸 앞을 시간으로, 그 뒤 세 칸을 노출·클릭·비용으로.
+def _detail_cols(cols: list[str]) -> tuple[int, int] | None:
+    if len(cols) > 13 and cols[10].strip() in ("P", "M") and cols[7].strip().isdigit() and 0 <= int(cols[7]) <= 23:
+        return 7, 10
+    dev = next((i for i, c in enumerate(cols) if i >= 6 and c.strip() in ("P", "M")), -1)
+    if dev < 0:
+        return None
+    hr = dev - 3                      # 시간 · 지역 · 매체 · PC/모바일 순서는 그대로 (지역 코드도 작은 숫자라 '아무 0~23 칸'으로 찾으면 틀림)
+    return (hr, dev) if hr >= 6 and cols[hr].strip().isdigit() and 0 <= int(cols[hr]) <= 23 else None
+
+
+def detail_breakdown(ad_days: dict[str, list[list[str]]], conv_days: dict[str, list[list[str]]] | None = None
+                     ) -> tuple[dict[str, dict], dict[str, dict], int, int]:
+    """→ (시간대 {시: 합계}, 기기 {P|M: 합계}, 읽은 줄, 못 읽은 줄). 합계 칸은 stats_breakdown 과 같음
+    (impCnt · clkCnt · salesAmt(=광고비) · ccnt · convAmt)."""
+    hour: dict[str, dict] = {}
+    dev: dict[str, dict] = {}
+    ok = bad = 0
+
+    def acc(d, k):
+        return d.setdefault(k, {"impCnt": 0.0, "clkCnt": 0.0, "salesAmt": 0.0, "ccnt": 0.0, "convAmt": 0.0})
+
+    for rows in (ad_days or {}).values():
+        for cols in rows:
+            pos = _detail_cols(cols)
+            if not pos or len(cols) < pos[1] + 4:
+                bad += 1
+                continue
+            h, d = pos
+            imp, clk, cost = (to_num(cols[d + i]) for i in (1, 2, 3))
+            ok += 1
+            for a in (acc(hour, str(int(cols[h]))), acc(dev, cols[d].strip())):
+                a["impCnt"] += imp; a["clkCnt"] += clk; a["salesAmt"] += cost
+    for rows in (conv_days or {}).values():
+        for cols in rows:
+            pos = _detail_cols(cols)
+            if not pos or len(cols) < 4:
+                continue
+            h, d = pos
+            cnt, sales = to_num(cols[-2]), to_num(cols[-1])
+            for a in (acc(hour, str(int(cols[h]))), acc(dev, cols[d].strip())):
+                a["ccnt"] += cnt; a["convAmt"] += sales
+    return hour, dev, ok, bad
+
+
+def detail_index(ad_days: dict[str, list[list[str]]]) -> dict:
+    """상세 보고서 → 키워드별 기기 클릭 {kw: {P|M: {clkCnt}}} · 날짜별 캠페인 시간대 {날짜: {캠페인: {시: {salesAmt, clkCnt, impCnt}}}}.
+    /stats 의 id 별 나눔(키워드 기기 · 예산 소진 시간대)도 비어 있어서 같은 보고서로 채움."""
+    kw: dict[str, dict] = {}
+    camp: dict[str, dict] = {}
+    for day, rows in (ad_days or {}).items():
+        for cols in rows:
+            pos = _detail_cols(cols)
+            if not pos or len(cols) < pos[1] + 4:
+                continue
+            h, d = pos
+            imp, clk, cost = (to_num(cols[d + i]) for i in (1, 2, 3))
+            c_id, k_id, dv = cols[2].strip(), cols[4].strip(), cols[d].strip()
+            if k_id and k_id != "-":
+                a = kw.setdefault(k_id, {}).setdefault(dv, {"clkCnt": 0.0})
+                a["clkCnt"] += clk
+            if c_id:
+                a = camp.setdefault(day, {}).setdefault(c_id, {}).setdefault(str(int(cols[h])), {"salesAmt": 0.0, "clkCnt": 0.0, "impCnt": 0.0})
+                a["salesAmt"] += cost; a["clkCnt"] += clk; a["impCnt"] += imp
+    return {"kwdev": kw, "camphour": camp}

@@ -11,7 +11,7 @@ from ai import (classify_search_terms, explain_alert, extension_ideas, suggest_a
 from analyze import (TARGET_CPC_SHARE, Item, bid_in_range, Settings, analyze, evaluate, judge_efficiency, rule_summary, set_verdict, shrink_and_judge,
                      verdict_summary, won)
 from insights import (JUNK_WORDS, junk_hit, winning_ads, breakdown_rows, low_ctr_ads, negative_candidates, parse_search_terms,
-                      segment_insights, weekday_rows, hour_blocks)
+                      segment_insights, weekday_rows, hour_blocks, detail_breakdown, detail_index)
 from conversions import BASIS_NAMES, aggregate, parse_rows as parse_conv, trustworthy
 from conversions import apply as apply_conv
 from naver_api import NaverAds, NaverAdsError, to_num
@@ -39,6 +39,7 @@ AI_KW_MIN_MONTHLY = 50    # 네이버 키워드 도구 월간 검색수(PC+모�
 AI_KW_EST_CTR = 0.02      # 새 키워드 하루 광고비 어림에 쓰는 클릭률 (보수적으로 높게)
 AI_KW_FALLBACK_CPC = 500  # 그룹 클릭 단가를 모를 때
 BUDGET_WEEK = 7           # 예산이 '늘 모자란지' 볼 최근 일수
+DETAIL_DAYS = 14          # 시간대 · 기기를 상세 보고서로 볼 최근 일수 (/stats 나눔이 비어서 — insights.detail_breakdown)
 SEARCH_TERM_DAYS = 7      # 검색어 보고서를 볼 최근 일수 (3일이면 작은 계정은 클릭 5번 넘는 검색어가 거의 없어 새 · 제외 키워드 후보가 안 나왔음)
 TABLE_LIMIT = 300         # 보고서에 담을 최대 줄 수 (광고비 큰 순)
 
@@ -323,6 +324,17 @@ def suggest_bids(api: NaverAds, cid: str, items: list[Item], s: Settings) -> Non
             it.action = f"입찰가 {round(it.bid):,}원 → {round(it.suggested_bid):,}원"
 
 
+def _detail_index(api, cid, until_date: dt.date) -> dict:
+    """상세 보고서(AD_DETAIL) 색인 — 미리 받아 둔 것을 씀(진짜 네이버 연결에서만, 아니면 빈 것)."""
+    if type(api).stat_reports is not NaverAds.stat_reports:
+        return {"kwdev": {}, "camphour": {}}
+    memo = api.__dict__.setdefault("_detail_index", {})
+    if (cid, until_date) not in memo:
+        days = [(until_date - dt.timedelta(days=i)).isoformat() for i in range(DETAIL_DAYS)]
+        memo[(cid, until_date)] = detail_index(api.stat_reports(cid, "AD_DETAIL", days))
+    return memo[(cid, until_date)]
+
+
 def _extras(api, cid, s, result, daily, camp_name, group_names, product_items, text_ads,
             since: str, until: str, until_date: dt.date, use_ai: bool, diagnostics: list[str],
             campaigns: list[dict] | None = None, conv=None, camp_items=None, do_backtest: bool = False,
@@ -360,6 +372,28 @@ def _extras(api, cid, s, result, daily, camp_name, group_names, product_items, t
         dev = soft("기기 분석", lambda: api.stats_breakdown(cid, list(camp_name), since, until, "pcMblTp"))
         if dev:
             breakdown["device"] = breakdown_rows(scaled(dev), s, "device")
+    # /stats 나눔이 비면(지금은 모든 계정) 하루치 상세 보고서의 시간 · PC/모바일 칸으로 (진짜 네이버 연결에서만)
+    if camp_name and (not breakdown.get("hour") or not breakdown.get("device")) \
+            and type(api).stat_reports is NaverAds.stat_reports:
+        def from_detail():
+            days = [(until_date - dt.timedelta(days=i)).isoformat() for i in range(DETAIL_DAYS)]
+            ad = api.stat_reports(cid, "AD_DETAIL", days)
+            cv = api.stat_reports(cid, "AD_CONVERSION_DETAIL", days) if conv is not None and conv.basis != "all" else {}
+            r = detail_breakdown(ad, cv)
+            if r[3] > r[2]:          # 못 읽은 줄이 더 많으면 첫 줄의 '모양'만 남김 (값 대신 형식: 숫자 n · id · P/M · 글자 s)
+                first = next((row for rows in ad.values() for row in rows), [])
+                fmt = ["P/M" if c.strip() in ("P", "M") else "n" if c.strip().replace(".", "").isdigit()
+                       else "id" if "-" in c else "s" for c in first]
+                diagnostics.append(f"모양 AD_DETAIL 열 {len(first)}개 = {','.join(fmt)}")
+            return r
+        got = soft("시간대 · 기기 상세 보고서", from_detail)
+        if got:
+            h, dv, ok, bad = got
+            diagnostics.append(f"모양 나눔 상세 보고서 줄 {ok} · 못 읽음 {bad}")
+            if h and not breakdown.get("hour"):
+                breakdown["hour"] = breakdown_rows(scaled(h), s, "hour")
+            if dv and not breakdown.get("device"):
+                breakdown["device"] = breakdown_rows(scaled(dv), s, "device")
     out["breakdown"] = breakdown
     # 시간대 · 기기 나눔이 비었으면 네이버가 준 모양을 남김 (키 이름 · 구분값 형식만 — 숫자 값은 _keys 가 형식으로 바꿈)
     if camp_name and (not breakdown.get("hour") or not breakdown.get("device")):
@@ -370,6 +404,8 @@ def _extras(api, cid, s, result, daily, camp_name, group_names, product_items, t
     top_kw = [it for it in sorted(result["items"], key=lambda i: -i.cost) if it.level == "keyword" and it.bid > 0][:100]
     if top_kw:
         kdev = soft("키워드 기기 분석", lambda: api.stats_breakdown_by_id(cid, [i.id for i in top_kw], since, until, "pcMblTp")) or {}
+        if not kdev:          # /stats 나눔이 비면 상세 보고서로
+            kdev = (soft("키워드 기기 상세 보고서", lambda: _detail_index(api, cid, until_date)) or {}).get("kwdev") or {}
         for it in top_kw:
             rows = kdev.get(it.id) or {}
             pc = sum(to_num(v.get("clkCnt")) for k, v in rows.items() if str(k).upper() in ("P", "PC"))
@@ -568,6 +604,9 @@ def _extras(api, cid, s, result, daily, camp_name, group_names, product_items, t
                 return []
             day = until_date.isoformat()
             hourly = api.stats_breakdown_by_id(cid, ids, day, day, "hh24")
+            if not hourly:    # /stats 나눔이 비면 그날 상세 보고서의 캠페인 · 시간 칸으로
+                ch = (_detail_index(api, cid, until_date).get("camphour") or {}).get(day) or {}
+                hourly = {k: v for k, v in ch.items() if k in ids}
             ycost = {k: to_num(v.get("salesAmt"))        # 하루 예산과 같은 기준(부가세 빼고)으로 비교
                      for k, v in api.stats(cid, ids, day, day).items()}
             wk = (until_date - dt.timedelta(days=BUDGET_WEEK - 1)).isoformat()
@@ -1178,7 +1217,8 @@ def build_report(api: NaverAds, client: dict, s: Settings, today: dt.date, *,
     # 전환 상세 · 검색어 보고서를 한꺼번에 등록해 한 번에 기다림 (종류마다 따로 기다리던 시간 절약).
     # 진짜 네이버 연결에서만 (시뮬레이션 · 테스트용 가짜는 stat_reports 를 직접 흉내 냄)
     if kind == "daily" and type(api).stat_reports is NaverAds.stat_reports:
-        specs = {"EXPKEYWORD": [(last_day - dt.timedelta(days=b)).isoformat() for b in range(SEARCH_TERM_DAYS)]}
+        specs = {"EXPKEYWORD": [(last_day - dt.timedelta(days=b)).isoformat() for b in range(SEARCH_TERM_DAYS)],
+                 "AD_DETAIL": [(last_day - dt.timedelta(days=b)).isoformat() for b in range(DETAIL_DAYS)]}
         if s.conv_basis != "all":
             specs["AD_CONVERSION_DETAIL"] = [(since + dt.timedelta(days=i)).isoformat() for i in range((last_day - since).days + 1)]
         try:
