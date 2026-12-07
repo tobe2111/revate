@@ -197,6 +197,8 @@ def clean_name(name: str) -> str:
     예) 주식회사에이치제이인터내셔널(HJInternationalCo.LTD.) → 에이치제이인터내셔널"""
     n = re.sub(r"\s+", " ", (name or "")).strip()
     n = re.sub(r"\s*[\(\[（【][^)\]）】]*[\)\]）】]\s*", " ", n)        # 괄호 내용
+    if re.search(r"[,，|/]", n):                                    # 광고 문구가 섞인 이름: "점 제거, 별내한가온한방병원" → 마지막 조각
+        n = re.split(r"[,，|/]", n)[-1]
     n = re.sub(r"주식회사|유한회사|유한책임회사|농업회사법인|영농조합법인|㈜|\(주\)|\(유\)", " ", n)
     n = re.sub(r"\b(co\.?,?\s*ltd\.?|inc\.?|corp\.?|llc)\b", " ", n, flags=re.I)
     n = re.sub(r"\s+", " ", n).strip(" -_.,·")
@@ -310,6 +312,27 @@ def domain_accepts_mail(addr: str) -> bool:
                 ok = a is None or bool([x for x in a.get("Answer", []) if x.get("type") == 1])
     _domain_cache[d] = ok
     return ok
+
+
+# 영업 메일을 보내면 안 되는 주소: 개인정보·보안 담당 창구, 공공기관·해외 정부 도메인
+BAD_LOCAL_RE = re.compile(r"^(privacy|security|abuse|accessibility|dpo|legal|noreply|no-reply|donotreply|"
+                          r"cyberprivacy|postmaster|mailer-daemon|report|tax|finance|account|accounting|"
+                          r"ir|hr|recruit|careers?)([._-].*)?$", re.I)
+BAD_DOMAIN_RE2 = re.compile(r"(\.go\.kr|\.gov(\.[a-z]{2})?|\.mil(\.[a-z]{2})?|\.ac\.kr|\.edu|"
+                            r"\.re\.kr|kisa\.or\.kr|kait\.or\.kr|bill36524\.com)$", re.I)
+FOREIGN_TLD_RE = re.compile(r"\.(qa|cn|jp|ru|de|fr|uk|ph|vn|th|id|in|sg|hk|tw|au|ca|br)$", re.I)
+
+
+def unsuitable_address(addr: str) -> str:
+    """영업 메일 대상이 아닌 주소면 이유를, 괜찮으면 빈 문자열."""
+    local, _, dom = addr.strip().lower().rpartition("@")
+    if BAD_LOCAL_RE.match(local):
+        return "담당 창구 주소(개인정보·보안·세무 등)"
+    if BAD_DOMAIN_RE2.search(dom):
+        return "공공기관·학교·세금계산서 서비스 주소"
+    if FOREIGN_TLD_RE.search(dom):
+        return "해외 주소"
+    return ""
 
 
 # ───────── 구글 메일 서버 ─────────
@@ -730,6 +753,12 @@ def main() -> None:
     for i, t in enumerate(targets, 1):
         if ok >= limit:
             break
+        why = unsuitable_address(t["email"])
+        if why:
+            ts = dt.datetime.now(KST).strftime("%Y-%m-%d %H:%M")
+            pending.append({**t, "ts": ts, "result": f"건너뜀: {why}", "ok": False})
+            skipped += 1
+            continue
         if not domain_accepts_mail(t["email"]):
             ts = dt.datetime.now(KST).strftime("%Y-%m-%d %H:%M")
             pending.append({**t, "ts": ts, "result": "건너뜀: 메일 서버 없는 주소", "ok": False})
@@ -783,7 +812,7 @@ def main() -> None:
     left = max(remaining - ok - fail - skipped, 0)
     summary = (
         f"날짜: {today}\n오늘 목표: {limit}통\n성공: {ok}통\n실패: {fail}통\n"
-        f"건너뜀(메일 서버 없는 주소): {skipped}곳\n"
+        f"건너뜀(메일 서버 없음·부적합 주소): {skipped}곳\n"
         f"걸린 시간: 약 {minutes:.0f}분\n남은 대상: 약 {left}곳\n"
         + (f"중단 사유: {stop_reason}\n" if stop_reason else "")
         + "\n자세한 내역은 시트의 '자동발송_로그' 탭을 확인하세요."
