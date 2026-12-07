@@ -29,15 +29,15 @@ def _env(name: str) -> str:
 
 
 def _why(e: Exception) -> str:
-    """실패 이유 — 이름만. AI 연결(페더레이션) 실패는 짧은 설명도 (콘솔 인증 기록에서 찾을 수 있게, 비밀값은 없음)."""
+    """실패 이유, 이름만. AI 연결(페더레이션) 실패는 짧은 설명도 (콘솔 인증 기록에서 찾을 수 있게, 비밀값은 없음)."""
     name = type(e).__name__
     if "WorkloadIdentity" in name or "IdentityToken" in name:
-        return f"{name} — {' '.join(str(e).split())[:140]}"
+        return f"{name}, {' '.join(str(e).split())[:140]}"
     return name
 
 
 def plain_text(text: str) -> str:
-    """AI 가 붙이는 마크다운 기호(**굵게**, __, `코드`, # 제목)를 지움 — 메일 · 알림톡 · 대시보드에 기호가 그대로 보이지 않게.
+    """AI 가 붙이는 마크다운 기호(**굵게**, __, `코드`, # 제목)를 지움, 메일 · 알림톡 · 대시보드에 기호가 그대로 보이지 않게.
     줄머리의 '- ' 목록 표시는 그대로 둠."""
     import re
     t = re.sub(r"\*\*(.+?)\*\*", r"\1", text, flags=re.S)
@@ -46,7 +46,10 @@ def plain_text(text: str) -> str:
     t = re.sub(r"`([^`\n]+)`", r"\1", t)
     t = re.sub(r"(?m)^\s{0,3}#{1,6}\s+", "", t)                           # # 제목
     t = re.sub(r"(?m)^(\s*)[*+•]\s+", r"\1- ", t)                           # * 목록 → - 목록
-    return t.replace("**", "").replace("__", "")
+    t = t.replace("**", "").replace("__", "")
+    # 긴 줄표는 쓰지 않음 (사장님 요청): AI 가 넣어도 쉼표로
+    t = re.sub(r"\s*[—―]\s*", ", ", t)
+    return t
 
 
 def federation_ready() -> bool:
@@ -116,7 +119,7 @@ SYSTEM = """당신은 한국 온라인 광고 대행사의 시니어 퍼포먼�
 
 
 def no_margin(report: dict) -> bool:
-    """이익 기준 계정인데 마진율을 고객에게 아직 받지 않음 — 임시 마진으로 낸 이익 · 손해를 앞에 내세우지 않음."""
+    """이익 기준 계정인데 마진율을 고객에게 아직 받지 않음, 임시 마진으로 낸 이익 · 손해를 앞에 내세우지 않음."""
     return report.get("mode") == "profit" and (report.get("settings") or {}).get("marginConfirmed") is False
 
 
@@ -128,12 +131,12 @@ def _payload(report: dict) -> dict:
     items = report.get("items", [])
     by = lambda v, n: [pick(it) for it in items if it["verdict"] == v][:n]
     return {
-        "판단방식": ("전환 추적 없음 — 이익 계산 불가, 클릭 효율로만 판단" if report.get("mode") == "efficiency"
-                    else "홈페이지 문의 추적 기준 — 키워드별 문의 수 · 문의당 비용으로 판단 (문의 1건 가치를 몰라 이익 금액은 계산하지 않음)"
+        "판단방식": ("전환 추적 없음, 이익 계산 불가, 클릭 효율로만 판단" if report.get("mode") == "efficiency"
+                    else "홈페이지 문의 추적 기준, 키워드별 문의 수 · 문의당 비용으로 판단 (문의 1건 가치를 몰라 이익 금액은 계산하지 않음)"
                     if report.get("mode") == "leads"
-                    else f"이전 성과 기준 — 마진율을 몰라 서비스 시작 전 실제 ROAS {(report.get('settings') or {}).get('baselineRoas', 0):,.0f}%를 기준선으로 삼음"
+                    else f"이전 성과 기준, 마진율을 몰라 서비스 시작 전 실제 ROAS {(report.get('settings') or {}).get('baselineRoas', 0):,.0f}%를 기준선으로 삼음"
                     if no_margin(report) and (report.get("settings") or {}).get("baselineRoas")
-                    else "실제 이익 기준 — 단 마진율을 고객에게 아직 받지 않아 임시값으로 계산함" if no_margin(report) else "실제 이익 기준"),
+                    else "실제 이익 기준, 단 마진율을 고객에게 아직 받지 않아 임시값으로 계산함" if no_margin(report) else "실제 이익 기준"),
         **({"문의추적": {k: report["leads"][k] for k in ("matched", "cpl", "byType", "total") if k in report["leads"]}} if report.get("leads") else {}),
         "이상신호": report.get("alerts", []),
         "기간": report["period"],
@@ -161,7 +164,7 @@ def _payload(report: dict) -> dict:
 
 
 def _settings_payload(report: dict) -> dict:
-    """세팅을 '무엇을 어떻게' 바꿀지 말하려면 필요한 재료 — 데이터 충분도 · 점검표 할 일 · 비용 큰 키워드 · 키워드 후보 · 시간대 · 기기."""
+    """세팅을 '무엇을 어떻게' 바꿀지 말하려면 필요한 재료, 데이터 충분도 · 점검표 할 일 · 비용 큰 키워드 · 키워드 후보 · 시간대 · 기기."""
     items = report.get("items", [])
     kws = [it for it in items if it.get("level") == "keyword"]
     judged = [it for it in kws if it.get("verdict") != "판단 보류"]
@@ -267,7 +270,7 @@ def write_comment(report: dict) -> str | None:
                 print(f"  AI 코멘트: 확인 안 된 숫자가 든 {len(lines) - len(keep)}줄을 빼고 씀", flush=True)
                 return plain_text("\n".join(keep))
         return None
-    except Exception as e:  # noqa: BLE001 — AI 가 실패해도 리포트·메일은 나가야 함 (SDK 버전 차이 등)
+    except Exception as e:  # noqa: BLE001, AI 가 실패해도 리포트·메일은 나가야 함 (SDK 버전 차이 등)
         print(f"  AI 코멘트 실패: {_why(e)}", flush=True)
         return None
 
@@ -303,7 +306,7 @@ HEADLINE_MAX, DESC_MAX = 15, 45
 
 
 def suggest_ad_copy(candidates: list[dict], winners: list[dict] | None = None) -> dict[str, list[dict]]:
-    """{adId: [{headline, description}, ...]} — 글자 수를 넘는 제안은 버립니다. 실패하면 {}."""
+    """{adId: [{headline, description}, ...]}, 글자 수를 넘는 제안은 버립니다. 실패하면 {}."""
     if not candidates or not ai_ready():
         return {}
     try:
@@ -349,7 +352,7 @@ INTENT_SYSTEM = """당신은 네이버 검색광고를 운영하는 한국 퍼�
 - buy: 이 광고주의 상품·서비스를 사거나 문의할 가능성이 있음 (가격·추천·구매·지역+업종·브랜드 비교 등 포함)
 - info: 사려는 게 아니라 정보만 찾음 (단점, 뜻, 사이즈표, 만드는 법, 후기 모음, 고장 수리법 등)
 - unrelated: 광고주 상품과 다른 뜻 (동음이의어, 다른 업종, 회사 채용·주가 등)
-확실하지 않으면 buy 로 둡니다 — 잘못 막으면 손님을 잃기 때문입니다. why 는 15자 이내 한국어."""
+확실하지 않으면 buy 로 둡니다, 잘못 막으면 손님을 잃기 때문입니다. why 는 15자 이내 한국어."""
 
 INTENT_SCHEMA = {
     "type": "object",
@@ -364,7 +367,7 @@ INTENT_MAX_TERMS = 60
 
 
 def classify_search_terms(terms: list[str], keywords: list[str], business: str = "") -> dict[str, dict]:
-    """{검색어: {intent, why}} — info · unrelated 만 돌려줌 (사람이 보고 제외 키워드로 막을지 정하는 후보).
+    """{검색어: {intent, why}}, info · unrelated 만 돌려줌 (사람이 보고 제외 키워드로 막을지 정하는 후보).
     키가 없거나 실패하면 {}. 받은 목록에 없는 검색어는 버림."""
     terms = [t for t in dict.fromkeys(terms) if t][:INTENT_MAX_TERMS]
     if not terms or not ai_ready():
@@ -384,7 +387,7 @@ def classify_search_terms(terms: list[str], keywords: list[str], business: str =
         if resp.stop_reason in ("refusal", "max_tokens"):
             return {}
         data = json.loads(next(b.text for b in resp.content if b.type == "text"))
-    except Exception as e:  # noqa: BLE001 — AI 가 실패해도 리포트는 나감
+    except Exception as e:  # noqa: BLE001, AI 가 실패해도 리포트는 나감
         print(f"  검색어 분류 실패: {_why(e)}", flush=True)
         return {}
     allowed = set(terms)
@@ -454,7 +457,7 @@ KW_SCHEMA = {"type": "object", "properties": {"keywords": {"type": "array", "ite
 
 
 def suggest_keywords(groups: list[dict], existing: set[str], business: str = "") -> list[dict]:
-    """[{adgroupId, keyword}] — 받은 그룹에만, 이미 있는 키워드는 빼고. 검색량 확인은 부르는 쪽에서."""
+    """[{adgroupId, keyword}], 받은 그룹에만, 이미 있는 키워드는 빼고. 검색량 확인은 부르는 쪽에서."""
     if not groups:
         return []
     data = _ask_json(KW_SYSTEM, "광고주: " + business + "\n" + json.dumps(groups, ensure_ascii=False), KW_SCHEMA)

@@ -4398,3 +4398,10 @@ class DetailBreakdownTest(unittest.TestCase):
         self.assertEqual(ix["kwdev"]["nkw-a"]["M"]["clkCnt"], 10)
         self.assertEqual(ix["kwdev"]["nkw-a"]["P"]["clkCnt"], 2)
         self.assertEqual(ix["camphour"]["2026-12-06"]["cmp-1"]["21"]["salesAmt"], 1200)
+
+
+class NoEmDashTest(unittest.TestCase):
+    def test_ai_text_has_no_long_dash(self):
+        from ai import plain_text
+        self.assertEqual(plain_text("텀블러 끄기 — 한 달 21만 원"), "텀블러 끄기, 한 달 21만 원")
+        self.assertNotIn("—", plain_text("가—나"))

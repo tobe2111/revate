@@ -28,8 +28,8 @@ class NaverAdsError(RuntimeError):
     def __init__(self, status: int, message: str, where: str = ""):
         super().__init__(f"HTTP {status}: {message}")
         self.status = status
-        self.where = where          # 'GET /ncc/keywords' 처럼 — 번호(계정 · 캠페인 ID)는 가림
-        self.code = ""              # 네이버 오류 번호 (본문의 code) — 공개 로그에 남겨도 되는 것만
+        self.where = where          # 'GET /ncc/keywords' 처럼, 번호(계정 · 캠페인 ID)는 가림
+        self.code = ""              # 네이버 오류 번호 (본문의 code), 공개 로그에 남겨도 되는 것만
         try:
             c = json.loads(message).get("code")
             self.code = str(c) if isinstance(c, (int, str)) and str(c).isdigit() else ""
@@ -43,7 +43,7 @@ def mask_path(path: str) -> str:
 
 
 def signature(secret: str, timestamp: str, method: str, uri: str) -> str:
-    """X-Signature = base64(HMAC-SHA256(secret, "{timestamp}.{METHOD}.{uri}")) — uri 는 물음표 앞 경로만."""
+    """X-Signature = base64(HMAC-SHA256(secret, "{timestamp}.{METHOD}.{uri}")), uri 는 물음표 앞 경로만."""
     msg = f"{timestamp}.{method}.{uri}".encode()
     return base64.b64encode(hmac.new(secret.encode(), msg, hashlib.sha256).digest()).decode()
 
@@ -92,7 +92,7 @@ class NaverAds:
         data = json.dumps(body).encode() if body is not None else None
         for attempt in range(retries + 1):
             if self.deadline and time.time() > self.deadline:
-                raise NaverAdsError(0, "이 광고 계정에 쓸 시간이 다 됨 — 예비 실행이 다시 시도")
+                raise NaverAdsError(0, "이 광고 계정에 쓸 시간이 다 됨, 예비 실행이 다시 시도")
             wait = self.min_interval - (time.time() - self._last)
             if wait > 0:
                 time.sleep(wait)
@@ -131,7 +131,7 @@ class NaverAds:
         """대행사가 관리하는 광고주 목록."""
         rows = self.get("/customer-links", type="MYCLIENTS") or []
         out = []
-        # 이 키가 어느 네이버 계정(대행사) 것인지 — 운영 콘솔에 '연결된 계정: 아이디'로 보여 주려고
+        # 이 키가 어느 네이버 계정(대행사) 것인지, 운영 콘솔에 '연결된 계정: 아이디'로 보여 주려고
         first = next((r for r in rows if isinstance(r, dict)), {})
         self.manager = {"loginId": str(first.get("managerLoginId") or first.get("managerLoginID") or ""),
                         "customerId": str(first.get("managerCustomerId") or ""),
@@ -175,7 +175,7 @@ class NaverAds:
         try:
             return rows_of(self._stats_call(cid, ids=",".join(part), **params) or {})
         except NaverAdsError as e:
-            # '지원 안 되는 대상' 오류(11001)일 때만 나눠 물음 — 요청 자체가 틀린 400 이면 수백 번 묻지 않고 바로 냄
+            # '지원 안 되는 대상' 오류(11001)일 때만 나눠 물음, 요청 자체가 틀린 400 이면 수백 번 묻지 않고 바로 냄
             if e.status != 400 or e.code not in self.BISECT_CODES:
                 raise
             first = e
@@ -303,7 +303,7 @@ class NaverAds:
         return out
 
     def breakdown_shape(self, cid: str, ids: list[str], since: str, until: str, breakdown: str) -> list[dict]:
-        """시간대 · 기기 나눔 응답의 첫 줄을 그대로 (모양 확인용 — 부르는 쪽이 키 이름만 남김)."""
+        """시간대 · 기기 나눔 응답의 첫 줄을 그대로 (모양 확인용, 부르는 쪽이 키 이름만 남김)."""
         rows = self._stats_rows(cid, ids[:5], fields=self._fields(STAT_FIELDS), timeRange={"since": since, "until": until},
                                 timeIncrement="allDays", breakdown=breakdown)
         return rows[:1]
@@ -345,7 +345,7 @@ class NaverAds:
                 if status == "BUILT":
                     out[day] = self._download(cid, info.get("downloadUrl", ""))
                     pending.pop(day)
-                elif status == "NONE":          # 그날 데이터 없음 — 정상 (빈 보고서)
+                elif status == "NONE":          # 그날 데이터 없음, 정상 (빈 보고서)
                     out[day] = []
                     pending.pop(day)
                 elif status not in ("REGIST", "RUNNING", "WAITING"):   # ERROR·AGGREGATING(집계 전)
@@ -382,7 +382,7 @@ class NaverAds:
 
     def stats_breakdown_by_id(self, cid: str, ids: list[str], since: str, until: str, breakdown: str,
                               fields: list[str] = STAT_FIELDS) -> dict[str, dict[str, dict]]:
-        """id 마다 따로: {id: {구분값: {필드..}}} (예: 캠페인별 시간대 — 예산 소진 확인용)"""
+        """id 마다 따로: {id: {구분값: {필드..}}} (예: 캠페인별 시간대, 예산 소진 확인용)"""
         out: dict[str, dict[str, dict]] = {}
         fields = self._fields(fields)
         ids = self._skip(ids, breakdown)
@@ -457,7 +457,7 @@ MAX_REASONABLE = 1e11     # 광고 지표로 나올 수 없는 크기(1,000억)�
 
 
 def to_num(v) -> float:
-    """API 숫자 값 (노출·클릭·비용·전환·매출·순위 — 모두 0 이상).
+    """API 숫자 값 (노출·클릭·비용·전환·매출·순위, 모두 0 이상).
     "< 10" 같은 문자열은 5로, 숫자가 아니거나(NaN·무한대) 음수·터무니없이 큰 값은 0으로 봅니다.
     하나의 이상한 값 때문에 고객사 리포트 전체가 멈추지 않게."""
     if isinstance(v, bool):

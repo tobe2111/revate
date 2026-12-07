@@ -14,7 +14,7 @@ from analyze import pct, won
 
 
 def _no_margin(report: dict) -> bool:
-    """이익 기준 계정인데 마진율을 고객에게 아직 받지 않음 — 임시 마진(기본 25%)으로 낸 이익 · 손해 금액은 내세우지 않음."""
+    """이익 기준 계정인데 마진율을 고객에게 아직 받지 않음, 임시 마진(기본 25%)으로 낸 이익 · 손해 금액은 내세우지 않음."""
     return report.get("mode") == "profit" and (report.get("settings") or {}).get("marginConfirmed") is False
 
 
@@ -81,7 +81,7 @@ def build_html(report: dict, link: str, comment_lines: list[str], variant: str =
     prof_color = "#059669" if t["profit"] >= 0 else "#dc2626"
     actions = [it for it in report["items"] if it["verdict"] in ("중단 검토", "감액", "증액")][:6]
     mode = report.get("mode")
-    # 추천 조치 줄의 숫자 칸 — 이익을 모르는 계정에 '이익'을 쓰지 않음 (문의 기준은 문의 수, 효율 기준은 클릭당 비용)
+    # 추천 조치 줄의 숫자 칸, 이익을 모르는 계정에 '이익'을 쓰지 않음 (문의 기준은 문의 수, 효율 기준은 클릭당 비용)
     cell = ((lambda it: f'문의 {it.get("leads", 0):,}건') if mode == "leads"
             else (lambda it: f'클릭당 {won(it["cost"] / it["clk"] if it.get("clk") else 0)}') if mode == "efficiency"
             else (lambda it: won(it["profit"])))
@@ -197,7 +197,7 @@ def build_monthly_text(report: dict, link: str) -> str:
 def build_text(report: dict, link: str, comment_lines: list[str]) -> str:
     from ai import plain_text
     t = report["totals"]
-    alert_lines = [f"⚠️ {a['title']} — {a['detail']}" for a in report.get("alerts", [])]
+    alert_lines = [f"⚠️ {a['title']}, {a['detail']}" for a in report.get("alerts", [])]
     return "\n".join([
         f"[유어팀 광고 리포트] {report['client']['name']} 님", *alert_lines,
         f"기간 {report['period']['since']} ~ {report['period']['until']}",

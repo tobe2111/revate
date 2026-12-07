@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""1시간마다 이상 감지 — 아침 리포트까지 기다리면 늦는 일만 봅니다.
+"""1시간마다 이상 감지, 아침 리포트까지 기다리면 늦는 일만 봅니다.
 
   - 오늘 지금까지 광고비가 평소 이 시간까지의 2배 이상 (2만 원 이상일 때)
   - 평소 이 시간이면 클릭이 20번 넘게 났는데 오늘은 0 (광고 멈춤·검수 보류·잔액 소진)
@@ -30,7 +30,7 @@ from accounts import dashboard_accounts, load_accounts, nothing_enabled       # 
 
 
 def _base(dash) -> str:
-    """고객에게 보이는 링크 주소 (REPORT_LINK_BASE 가 있으면 그것 — run.link_base 와 같은 규칙)."""
+    """고객에게 보이는 링크 주소 (REPORT_LINK_BASE 가 있으면 그것, run.link_base 와 같은 규칙)."""
     import os
     v = (os.environ.get("REPORT_LINK_BASE") or "").strip().rstrip("/")
     return v if v.startswith("https://") else dash.url
@@ -50,7 +50,7 @@ def typical_until(hourly: dict[str, dict], hour: int, days: int) -> tuple[float,
 
 
 def check_client(api: NaverAds, cid: str, now: dt.datetime) -> list[dict]:
-    # 고객이 직접 멈춘 캠페인(PAUSED · userLock)은 빼고 봄 — 예전엔 일부러 멈춘 고객에게 '클릭 0' 긴급 메일이 매일 감
+    # 고객이 직접 멈춘 캠페인(PAUSED · userLock)은 빼고 봄, 예전엔 일부러 멈춘 고객에게 '클릭 0' 긴급 메일이 매일 감
     camps = [c["nccCampaignId"] for c in api.campaigns(cid)
              if str(c.get("status", "")).upper() not in ("DELETED", "PAUSED") and not c.get("userLock")]
     if not camps:
@@ -75,13 +75,13 @@ def check_client(api: NaverAds, cid: str, now: dt.datetime) -> list[dict]:
     biz = api.bizmoney(cid)
     full_day = sum(to_num(v.get("salesAmt")) for v in hourly.values()) / 7
     if biz is not None and full_day > 0 and biz < full_day * 0.5:
-        out.append({"type": "balance", "level": "높음", "title": f"비즈머니 {won(biz)} — 오늘 안에 바닥날 수 있음",
+        out.append({"type": "balance", "level": "높음", "title": f"비즈머니 {won(biz)}, 오늘 안에 바닥날 수 있음",
                     "detail": f"평소 하루 광고비 {won(full_day)}의 절반도 안 남았습니다. 바로 충전이 필요합니다."})
     return out
 
 
 def runaway_candidates(watch: list[dict], stats: dict[str, dict]) -> list[dict]:
-    """오늘 키워드별 광고비 · 전환 — 홈페이지가 '평소 하루치의 3배 넘게 쓰고 전환 0'인지 다시 확인하고 낮춤."""
+    """오늘 키워드별 광고비 · 전환, 홈페이지가 '평소 하루치의 3배 넘게 쓰고 전환 0'인지 다시 확인하고 낮춤."""
     out = []
     for w in watch:
         st = stats.get(w["id"]) or {}
@@ -92,7 +92,7 @@ def runaway_candidates(watch: list[dict], stats: dict[str, dict]) -> list[dict]:
 
 
 def stop_runaway(dash, api: NaverAds, cid: str, now: dt.datetime) -> dict | None:
-    """자동 운영 고객: 오늘 돈 새는 키워드(평소 하루치 3배 넘게 · 전환 0)를 그날만 입찰가 20% 낮춤 — 다음 날 아침 원래대로."""
+    """자동 운영 고객: 오늘 돈 새는 키워드(평소 하루치 3배 넘게 · 전환 0)를 그날만 입찰가 20% 낮춤, 다음 날 아침 원래대로."""
     watch = (dash.call("GET", f"/ads/api/clients/{cid}/watch-items") or {}).get("items") or []
     if not watch:
         return None
@@ -111,7 +111,7 @@ def stop_runaway(dash, api: NaverAds, cid: str, now: dt.datetime) -> dict | None
 
 
 def site_down(note: str) -> bool:
-    """홈페이지가 5xx 또는 연결 실패 — 연동 키 문제(401)와 구분."""
+    """홈페이지가 5xx 또는 연결 실패, 연동 키 문제(401)와 구분."""
     import re
     m = re.search(r"\(HTTP (\d{3})\)", note or "")
     if m:
@@ -129,10 +129,10 @@ def alert_site_down(note: str, now) -> None:
             "Cloudflare 의 D1 하루 한도(한국 09시에 풀림)나 최근 배포를 확인해 주세요.")
     try:
         mailer = Mailer(env("SMTP_USER"), env("SMTP_PASS"))
-        mailer.send(message(to, f"[긴급] 홈페이지 오류 — {now:%m/%d %H}시 광고 점검 실패", f"<pre>{html.escape(body)}</pre>", body), [to])
+        mailer.send(message(to, f"[긴급] 홈페이지 오류, {now:%m/%d %H}시 광고 점검 실패", f"<pre>{html.escape(body)}</pre>", body), [to])
         mailer.close()
         log("운영사에게 홈페이지 오류 알림 보냄")
-    except Exception as e:  # noqa: BLE001 — 받는 주소가 공개 로그에 찍히지 않게 종류만
+    except Exception as e:  # noqa: BLE001, 받는 주소가 공개 로그에 찍히지 않게 종류만
         log(f"홈페이지 오류 알림 메일 실패 {type(e).__name__}")
 
 
@@ -151,7 +151,7 @@ def main() -> None:
     if note:
         log(note)
     if site_down(note):
-        # 홈페이지(엔진) 자체가 오류 — 2026-12-06 밤 D1 한도가 바닥나 7시간 넘게 멈췄는데 아무도 몰랐음.
+        # 홈페이지(엔진) 자체가 오류, 2026-12-06 밤 D1 한도가 바닥나 7시간 넘게 멈췄는데 아무도 몰랐음.
         # 운영사에게 하루 한 번 알리고, '키가 없다'는 엉뚱한 말 대신 원인을 남기고 끝냄.
         if "site_down" not in sent_today:
             alert_site_down(note, now)
@@ -169,7 +169,7 @@ def main() -> None:
         sys.exit(f"고객 목록을 못 가져옴: {type(e).__name__}")
     # 'AI 관리'가 켜진 모든 고객 (예전엔 메일 발송이 켜진 고객만 봐서, 발송을 아무도 안 켜면 아무도 안 봤음)
     targets = {cid: c for cid, c in configs.items() if is_managed(c)}
-    log(f"{now:%H}시 점검 — 대상 {len(targets)}곳")
+    log(f"{now:%H}시 점검, 대상 {len(targets)}곳")
 
     found: list[tuple[str, dict, dict]] = []
     for n, (cid, conf) in enumerate(targets.items(), 1):
@@ -197,9 +197,9 @@ def main() -> None:
             body = "\n\n".join(f"[{c.get('name') or cid}] {a['title']}\n{a['detail']}\n{_base(dash)}/ads/r/{c.get('token', '')}"
                                for cid, c, a in found)
             try:
-                mailer.send(message(report_to, f"[광고 긴급 알림] {now:%m/%d %H}시 — {len(found)}건",
+                mailer.send(message(report_to, f"[광고 긴급 알림] {now:%m/%d %H}시, {len(found)}건",
                                     f"<pre>{html.escape(body)}</pre>", body), [report_to])
-            except Exception as e:  # noqa: BLE001 — 공개 로그에 받는 주소가 찍히는 오류 내용을 남기지 않게 (종류만)
+            except Exception as e:  # noqa: BLE001, 공개 로그에 받는 주소가 찍히는 오류 내용을 남기지 않게 (종류만)
                 log(f"운영사 알림 메일 실패 {type(e).__name__}")
         for cid, c, a in found:
             emails = [e.strip() for e in str(c.get("email", "")).replace(";", ",").split(",") if e.strip()]

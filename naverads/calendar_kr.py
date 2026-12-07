@@ -1,9 +1,9 @@
-"""시장 달력 — 공휴일 · 기념일 · 작년 같은 때의 수요로 '다가오는 2주가 성수기인지 비수기인지'를 가늠.
+"""시장 달력, 공휴일 · 기념일 · 작년 같은 때의 수요로 '다가오는 2주가 성수기인지 비수기인지'를 가늠.
 
 사람 마케터는 성수기가 온 뒤에야 따라가지만, 매일 보는 AI 는 작년 같은 때의 내 계정 성과를 보고 미리 움직인다.
-- 다음 2주 수요: 작년 '오늘 ~ 2주 뒤' 전환(매출 · 건수 · 없으면 클릭) ÷ 작년 그 앞 4주 — 내 계정 기준이라 업종 · 지역이 저절로 맞음
+- 다음 2주 수요: 작년 '오늘 ~ 2주 뒤' 전환(매출 · 건수 · 없으면 클릭) ÷ 작년 그 앞 4주, 내 계정 기준이라 업종 · 지역이 저절로 맞음
 - 다가오는 날(10일 안): 공휴일 · 기념일마다 작년 그날(앞뒤 하루) ÷ 작년 그 앞 4주
-홈페이지 자동 운영이 이 값으로 '늘리는 한도'를 넓힘(성수기 · 그날 수요가 크게 느는 날 앞). 비수기에 좁히지는 않음 — 시뮬레이션에서 손해.
+홈페이지 자동 운영이 이 값으로 '늘리는 한도'를 넓힘(성수기 · 그날 수요가 크게 느는 날 앞). 비수기에 좁히지는 않음, 시뮬레이션에서 손해.
 작년 자료가 없으면(신규 계정) 아무것도 하지 않음.
 """
 
@@ -61,7 +61,7 @@ FIELD = {"매출": "convAmt", "전환": "ccnt", "클릭": "clkCnt"}
 
 
 def _amount(rows: dict, metric: str | None = None) -> tuple[float, str]:
-    """기준 기간에서 고른 같은 단위(매출 · 전환 · 클릭)로만 비교 — 기간마다 단위를 따로 고르면 매출 ÷ 클릭 같은 엉뚱한 비율이 나옴."""
+    """기준 기간에서 고른 같은 단위(매출 · 전환 · 클릭)로만 비교, 기간마다 단위를 따로 고르면 매출 ÷ 클릭 같은 엉뚱한 비율이 나옴."""
     if metric:
         return sum(to_num(v.get(FIELD[metric])) for v in rows.values()), metric
     sales = sum(to_num(v.get("convAmt")) for v in rows.values())
@@ -98,9 +98,9 @@ def season_signal(api, cid: str, camps: list[str], today: dt.date) -> dict | Non
         out["events"].append({"name": name, "date": d.isoformat(), "lift": round(lift, 3)})
     big = [e for e in out["events"] if abs(e["lift"]) >= EVENT_MOVE]
     if next14 >= MOVE:
-        out["advice"] = f"작년 이맘때 다음 2주 {metric}이(가) {next14:.0%} 늘었습니다 — 성수기 앞이라 잘 되는 키워드에 광고비를 더 실을 여유를 둡니다."
+        out["advice"] = f"작년 이맘때 다음 2주 {metric}이(가) {next14:.0%} 늘었습니다, 성수기 앞이라 잘 되는 키워드에 광고비를 더 실을 여유를 둡니다."
     elif next14 <= -MOVE:
-        out["advice"] = f"작년 이맘때 다음 2주 {metric}이(가) {abs(next14):.0%} 줄었습니다 — 비수기라 효율 낮은 키워드는 자동 판단이 알아서 줄입니다."
+        out["advice"] = f"작년 이맘때 다음 2주 {metric}이(가) {abs(next14):.0%} 줄었습니다, 비수기라 효율 낮은 키워드는 자동 판단이 알아서 줄입니다."
     for e in big:
         word = "늘었습니다" if e["lift"] > 0 else "줄었습니다"
         out.setdefault("eventAdvice", []).append(f"{e['name']}({e['date'][5:]}): 작년 그날 {metric}이(가) 평소보다 {abs(e['lift']):.0%} {word}")

@@ -6,10 +6,10 @@
 클릭이 적으면 운이 큼). 매주 월요일 아침 추천을 '운영사가 전부 승인했다'고 보고 반영합니다.
 
 비교
-  A 그대로      — 아무것도 바꾸지 않음
-  B 추천 적용    — 지금 시스템 그대로 (구매 전환만·지연 보정·통계 보정·입찰 최적화)
-  C 단순 규칙    — 정확도 장치를 뺀 버전 (모든 전환·지연 보정 없음·통계 보정 없음)
-  D 정답 최적    — 정답을 아는 사람이 키워드마다 이익이 가장 큰 입찰가로 둔 경우 (이론상 최대)
+  A 그대로     , 아무것도 바꾸지 않음
+  B 추천 적용   , 지금 시스템 그대로 (구매 전환만·지연 보정·통계 보정·입찰 최적화)
+  C 단순 규칙   , 정확도 장치를 뺀 버전 (모든 전환·지연 보정 없음·통계 보정 없음)
+  D 정답 최적   , 정답을 아는 사람이 키워드마다 이익이 가장 큰 입찰가로 둔 경우 (이론상 최대)
 실행: python naverads/simulate.py [시드 수]
 주의: 시장 모형은 가정입니다. 실제 계정 성과를 보장하지 않습니다. 추천 로직이 '이런 상황에서
       제대로 움직이는지'를 확인하는 도구입니다.
@@ -114,8 +114,8 @@ def season_mult(day: dt.date) -> float:
 
 
 def _day_intraday(k: Kw, day: dt.date, rng: random.Random, wk: float) -> dict:
-    """하루를 24토막으로 — 실험용 '돈 새는 날'(spike_p: 키워드-날마다 확률, 엉뚱한 클릭이 3배 몰리고 구매율 1/10)과
-    1시간마다 막기(runaway: {"ratio": 3, "cut": 0.3}) — 오늘 광고비가 평소 하루치의 ratio 배를 넘고 오늘 잡힌 구매가 0이면 남은 시간 입찰가를 cut 만큼 낮춤."""
+    """하루를 24토막으로, 실험용 '돈 새는 날'(spike_p: 키워드-날마다 확률, 엉뚱한 클릭이 3배 몰리고 구매율 1/10)과
+    1시간마다 막기(runaway: {"ratio": 3, "cut": 0.3}), 오늘 광고비가 평소 하루치의 ratio 배를 넘고 오늘 잡힌 구매가 0이면 남은 시간 입찰가를 cut 만큼 낮춤."""
     spike = rng.random() < (ABLATE.get("spike_p") or 0)
     rw = ABLATE.get("runaway")
     past = [k.log[d]["cost"] for d in k.log if (day - d).days <= 28]
@@ -190,7 +190,7 @@ class SimAPI(NaverAds):
         return []                     # 시뮬레이션 시장엔 확장소재가 없음 (점검만 하고 입찰엔 영향 없음)
 
     def get(self, path, customer_id=None, **params):
-        return []                     # 그 밖의 조회는 빈 값 — 시뮬레이션이 진짜 네이버로 요청을 보내지 않게
+        return []                     # 그 밖의 조회는 빈 값, 시뮬레이션이 진짜 네이버로 요청을 보내지 않게
 
     def ads(self, cid, adgroup_id):
         return []
@@ -280,7 +280,7 @@ def apply_report(kws: list[Kw], rep: dict) -> int:
     by = {k.id: k for k in kws}
     n = 0
     items = rep["items"]
-    guard = ABLATE.get("guard")          # 홈페이지 자동 운영의 주간 광고비 한도(±비율) 흉내 — None 이면 없음
+    guard = ABLATE.get("guard")          # 홈페이지 자동 운영의 주간 광고비 한도(±비율) 흉내, None 이면 없음
     if guard:
         days = max(1, rep.get("period", {}).get("days", 14))
         base = sum(i["cost"] for i in items) / days
@@ -313,7 +313,7 @@ def apply_report(kws: list[Kw], rep: dict) -> int:
                     g_up = guard * (1.5 if ch >= 0.2 and sg in (True, "up") else 0.5 if ch <= -0.2 and sg in (True, "down") else 1)
             if d > 0 and up + d > base * g_up:
                 continue
-            gd = ABLATE.get("guard_down")                 # 줄이는 쪽 한도 — 실제 운영과 같이 기본 없음 (숫자를 주면 그 폭)
+            gd = ABLATE.get("guard_down")                 # 줄이는 쪽 한도, 실제 운영과 같이 기본 없음 (숫자를 주면 그 폭)
             if d < 0 and gd is not None and -(down + d) > base * gd:
                 continue
             if d > 0:
@@ -327,7 +327,7 @@ def apply_report(kws: list[Kw], rep: dict) -> int:
         stops = sorted((i for i in items if i["verdict"] == "중단 검토"), key=lambda i: i.get("profit") or 0)[stop_cap:]
         drop = {id(i) for i in stops}
         items = [i for i in items if id(i) not in drop]
-    fb = ABLATE.get("owner_fb")         # 실험용: 사장님 주간 한 줄 응답 '손님이 줄었다' 흉내 — 최근 7일 실제 판매가 시작 전보다 이 비율 넘게 줄면 감액 · 끄기를 멈춤
+    fb = ABLATE.get("owner_fb")         # 실험용: 사장님 주간 한 줄 응답 '손님이 줄었다' 흉내, 최근 7일 실제 판매가 시작 전보다 이 비율 넘게 줄면 감액 · 끄기를 멈춤
     if fb and rep.get("mode") == "efficiency" and rep.get("_sim_day"):
         today = rep["_sim_day"]
         def buys(a, b):
@@ -354,7 +354,7 @@ def apply_report(kws: list[Kw], rep: dict) -> int:
     if fb and ABLATE.get("owner_fb_restore"):
         for k in kws:
             ABLATE.setdefault("_bid0", {}).setdefault(k.id, k.bid)
-    floor = ABLATE.get("eff_floor")      # 실험용: 효율 모드 광고비 바닥 — 처음 광고비의 이 비율 아래로는 더 줄이지 않음
+    floor = ABLATE.get("eff_floor")      # 실험용: 효율 모드 광고비 바닥, 처음 광고비의 이 비율 아래로는 더 줄이지 않음
     if floor and rep.get("mode") == "efficiency":
         days = max(1, rep.get("period", {}).get("days", 14))
         now = sum(i["cost"] for i in rep["items"] if i.get("level") == "keyword") / days
@@ -363,7 +363,7 @@ def apply_report(kws: list[Kw], rep: dict) -> int:
             items = [i for i in items if i["verdict"] not in ("감액", "중단 검토")]
     step_cap = ABLATE.get("step_cap")    # 홈페이지 자동 운영: 입찰가 한 번에 바꾸는 폭 한도 (예: 0.3 = ±30%)
     if ABLATE.get("net_zero"):
-        # 홈페이지 효율 모드 흉내: 늘리는 조치는 같은 날 줄인 만큼만 (광고비 총액이 늘지 않게) — 줄이기 먼저, 늘리기는 효율 좋은 순
+        # 홈페이지 효율 모드 흉내: 늘리는 조치는 같은 날 줄인 만큼만 (광고비 총액이 늘지 않게), 줄이기 먼저, 늘리기는 효율 좋은 순
         days = max(1, rep.get("period", {}).get("days", 14))
         dd = []
         for it in items:
@@ -398,7 +398,7 @@ def apply_report(kws: list[Kw], rep: dict) -> int:
 
 
 def sim_intent(kws, rep, noise, rng):
-    """실험용: AI 검색 의도 점수 흉내 — 키워드 구매 확률의 순위(0~100) + 잡음(표준편차 noise 점).
+    """실험용: AI 검색 의도 점수 흉내, 키워드 구매 확률의 순위(0~100) + 잡음(표준편차 noise 점).
     실제 apply_intent 와 같은 규칙: 80 이상은 감액을 '유지'로 되돌리고, 30 미만에 비싸게 사면 감액."""
     import analyze as _an
     by = {k.id: k for k in kws}
@@ -519,7 +519,7 @@ def run(seed: int, mode: str) -> dict:
                         acc[key] += a[key]
                 ad = ABLATE.get("adaptive")      # 실험용: 첫 리포트의 '1위권 광고비 비중'으로 계정마다 세게/약하게 줄일지 고름
                 if ad and "resp" in ad and rep.get("mode") == "efficiency" and "_cls" not in ABLATE:
-                    # 반응으로 가름: 시작 전 7일 대비 최근 7일 — 광고비가 준 만큼 클릭은 덜 줄었나(클릭당 비용이 내려갔나)
+                    # 반응으로 가름: 시작 전 7일 대비 최근 7일, 광고비가 준 만큼 클릭은 덜 줄었나(클릭당 비용이 내려갔나)
                     n_rep = ABLATE["_nrep"] = ABLATE.get("_nrep", 0) + 1
                     def tot(a, b):
                         c = k_ = 0.0

@@ -1,4 +1,4 @@
-"""수요 예측 — 네이버 데이터랩 검색 트렌드로 '다음 4주 검색 수요가 오를지 내릴지'를 작년 같은 때의 흐름으로 가늠.
+"""수요 예측, 네이버 데이터랩 검색 트렌드로 '다음 4주 검색 수요가 오를지 내릴지'를 작년 같은 때의 흐름으로 가늠.
 
 광고비를 많이 쓰는 키워드 5개를 한 묶음으로, 지난 2년 주간 검색 비율을 받아
 - 최근 흐름: 최근 4주 평균 ÷ 그 앞 8주 평균
@@ -45,13 +45,13 @@ def forecast(series: list[tuple[str, float]], today: dt.date) -> dict | None:
     seasonal = last_next / last_prev - 1 if last_prev else 0
     out = {"momentum": round(momentum, 3), "next4": round(seasonal, 3), "recent": [round(v, 1) for v in vals[-12:]]}
     if seasonal >= MOVE:
-        out["advice"] = f"작년 이맘때는 다음 4주 검색이 {seasonal:.0%} 늘었습니다 — 하루 예산이 일찍 바닥나지 않게 미리 여유를 두세요."
+        out["advice"] = f"작년 이맘때는 다음 4주 검색이 {seasonal:.0%} 늘었습니다, 하루 예산이 일찍 바닥나지 않게 미리 여유를 두세요."
     elif seasonal <= -MOVE:
-        out["advice"] = f"작년 이맘때는 다음 4주 검색이 {abs(seasonal):.0%} 줄었습니다 — 비수기에는 효율 낮은 키워드부터 입찰을 낮추세요."
+        out["advice"] = f"작년 이맘때는 다음 4주 검색이 {abs(seasonal):.0%} 줄었습니다, 비수기에는 효율 낮은 키워드부터 입찰을 낮추세요."
     elif momentum >= MOVE:
-        out["advice"] = f"최근 4주 검색이 앞 8주보다 {momentum:.0%} 늘었습니다 — 수요가 오르는 중입니다."
+        out["advice"] = f"최근 4주 검색이 앞 8주보다 {momentum:.0%} 늘었습니다, 수요가 오르는 중입니다."
     elif momentum <= -MOVE:
-        out["advice"] = f"최근 4주 검색이 앞 8주보다 {abs(momentum):.0%} 줄었습니다 — 수요가 내리는 중입니다."
+        out["advice"] = f"최근 4주 검색이 앞 8주보다 {abs(momentum):.0%} 줄었습니다, 수요가 내리는 중입니다."
     return out
 
 
