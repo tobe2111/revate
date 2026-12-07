@@ -462,7 +462,7 @@ ABLATE: dict = {}       # 실험용: {"lag": 0, "shrink": False, "basis": "all",
 
 
 def run(seed: int, mode: str) -> dict:
-    for key in ("_first", "_fb0", "_bid0", "_fbn", "_cls"):    # 실험 상태는 계정(시드)마다 새로
+    for key in ("_first", "_fb0", "_bid0", "_fbn", "_cls", "_nrep", "_base", "_drop"):    # 실험 상태는 계정(시드)마다 새로
         ABLATE.pop(key, None)
     rng = random.Random(seed)
     kws = make_market(rng)
@@ -518,11 +518,39 @@ def run(seed: int, mode: str) -> dict:
                     for key in acc:
                         acc[key] += a[key]
                 ad = ABLATE.get("adaptive")      # 실험용: 첫 리포트의 '1위권 광고비 비중'으로 계정마다 세게/약하게 줄일지 고름
-                if ad and rep.get("mode") == "efficiency" and "_cls" not in ABLATE:
+                if ad and "resp" in ad and rep.get("mode") == "efficiency" and "_cls" not in ABLATE:
+                    # 반응으로 가름: 시작 전 7일 대비 최근 7일 — 광고비가 준 만큼 클릭은 덜 줄었나(클릭당 비용이 내려갔나)
+                    n_rep = ABLATE["_nrep"] = ABLATE.get("_nrep", 0) + 1
+                    def tot(a, b):
+                        c = k_ = 0.0
+                        for kk in kws:
+                            for dd, e in kk.log.items():
+                                if a <= dd < b:
+                                    c += e["cost"]; k_ += e["clk"]
+                        return c, k_
+                    if n_rep == 1:
+                        ABLATE["_base"] = tot(nxt - dt.timedelta(days=7), nxt)
+                    elif n_rep > ad.get("after", 2):
+                        c0, k0 = ABLATE["_base"]; c1, k1 = tot(nxt - dt.timedelta(days=7), nxt)
+                        cpc0, cpc1 = (c0 / k0 if k0 else 0), (c1 / k1 if k1 else 0)
+                        drop = 1 - cpc1 / cpc0 if cpc0 else 0          # 클릭당 비용이 얼마나 내려갔나
+                        ABLATE["_drop"] = drop
+                        cls = "agg" if drop >= ad["resp"] else "gentle"
+                        ABLATE["_cls"] = cls
+                        for key, val in (ad.get(cls) or {}).items():
+                            if "." in key:
+                                mod, attr = key.split(".")
+                                m = importlib.import_module(mod)
+                                saved_patch.append((m, attr, getattr(m, attr)))
+                                setattr(m, attr, val)
+                            else:
+                                ABLATE[key] = val
+                elif ad and "resp" not in ad and rep.get("mode") == "efficiency" and "_cls" not in ABLATE:
                     kwi = [x for x in rep["items"] if x.get("level") == "keyword"]
                     tot = sum(x["cost"] for x in kwi) or 1
                     top = sum(x["cost"] for x in kwi if x.get("rank") and x["rank"] <= 1.5) / tot
-                    cls = "agg" if top >= ad["thr"] else "gentle"
+                    rk = sum(x["cost"] * (x.get("rank") or 5) for x in kwi) / tot      # 광고비로 무게를 준 평균 순위
+                    cls = ("agg" if rk <= ad["rank"] else "gentle") if "rank" in ad else ("agg" if top >= ad["thr"] else "gentle")
                     ABLATE["_cls"] = cls
                     for key, val in (ad.get(cls) or {}).items():
                         if "." in key:
