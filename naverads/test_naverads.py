@@ -4347,3 +4347,18 @@ class ReviewFixTest(unittest.TestCase):
         from calendar_kr import events_of
         self.assertEqual(dict(events_of(2030))["블랙프라이데이"], dt.date(2030, 11, 29))
         self.assertEqual(dict(events_of(2026))["블랙프라이데이"], dt.date(2026, 11, 27))
+
+
+class SiteDownTest(unittest.TestCase):
+    def test_site_down_vs_key_problem(self):
+        import watch
+        self.assertTrue(watch.site_down("홈페이지에 저장한 계정 키를 못 가져옴 (HTTP 500)"))
+        self.assertTrue(watch.site_down("홈페이지에 저장한 계정 키를 못 가져옴 (URLError)"))
+        self.assertFalse(watch.site_down("홈페이지에 저장한 계정 키를 못 가져옴 (HTTP 401) — 연동 키"))
+        self.assertFalse(watch.site_down(""))
+
+    def test_alert_skips_without_mail_settings(self):
+        import watch, datetime as dt
+        from unittest import mock
+        with mock.patch.dict(os.environ, {"REPORT_TO": "", "SMTP_USER": ""}):
+            watch.alert_site_down("x (HTTP 500)", dt.datetime(2026, 12, 7, 2))    # 메일 설정 없으면 조용히 넘어감

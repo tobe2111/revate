@@ -110,6 +110,32 @@ def stop_runaway(dash, api: NaverAds, cid: str, now: dt.datetime) -> dict | None
                       "내일 아침 자동 운영이 원래 입찰가로 되돌린 뒤 평소대로 판단합니다."}
 
 
+def site_down(note: str) -> bool:
+    """홈페이지가 5xx 또는 연결 실패 — 연동 키 문제(401)와 구분."""
+    import re
+    m = re.search(r"\(HTTP (\d{3})\)", note or "")
+    if m:
+        return m.group(1).startswith("5")
+    return any(f"({k}" in (note or "") for k in ("URLError", "TimeoutError", "ConnectionError", "RemoteDisconnected"))
+
+
+def alert_site_down(note: str, now) -> None:
+    to = os.environ.get("REPORT_TO", "").strip()
+    if not to or not os.environ.get("SMTP_USER"):
+        log("홈페이지 오류 알림을 보낼 메일 설정이 없음")
+        return
+    body = (f"{now:%m/%d %H:%M} 광고 점검이 홈페이지(엔진)에 접속하지 못했습니다.\n{note}\n\n"
+            "홈페이지 · 광고 콘솔 · 아침 광고 분석이 함께 멈췄을 수 있습니다. "
+            "Cloudflare 의 D1 하루 한도(한국 09시에 풀림)나 최근 배포를 확인해 주세요.")
+    try:
+        mailer = Mailer(env("SMTP_USER"), env("SMTP_PASS"))
+        mailer.send(message(to, f"[긴급] 홈페이지 오류 — {now:%m/%d %H}시 광고 점검 실패", f"<pre>{html.escape(body)}</pre>", body), [to])
+        mailer.close()
+        log("운영사에게 홈페이지 오류 알림 보냄")
+    except Exception as e:  # noqa: BLE001 — 받는 주소가 공개 로그에 찍히지 않게 종류만
+        log(f"홈페이지 오류 알림 메일 실패 {type(e).__name__}")
+
+
 def main() -> None:
     now = dt.datetime.now(KST)
     state_path = Path(os.environ.get("WATCH_STATE", ".watch-state.json"))
@@ -124,6 +150,14 @@ def main() -> None:
     web, note = dashboard_accounts()
     if note:
         log(note)
+    if site_down(note):
+        # 홈페이지(엔진) 자체가 오류 — 2026-12-06 밤 D1 한도가 바닥나 7시간 넘게 멈췄는데 아무도 몰랐음.
+        # 운영사에게 하루 한 번 알리고, '키가 없다'는 엉뚱한 말 대신 원인을 남기고 끝냄.
+        if "site_down" not in sent_today:
+            alert_site_down(note, now)
+            sent_today.add("site_down")
+            state_path.write_text(json.dumps({today: sorted(sent_today)}))
+        sys.exit("홈페이지가 오류를 내고 있어 이번 점검은 건너뜀 (운영사에게 알림)")
     if nothing_enabled(os.environ, web, note):
         log("AI 관리가 켜진 광고 계정이 없어 점검할 곳이 없습니다")
         return
