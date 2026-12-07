@@ -507,7 +507,7 @@ def main() -> None:
                 subj = f"[{kind}{' ⚠️ 확인 필요' if alert_n else ''}] {client['name']} 님 · {today:%m월 %d일}"
                 try:
                     mailer.send(message(", ".join(emails), subj,
-                                        build_html(report, link, lines, "weekly" if weekly else "daily"),
+                                        build_html(report, link, lines, "weekly" if weekly else "daily", bool(conf.get("autopilot"))),
                                         build_text(report, link, lines)), emails)
                 except Exception:
                     if reserved:

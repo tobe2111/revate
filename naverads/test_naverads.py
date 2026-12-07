@@ -4405,3 +4405,12 @@ class NoEmDashTest(unittest.TestCase):
         from ai import plain_text
         self.assertEqual(plain_text("텀블러 끄기, 한 달 21만 원"), "텀블러 끄기, 한 달 21만 원")
         self.assertNotIn("—", plain_text("가—나"))
+
+
+def _footer_follows_autopilot(self):
+    from mailer import build_html
+    self.assertIn("자동 운영이 켜져 있어", build_html(self.rep, "https://x/r/a", [], autopilot=True))
+    self.assertIn("자동 운영이 꺼져 있어", build_html(self.rep, "https://x/r/a", []))
+
+
+ReportTest.test_footer_follows_autopilot = _footer_follows_autopilot

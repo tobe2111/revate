@@ -76,7 +76,7 @@ def compare_table(this: dict, prev: dict, this_label: str, prev_label: str, effi
             f'{body}</table>')
 
 
-def build_html(report: dict, link: str, comment_lines: list[str], variant: str = "daily") -> str:
+def build_html(report: dict, link: str, comment_lines: list[str], variant: str = "daily", autopilot: bool = False) -> str:
     t, y = report["totals"], report["yesterday"]
     prof_color = "#059669" if t["profit"] >= 0 else "#dc2626"
     actions = [it for it in report["items"] if it["verdict"] in ("중단 검토", "감액", "증액")][:6]
@@ -145,7 +145,7 @@ def build_html(report: dict, link: str, comment_lines: list[str], variant: str =
   <div style="text-align:center;margin:24px 0 4px">
    <a href="{_e(link)}" style="display:inline-block;background:#1747e6;color:#ffffff;text-decoration:none;font-weight:600;padding:13px 26px;border-radius:4px">전체 대시보드 보기</a>
   </div>
-  <div style="font-size:11px;color:#646b75;text-align:center">광고 설정은 자동으로 바뀌지 않습니다. 추천 조치는 담당자와 상의 후 반영됩니다.</div>
+  <div style="font-size:11px;color:#646b75;text-align:center">{"자동 운영이 켜져 있어 입찰가 · 끄기 · 제외 키워드 등은 정해진 한도 안에서 알아서 바뀝니다. 바뀐 것은 모두 대시보드 조치 기록에 남고 되돌릴 수 있습니다." if autopilot else "자동 운영이 꺼져 있어 광고 설정은 자동으로 바뀌지 않습니다. 추천 조치는 담당자와 상의 후 반영됩니다."}</div>
  </div>
 </div></body></html>"""
 
