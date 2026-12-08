@@ -152,3 +152,9 @@ GitHub 저장소 → **Actions → "제휴 제안 메일 자동 발송" → Run 
 - 꾸밈(HTML) 메일 A·B가 구글 스팸 필터에 일부 막혀서, **글자만 있는 `template_c.txt` 하나**로 보냅니다. 링크는 1개.
 - 맨 위에 서비스 요약 3줄 → 대행사 불만 공감 → AI 관리 → 12% 환급 순서. 키워드 첫 문장은 그대로 들어갑니다.
 - 다시 A/B 비교를 하려면 `send.py`의 `BODY_FILES`에 항목을 추가하세요.
+
+## 보내는 도메인 바꾸기 (urdeal.kr · Daum 스마트워크)
+- 보내는 주소는 GitHub Secret `SMTP_USER`로 정해집니다. `@urdeal.kr`이면 자동으로 Daum 메일 서버(smtp.daum.net / imap.daum.net)를 씁니다.
+- `SMTP_PASS`에는 Daum 계정의 비밀번호(2단계 인증을 쓰면 앱 비밀번호)를 넣습니다. Daum 메일 설정에서 **IMAP/SMTP 사용**을 켜야 합니다.
+- urdeal.kr은 새 도메인이라 워밍업이 따로 있습니다: 하루 20 → 30 → 50 → 70 → 100 … (`DOMAIN_WARMUP`). 바꾸는 날 시작일을 맞추세요.
+- Daum 스마트워크는 DKIM을 제공하지 않아 SPF(`include:_spf.daum.net`)와 DMARC만으로 인증됩니다.
