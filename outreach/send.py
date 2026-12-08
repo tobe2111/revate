@@ -54,7 +54,8 @@ KST = dt.timezone(dt.timedelta(hours=9))
 
 # ───────── 설정 ─────────
 # 보내는 주소 = GitHub Secret SMTP_USER. 도메인에 따라 메일 서버·워밍업 일정이 정해짐.
-FROM_ADDR = (os.environ.get("SMTP_USER") or "jiwon@ur-team.com").strip().lower()
+# 보내는 주소: SMTP_FROM 이 있으면 그것(Daum 처럼 접속 아이디와 메일 주소가 다른 경우), 없으면 SMTP_USER
+FROM_ADDR = (os.environ.get("SMTP_FROM") or os.environ.get("SMTP_USER") or "jiwon@ur-team.com").strip().lower()
 FROM_DOMAIN = FROM_ADDR.rpartition("@")[2]
 FROM_NAME = "정지원(유어팀)"
 OWN_DOMAINS = ("ur-team.com", "urdeal.kr")   # 우리 회사 주소(답장으로 세지 않음)

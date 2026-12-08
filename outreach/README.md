@@ -161,7 +161,7 @@ GitHub 저장소 → **Actions → "제휴 제안 메일 자동 발송" → Run 
 
 ## 계정 2개로 동시에 보내기 (구글 + Daum)
 - 1번 계정: `SMTP_USER` / `SMTP_PASS` (구글 jiwon@ur-team.com). 하루 발송 시간 최대 150분.
-- 2번 계정: `SMTP_USER_2` / `SMTP_PASS_2` (Daum, 예: jiwon@urdeal.kr). 비어 있으면 건너뜀. 최대 90분.
+- 2번 계정: `SMTP_USER_2`(Daum 접속 아이디) / `SMTP_PASS_2`(Daum 앱 비밀번호) / `SMTP_FROM_2`(보내는 주소, 예: jiwon@urdeal.kr). 비어 있으면 건너뜀. 최대 90분.
 - 1번이 끝나고 시트에 기록한 뒤 2번이 돌아서 같은 업체에 두 번 보내지 않습니다.
 - 발송량·워밍업은 계정(도메인)별로 따로 계산됩니다. 2번만 바꾸려면 Variables `DAILY_LIMIT_2`, `WARMUP_START_2`.
 - 보고 메일은 계정마다 1통씩 옵니다(제목 끝에 보낸 주소).
