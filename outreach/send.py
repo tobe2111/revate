@@ -53,8 +53,19 @@ HERE = Path(__file__).resolve().parent
 KST = dt.timezone(dt.timedelta(hours=9))
 
 # ───────── 설정 ─────────
-FROM_ADDR = "jiwon@ur-team.com"
+# 보내는 주소 = GitHub Secret SMTP_USER. 도메인에 따라 메일 서버·워밍업 일정이 정해짐.
+FROM_ADDR = (os.environ.get("SMTP_USER") or "jiwon@ur-team.com").strip().lower()
+FROM_DOMAIN = FROM_ADDR.rpartition("@")[2]
 FROM_NAME = "정지원(유어팀)"
+OWN_DOMAINS = ("ur-team.com", "urdeal.kr")   # 우리 회사 주소(답장으로 세지 않음)
+# 도메인별 메일 서버 (없으면 구글)
+MAIL_SERVERS = {
+    "urdeal.kr": ("smtp.daum.net", "imap.daum.net"),   # Daum 스마트워크
+}
+# 도메인별 워밍업 (새 도메인은 아주 적게 시작). 없으면 아래 WARMUP_START/STEPS
+DOMAIN_WARMUP = {
+    "urdeal.kr": ("2026-12-09", [(1, 20), (1, 30), (1, 50), (1, 70), (2, 100), (2, 150), (2, 200), (2, 300), (1, 400)]),
+}
 SUBJECT = "[제휴] 네이버 광고 AI 관리 운영 제안"   # 12/8: 제목에서 "12% 환급" 제외(스팸 필터 대응)
 # 같은 메일이 대량으로 반복되지 않게 제목·첫 문단을 번갈아 씀 ({{NAME}} = 업체명, 없으면 1번 제목)
 SUBJECTS = [
@@ -67,8 +78,8 @@ OPENINGS = [
     "광고비는 그대로 쓰시면서 매달 일부를 돌려받으실 수 있는 방법이 있어 연락드렸습니다.",
     "네이버 광고 대행사 이관을 고민해 보신 적이 있으시다면 한번 봐주셨으면 해서 메일 드립니다.",
 ]
-SMTP_HOST, SMTP_PORT = "smtp.gmail.com", 465
-IMAP_HOST, IMAP_PORT = "imap.gmail.com", 993
+SMTP_HOST, IMAP_HOST = MAIL_SERVERS.get(FROM_DOMAIN, ("smtp.gmail.com", "imap.gmail.com"))
+SMTP_PORT, IMAP_PORT = 465, 993
 
 # 워밍업: 시작일로부터 몇 주째인지에 따라 하루 발송 수가 정해짐 (하루 기준)
 # (몇 주 동안, 하루 몇 통) 순서. 마지막 줄 이후로는 마지막 값 유지.
@@ -141,7 +152,7 @@ FOLLOWUP_TEXT = """안녕하세요, 대표님.
 정지원 드림
 
 유어팀코퍼레이션 | 대표 정지원
-010-4504-6300 | jiwon@ur-team.com
+010-4504-6300 | {FROM}
 
 더 이상 메일을 원하지 않으시면 '수신거부'라고 회신해 주세요. 다시 연락드리지 않겠습니다."""
 
@@ -161,13 +172,14 @@ def today_limit(today: dt.date) -> int:
     override = os.environ.get("DAILY_LIMIT", "").strip()
     if override.isdigit():
         return int(override)
-    start = dt.date.fromisoformat(os.environ.get("WARMUP_START", "").strip() or WARMUP_START)
+    start_s, steps = DOMAIN_WARMUP.get(FROM_DOMAIN, (WARMUP_START, WARMUP_STEPS))
+    start = dt.date.fromisoformat(os.environ.get("WARMUP_START", "").strip() or start_s)
     week = max((today - start).days, 0) // 7
-    for weeks, n in WARMUP_STEPS:
+    for weeks, n in steps:
         if week < weeks:
             return n
         week -= weeks
-    return WARMUP_STEPS[-1][1]
+    return steps[-1][1]
 
 
 def delay_range(count: int) -> tuple[float, float]:
@@ -297,7 +309,7 @@ def build_message(to_addr: str, html: str, text: str, name: str = "", subject: s
     msg["To"] = to_addr                      # 받는 사람은 항상 1명
     auto_subject, opening, label = pick_variant(to_addr, name, kw)
     msg["X-UT-Variant"] = ("kw" if label.endswith("키워드") else "op") + ";" + BODY_FILES[body_of(to_addr)][0]
-    text = text.replace("{{OPENING}}", opening)
+    text = text.replace("{{OPENING}}", opening).replace("{{FROM}}", FROM_ADDR)
     msg["Subject"] = subject or auto_subject
     msg["Date"] = format_datetime(dt.datetime.now(KST))
     msg["Message-ID"] = make_msgid(domain=FROM_ADDR.split("@")[1])
@@ -325,7 +337,7 @@ def build_followup(to_addr: str, orig_subject: str, orig_msgid: str) -> EmailMes
         msg["References"] = orig_msgid
     msg["Reply-To"] = FROM_ADDR
     msg["X-UT-Followup"] = "1"
-    msg.set_content(FOLLOWUP_TEXT)
+    msg.set_content(FOLLOWUP_TEXT.replace("{FROM}", FROM_ADDR))
     return msg
 
 
@@ -530,7 +542,7 @@ def scan_mailbox(user: str, password: str) -> list[dict]:
             elif frm and frm != FROM_ADDR and (any(w in subj for w in UNSUB_WORDS) or
                                                any(w in text[:3000] for w in UNSUB_WORDS)):
                 items.append({"email": frm, "reason": "수신거부 회신", "recent": recent})
-            elif frm and frm != FROM_ADDR and not frm.endswith("@ur-team.com"):
+            elif frm and frm != FROM_ADDR and not frm.endswith(tuple("@" + d for d in OWN_DOMAINS)):
                 items.append({"email": frm, "reason": "답장", "recent": recent})
     finally:
         try:
@@ -631,6 +643,13 @@ def sent_folder(imap: imaplib.IMAP4_SSL) -> str:
         m = re.search(r'\(([^)]*)\) "[^"]*" (.+)$', line)
         if m and "\\Sent" in m.group(1):
             return m.group(2).strip()
+    # 표시가 없는 메일 서버(Daum 등): 이름으로 찾기 ('보낸편지함'의 IMAP 표기 포함)
+    for raw in data or []:
+        line = raw.decode("utf-8", "replace") if isinstance(raw, bytes) else str(raw)
+        m = re.search(r'\(([^)]*)\) "[^"]*" (.+)$', line)
+        name = m.group(2).strip() if m else ""
+        if re.search(r"sent|&vPSwuNO4ycDVaA-", name, re.I):
+            return name
     raise RuntimeError("보낸편지함을 찾지 못함")
 
 
@@ -640,16 +659,7 @@ def count_sent(user: str, password: str, days: int) -> int:
     imap = imaplib.IMAP4_SSL(IMAP_HOST, IMAP_PORT)
     try:
         imap.login(user, password)
-        typ, data = imap.list()
-        folder = None
-        for raw in data or []:
-            line = raw.decode("utf-8", "replace") if isinstance(raw, bytes) else str(raw)
-            m = re.search(r'\(([^)]*)\) "[^"]*" (.+)$', line)
-            if m and "\\Sent" in m.group(1):
-                folder = m.group(2).strip()
-                break
-        if not folder:
-            raise RuntimeError("보낸편지함을 찾지 못함")
+        folder = sent_folder(imap)
         imap.select(folder, readonly=True)
         typ, data = imap.search(None, "SINCE", since)
         return len(data[0].split()) if typ == "OK" and data and data[0] else 0
