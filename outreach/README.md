@@ -165,3 +165,7 @@ GitHub 저장소 → **Actions → "제휴 제안 메일 자동 발송" → Run 
 - 1번이 끝나고 시트에 기록한 뒤 2번이 돌아서 같은 업체에 두 번 보내지 않습니다.
 - 발송량·워밍업은 계정(도메인)별로 따로 계산됩니다. 2번만 바꾸려면 Variables `DAILY_LIMIT_2`, `WARMUP_START_2`.
 - 보고 메일은 계정마다 1통씩 옵니다(제목 끝에 보낸 주소).
+
+## 링크 꼬리표 (구글 애널리틱스)
+- 메일 속 홈페이지 링크에 꼬리표가 붙어 있습니다: `utm_source`(urteam=구글 계정 / urdeal=Daum 계정), `utm_medium=email`, `utm_campaign=partner_outreach`, `utm_content`(first=첫 메일 / followup=후속 메일).
+- 구글 애널리틱스 → 보고서 → 획득 → 트래픽 획득 에서 "세션 캠페인 = partner_outreach"로 보면 메일로 들어온 방문 수를 볼 수 있습니다.
