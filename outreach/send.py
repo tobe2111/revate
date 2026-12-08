@@ -58,6 +58,8 @@ KST = dt.timezone(dt.timedelta(hours=9))
 FROM_ADDR = (os.environ.get("SMTP_FROM") or os.environ.get("SMTP_USER") or "jiwon@ur-team.com").strip().lower()
 FROM_DOMAIN = FROM_ADDR.rpartition("@")[2]
 FROM_NAME = "정지원(유어팀)"
+# 링크 꼬리표(구글 애널리틱스에서 메일로 들어온 방문 구분): 보내는 계정별로 이름이 다름
+UTM_SOURCE = FROM_DOMAIN.split(".")[0].replace("-", "")   # ur-team.com → urteam, urdeal.kr → urdeal
 OWN_DOMAINS = ("ur-team.com", "urdeal.kr")   # 우리 회사 주소(답장으로 세지 않음)
 # 도메인별 메일 서버 (없으면 구글)
 MAIL_SERVERS = {
@@ -149,7 +151,7 @@ FOLLOWUP_TEXT = """안녕하세요, 대표님.
 매일 모든 키워드와 입찰가를 실제로 남는 돈 기준으로 다시 조정하고, 광고에 이상이 생기면 1시간 안에 감지해 바로 대응합니다.
 사람이 월 1~2회 점검하는 방식보다 훨씬 촘촘하게 관리되기 때문에, 같은 예산으로 더 좋은 성과를 내고 계십니다.
 
-자세한 내용: https://ur-team.com/marketing/naver-marketing/
+자세한 내용: https://ur-team.com/marketing/naver-marketing/?utm_source={SRC}&utm_medium=email&utm_campaign=partner_outreach&utm_content=followup
 
 관심이 있으시면 편하실 때 이 메일에 회신 주세요. 자세히 안내해 드리겠습니다.
 
@@ -315,7 +317,7 @@ def build_message(to_addr: str, html: str, text: str, name: str = "", subject: s
     msg["To"] = to_addr                      # 받는 사람은 항상 1명
     auto_subject, opening, label = pick_variant(to_addr, name, kw)
     msg["X-UT-Variant"] = ("kw" if label.endswith("키워드") else "op") + ";" + BODY_FILES[body_of(to_addr)][0]
-    text = text.replace("{{OPENING}}", opening).replace("{{FROM}}", FROM_ADDR)
+    text = text.replace("{{OPENING}}", opening).replace("{{FROM}}", FROM_ADDR).replace("{{SRC}}", UTM_SOURCE)
     msg["Subject"] = subject or auto_subject
     msg["Date"] = format_datetime(dt.datetime.now(KST))
     msg["Message-ID"] = make_msgid(domain=FROM_ADDR.split("@")[1])
@@ -343,7 +345,7 @@ def build_followup(to_addr: str, orig_subject: str, orig_msgid: str) -> EmailMes
         msg["References"] = orig_msgid
     msg["Reply-To"] = FROM_ADDR
     msg["X-UT-Followup"] = "1"
-    msg.set_content(FOLLOWUP_TEXT.replace("{FROM}", FROM_ADDR))
+    msg.set_content(FOLLOWUP_TEXT.replace("{FROM}", FROM_ADDR).replace("{SRC}", UTM_SOURCE))
     return msg
 
 
