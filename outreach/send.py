@@ -73,13 +73,17 @@ IMAP_HOST, IMAP_PORT = "imap.gmail.com", 993
 # 워밍업: 시작일로부터 몇 주째인지에 따라 하루 발송 수가 정해짐 (하루 기준)
 # (몇 주 동안, 하루 몇 통) 순서. 마지막 줄 이후로는 마지막 값 유지.
 # 구글 워크스페이스 계정 1개의 하루 발송 한도는 약 2,000통이라 최종 1,950통.
-WARMUP_START = "2026-12-09"   # 요청(12/8): 12/9부터 하루 500통으로 시작
+WARMUP_START = "2026-12-07"   # 12/8: 구글이 일부 메일을 스팸으로 막아 500통 상향 취소, 원래 일정(100통부터)으로 복귀
 WARMUP_STEPS = [
-    (2, 500),    # 1~2주차
-    (2, 750),    # 3~4주차
-    (2, 1000),   # 5~6주차
-    (2, 1500),   # 7~8주차
-    (1, 1950),   # 9주차부터 계속
+    (1, 100),    # 1주차
+    (1, 150),    # 2주차
+    (1, 200),    # 3주차
+    (2, 300),    # 4~5주차
+    (2, 500),    # 6~7주차
+    (2, 750),    # 8~9주차
+    (2, 1000),   # 10~11주차
+    (2, 1500),   # 12~13주차
+    (1, 1950),   # 14주차부터 계속
 ]
 
 # 자동 예약 실행은 평일(월~금)에만. 아래 날짜도 쉼 (공휴일·쉬고 싶은 날을 "YYYY-MM-DD" 로 추가)
@@ -128,8 +132,7 @@ FOLLOWUP_TEXT = """안녕하세요, 대표님.
 매일 모든 키워드와 입찰가를 실제로 남는 돈 기준으로 다시 조정하고, 광고에 이상이 생기면 1시간 안에 감지해 바로 대응합니다.
 사람이 월 1~2회 점검하는 방식보다 훨씬 촘촘하게 관리되기 때문에, 같은 예산으로 더 좋은 성과를 내고 계십니다.
 
-· AI 자동화 마케팅 안내: https://ur-team.com/marketing/ai-marketing/
-· 네이버 광고 대행 안내: https://ur-team.com/marketing/naver-marketing/
+자세한 내용: https://ur-team.com/marketing/naver-marketing/
 
 관심이 있으시면 편하실 때 이 메일에 회신 주세요. 자세히 안내해 드리겠습니다.
 
@@ -244,7 +247,8 @@ def personalize(template: str, name: str, is_html: bool) -> str:
 
 
 # 본문 A/B 비교: 받는 주소로 정해짐(같은 곳은 늘 같은 본문, 전체로는 반반). 제목·첫 문단 고르기와는 따로 섞임.
-BODY_FILES = [("A", "template.html"), ("B", "template_b.html")]   # A=이전 본문, B=AI 강조 본문
+# 12/8부터 글자만 있는 본문 C 하나로 발송 (꾸밈 HTML 메일이 구글 스팸 필터에 걸려서). A·B 파일은 기록용으로 남겨 둠.
+BODY_FILES = [("C", "template_c.txt")]   # .txt = 글자만 있는 메일, .html = 꾸밈 메일
 
 
 def body_of(to_addr: str) -> int:
@@ -293,7 +297,6 @@ def build_message(to_addr: str, html: str, text: str, name: str = "", subject: s
     msg["To"] = to_addr                      # 받는 사람은 항상 1명
     auto_subject, opening, label = pick_variant(to_addr, name, kw)
     msg["X-UT-Variant"] = ("kw" if label.endswith("키워드") else "op") + ";" + BODY_FILES[body_of(to_addr)][0]
-    html = html.replace("{{OPENING}}", html_escape(opening, quote=False))
     text = text.replace("{{OPENING}}", opening)
     msg["Subject"] = subject or auto_subject
     msg["Date"] = format_datetime(dt.datetime.now(KST))
@@ -302,7 +305,9 @@ def build_message(to_addr: str, html: str, text: str, name: str = "", subject: s
     unsub = urllib.parse.quote("수신거부")
     msg["List-Unsubscribe"] = f"<mailto:{FROM_ADDR}?subject={unsub}>"
     msg.set_content(personalize(text, name, False))
-    msg.add_alternative(personalize(html, name, True), subtype="html")
+    if html:   # 꾸밈 메일일 때만 HTML 버전을 붙임 (글자 메일은 text/plain 하나)
+        html = html.replace("{{OPENING}}", html_escape(opening, quote=False))
+        msg.add_alternative(personalize(html, name, True), subtype="html")
     return msg
 
 
@@ -778,7 +783,7 @@ def main() -> None:
     bodies = []
     for _, fn in BODY_FILES:
         h = (HERE / fn).read_text(encoding="utf-8")
-        bodies.append((h, html_to_text(h)))
+        bodies.append((None, h.strip() + "\n") if fn.endswith(".txt") else (h, html_to_text(h)))
     html, text = bodies[0]
     today = dt.datetime.now(KST).date()
 
