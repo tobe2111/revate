@@ -65,7 +65,8 @@ MAIL_SERVERS = {
 }
 # 도메인별 워밍업 (새 도메인은 아주 적게 시작). 없으면 아래 WARMUP_START/STEPS
 DOMAIN_WARMUP = {
-    "urdeal.kr": ("2026-12-09", [(1, 20), (1, 30), (1, 50), (1, 70), (2, 100), (2, 150), (2, 200), (2, 300), (1, 400)]),
+    # 12/8: Daum(urdeal.kr)에 비중 → 첫날부터 100통, 이후 조금씩 증가
+    "urdeal.kr": ("2026-12-09", [(1, 100), (1, 150), (1, 200), (2, 300), (1, 400)]),
 }
 SUBJECT = "[제휴] 네이버 광고 AI 관리 운영 제안"   # 12/8: 제목에서 "12% 환급" 제외(스팸 필터 대응)
 # 같은 메일이 대량으로 반복되지 않게 제목·첫 문단을 번갈아 씀 ({{NAME}} = 업체명, 없으면 1번 제목)
@@ -86,6 +87,9 @@ SMTP_PORT, IMAP_PORT = 465, 993
 # (몇 주 동안, 하루 몇 통) 순서. 마지막 줄 이후로는 마지막 값 유지.
 # 구글 워크스페이스 계정 1개의 하루 발송 한도는 약 2,000통이라 최종 1,950통.
 WARMUP_START = "2026-12-07"   # 12/8: 구글이 일부 메일을 스팸으로 막아 500통 상향 취소, 원래 일정(100통부터)으로 복귀
+# 12/8: 구글 계정은 하루 20통으로 고정 (평가판 한도 대응, Daum 계정에 비중).
+#       다시 늘릴 때는 아래 GOOGLE_FIXED 줄을 지우면 원래 일정(WARMUP_STEPS)으로 돌아감
+GOOGLE_FIXED = [(1, 20)]
 WARMUP_STEPS = [
     (1, 100),    # 1주차
     (1, 150),    # 2주차
@@ -174,7 +178,7 @@ def today_limit(today: dt.date) -> int:
     override = os.environ.get("DAILY_LIMIT", "").strip()
     if override.isdigit():
         return int(override)
-    start_s, steps = DOMAIN_WARMUP.get(FROM_DOMAIN, (WARMUP_START, WARMUP_STEPS))
+    start_s, steps = DOMAIN_WARMUP.get(FROM_DOMAIN, (WARMUP_START, globals().get("GOOGLE_FIXED") or WARMUP_STEPS))
     start = dt.date.fromisoformat(os.environ.get("WARMUP_START", "").strip() or start_s)
     week = max((today - start).days, 0) // 7
     for weeks, n in steps:
