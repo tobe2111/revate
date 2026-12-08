@@ -88,6 +88,7 @@ jobs:
           SEND_WINDOW_MIN: "90"
           SMTP_USER: ${{ secrets.SMTP_USER_2 }}
           SMTP_PASS: ${{ secrets.SMTP_PASS_2 }}
+          SMTP_FROM: ${{ secrets.SMTP_FROM_2 }}   # 보내는 메일 주소(예: jiwon@urdeal.kr). SMTP_USER_2 는 Daum 접속 아이디
           REPORT_TO: ${{ secrets.REPORT_TO }}
           SEED_TO: ${{ secrets.SEED_TO }}
         run: |
