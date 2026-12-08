@@ -158,3 +158,10 @@ GitHub 저장소 → **Actions → "제휴 제안 메일 자동 발송" → Run 
 - `SMTP_PASS`에는 Daum 계정의 비밀번호(2단계 인증을 쓰면 앱 비밀번호)를 넣습니다. Daum 메일 설정에서 **IMAP/SMTP 사용**을 켜야 합니다.
 - urdeal.kr은 새 도메인이라 워밍업이 따로 있습니다: 하루 20 → 30 → 50 → 70 → 100 … (`DOMAIN_WARMUP`). 바꾸는 날 시작일을 맞추세요.
 - Daum 스마트워크는 DKIM을 제공하지 않아 SPF(`include:_spf.daum.net`)와 DMARC만으로 인증됩니다.
+
+## 계정 2개로 동시에 보내기 (구글 + Daum)
+- 1번 계정: `SMTP_USER` / `SMTP_PASS` (구글 jiwon@ur-team.com). 하루 발송 시간 최대 150분.
+- 2번 계정: `SMTP_USER_2` / `SMTP_PASS_2` (Daum, 예: jiwon@urdeal.kr). 비어 있으면 건너뜀. 최대 90분.
+- 1번이 끝나고 시트에 기록한 뒤 2번이 돌아서 같은 업체에 두 번 보내지 않습니다.
+- 발송량·워밍업은 계정(도메인)별로 따로 계산됩니다. 2번만 바꾸려면 Variables `DAILY_LIMIT_2`, `WARMUP_START_2`.
+- 보고 메일은 계정마다 1통씩 옵니다(제목 끝에 보낸 주소).

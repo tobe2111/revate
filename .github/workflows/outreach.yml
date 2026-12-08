@@ -56,7 +56,7 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: 발송 실행
+      - name: 발송 실행 (1번 계정 · 구글 jiwon@ur-team.com)
         id: run
         if: steps.done.outputs.cache-hit != 'true'
         env:
@@ -66,11 +66,33 @@ jobs:
           SAFETY_OFF: ${{ vars.SAFETY_OFF }}
           SHEET_API_URL: ${{ secrets.SHEET_API_URL }}
           SHEET_API_TOKEN: ${{ secrets.SHEET_API_TOKEN }}
+          SEND_WINDOW_MIN: "150"
           SMTP_USER: ${{ secrets.SMTP_USER }}
           SMTP_PASS: ${{ secrets.SMTP_PASS }}
           REPORT_TO: ${{ secrets.REPORT_TO }}
           SEED_TO: ${{ secrets.SEED_TO }}
         run: python outreach/send.py
+
+      # 2번 계정(Daum 스마트워크 · urdeal.kr). Secrets 에 SMTP_USER_2 / SMTP_PASS_2 가 있을 때만 실행.
+      # 1번 계정이 대상을 시트에 기록한 뒤 돌아서 같은 업체에 두 번 가지 않음.
+      - name: 발송 실행 (2번 계정 · Daum)
+        id: run2
+        if: always() && steps.done.outputs.cache-hit != 'true'
+        env:
+          TRIGGER: ${{ (github.event_name == 'schedule' || inputs.mode == 'auto') && 'schedule' || github.event_name }}
+          DAILY_LIMIT: ${{ vars.DAILY_LIMIT_2 }}
+          WARMUP_START: ${{ vars.WARMUP_START_2 }}
+          SAFETY_OFF: ${{ vars.SAFETY_OFF }}
+          SHEET_API_URL: ${{ secrets.SHEET_API_URL }}
+          SHEET_API_TOKEN: ${{ secrets.SHEET_API_TOKEN }}
+          SEND_WINDOW_MIN: "90"
+          SMTP_USER: ${{ secrets.SMTP_USER_2 }}
+          SMTP_PASS: ${{ secrets.SMTP_PASS_2 }}
+          REPORT_TO: ${{ secrets.REPORT_TO }}
+          SEED_TO: ${{ secrets.SEED_TO }}
+        run: |
+          if [ -z "$SMTP_USER" ]; then echo "2번 계정 설정 없음 → 건너뜀"; exit 0; fi
+          python outreach/send.py
 
       - name: 오늘 보냄 표시
         if: env.MODE == 'send' && steps.run.outcome == 'success'
