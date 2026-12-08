@@ -106,8 +106,9 @@ OFF_DATES = {
 }
 
 MAX_DELAY = 60.0                # 메일 사이 평균 쉬는 시간(초) 상한, 적게 보내는 날은 띄엄띄엄
-SEND_WINDOW_SEC = 4 * 3600      # 하루 발송을 이 시간 안에 끝냄 (GitHub 실행 시간 제한 5시간 안쪽)
-STOP_AFTER_SEC = 4.5 * 3600     # 이 시간이 지나면 남은 건 다음 날로 넘기고 보고
+# 하루 발송을 이 시간 안에 끝냄. 보내는 계정이 2개면 차례로 돌아서 GitHub 5시간 제한 안에 들도록 계정별로 나눔(SEND_WINDOW_MIN)
+SEND_WINDOW_SEC = float(os.environ.get("SEND_WINDOW_MIN") or 240) * 60
+STOP_AFTER_SEC = SEND_WINDOW_SEC * 1.12   # 이 시간이 지나면 남은 건 다음 날로 넘기고 보고
 RECORD_EVERY = 10               # 몇 통마다 시트에 기록할지
 RECONNECT_EVERY = 50            # 몇 통마다 메일 서버에 다시 접속할지
 MAX_CONSECUTIVE_ERRORS = 3      # 연속 오류가 이만큼 나면 그날은 중단
@@ -867,7 +868,7 @@ def main() -> None:
                     "그래도 보내려면 GitHub Variables 에 SAFETY_OFF=1 을 넣으세요(권장하지 않음).")
             log(body.replace("\n", " | "))
             if mode == "send":
-                send_report(smtp_user, smtp_pass, report_to, f"[자동발송 멈춤] {today} 안전장치 작동", body)
+                send_report(smtp_user, smtp_pass, report_to, f"[자동발송 멈춤] {today} 안전장치 작동 ({FROM_ADDR})", body)
             write_summary(body)
             return
 
@@ -1009,7 +1010,7 @@ def main() -> None:
     log(summary.replace("\n", " | "))
 
     # 4) 보고 메일
-    send_report(smtp_user, smtp_pass, report_to, f"[자동발송 보고] {today} 제휴 제안 메일 결과",
+    send_report(smtp_user, smtp_pass, report_to, f"[자동발송 보고] {today} 제휴 제안 메일 결과 ({FROM_ADDR})",
                 summary + "\n\n" + reply_list(found))
     write_summary(summary)
     if stop_reason and ok == 0 and fup_ok == 0:
