@@ -156,7 +156,7 @@ GitHub 저장소 → **Actions → "제휴 제안 메일 자동 발송" → Run 
 ## 보내는 도메인 바꾸기 (urdeal.kr · Daum 스마트워크)
 - 보내는 주소는 GitHub Secret `SMTP_USER`로 정해집니다. `@urdeal.kr`이면 자동으로 Daum 메일 서버(smtp.daum.net / imap.daum.net)를 씁니다.
 - `SMTP_PASS`에는 Daum 계정의 비밀번호(2단계 인증을 쓰면 앱 비밀번호)를 넣습니다. Daum 메일 설정에서 **IMAP/SMTP 사용**을 켜야 합니다.
-- urdeal.kr은 새 도메인이라 워밍업이 따로 있습니다: 하루 20 → 30 → 50 → 70 → 100 … (`DOMAIN_WARMUP`). 바꾸는 날 시작일을 맞추세요.
+- urdeal.kr 일정 (`DOMAIN_WARMUP`): 하루 100 → 150 → 200 → 300(2주) → 400. 구글 계정(ur-team.com)은 현재 하루 20통 고정(`GOOGLE_FIXED`, 지우면 원래 일정으로 복귀).
 - Daum 스마트워크는 DKIM을 제공하지 않아 SPF(`include:_spf.daum.net`)와 DMARC만으로 인증됩니다.
 
 ## 계정 2개로 동시에 보내기 (구글 + Daum)
