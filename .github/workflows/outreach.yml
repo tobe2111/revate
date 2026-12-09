@@ -22,7 +22,9 @@ concurrency:
 
 jobs:
   send:
-    if: github.repository == 'tobe2111/revate'
+    # 12/9 대표님 요청으로 자동발송 전면 중단 (첫 메일·후속 메일 모두).
+    # 다시 켜려면 아래 줄을 if: github.repository == 'tobe2111/revate' 로 되돌리세요.
+    if: false
     runs-on: ubuntu-latest
     timeout-minutes: 300
     env:
