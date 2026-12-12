@@ -677,6 +677,8 @@ def summarize(folder: str) -> None:
             m.send(message(report_to, f"[광고 리포트 결과] {today}", f"<pre>{html.escape(body)}</pre>", body), [report_to])
         except Exception as e:  # noqa: BLE001, 공개 로그에 받는 주소가 찍히지 않게 (종류만)
             print(f"결과 메일 실패 {type(e).__name__}")
+            # 예전엔 여기서 조용히 '성공'으로 끝나 12/9 결과 메일이 사라진 걸 아무도 몰랐음, 실패로 끝내 하루 상태 점검이 알게
+            sys.exit("결과 메일을 보내지 못했습니다")
         finally:
             m.close()
 

@@ -1503,6 +1503,167 @@ class WatchTest(unittest.TestCase):
         self.assertEqual(sent[1][1], ["a@b.c"])
 
 
+class StabilityTest(unittest.TestCase):
+    """메일 서버 거절 · 실행 멈춤을 조용히 넘기지 않기 (2026-12-08 ~ 09 긴급 알림 · 결과 메일이 사라진 일)."""
+
+    def test_temporary_mail_errors(self):
+        import smtplib
+        from mailer import temporary
+        self.assertTrue(temporary(smtplib.SMTPDataError(451, b"try later")))
+        self.assertTrue(temporary(smtplib.SMTPServerDisconnected("x")))
+        self.assertTrue(temporary(TimeoutError()))
+        self.assertFalse(temporary(smtplib.SMTPDataError(550, b"daily limit")))
+        self.assertFalse(temporary(smtplib.SMTPAuthenticationError(535, b"bad")))
+        self.assertFalse(temporary(smtplib.SMTPRecipientsRefused({})))
+
+    def test_mailer_retries_once_on_temporary_error(self):
+        import smtplib
+        from mailer import Mailer, message
+        calls = []
+
+        class S:
+            def __init__(self, fail):
+                self.fail = fail
+            def send_message(self, *a, **k):
+                calls.append(1)
+                if self.fail:
+                    raise self.fail
+            def quit(self): pass
+
+        m = Mailer("u", "p")
+        servers = iter([S(smtplib.SMTPDataError(421, b"later")), S(None)])
+        with mock.patch.object(Mailer, "_connect", lambda self: setattr(self, "smtp", next(servers))):
+            m.send(message("a@b.c", "s", "<p>x</p>", "x"), ["a@b.c"], retry_wait=0)
+        self.assertEqual(len(calls), 2)
+        m2 = Mailer("u", "p")
+        with mock.patch.object(Mailer, "_connect", lambda self: setattr(self, "smtp", S(smtplib.SMTPDataError(550, b"no")))):
+            with self.assertRaises(smtplib.SMTPDataError):
+                m2.send(message("a@b.c", "s", "<p>x</p>", "x"), ["a@b.c"], retry_wait=0)
+
+    def test_watch_resends_alert_after_mail_failure(self):
+        import smtplib
+        import tempfile
+        import watch
+        sent, fail = [], [True]
+
+        class D:
+            url = "https://site"
+            def __init__(self, *a): pass
+            def sync_clients(self, c, *_a, **_k):
+                return {"clients": {"111": {"managed": True, "enabled": False, "token": "t", "name": "샵"}}}
+
+        class M:
+            def __init__(self, *a): pass
+            def send(self, msg, to):
+                if fail[0]:
+                    raise smtplib.SMTPDataError(550, b"limit")
+                sent.append(msg["Subject"])
+            def close(self): pass
+        api = WatchTest().api(40000, 10)
+        with tempfile.TemporaryDirectory() as tmp:
+            env = {"NAVER_API_KEY": "k", "NAVER_SECRET_KEY": "s", "NAVER_CUSTOMER_ID": "1", "DASHBOARD_URL": "u",
+                   "DASHBOARD_TOKEN": "t", "SMTP_USER": "u", "SMTP_PASS": "p", "REPORT_TO": "me@x.com",
+                   "WATCH_STATE": f"{tmp}/s.json", "GITHUB_STEP_SUMMARY": f"{tmp}/sum.md"}
+
+            class Now(dt.datetime):
+                @classmethod
+                def now(cls, tz=None): return dt.datetime(2026, 11, 30, 15, 10, tzinfo=tz)
+            with mock.patch.dict("os.environ", env), mock.patch.object(watch, "NaverAds", lambda *a, **k: api), \
+                    mock.patch.object(watch, "Dashboard", D), mock.patch.object(watch, "Mailer", M), \
+                    mock.patch.object(watch.dt, "datetime", Now), mock.patch("builtins.print"):
+                with self.assertRaises(SystemExit) as cm:          # 메일 실패 → 실행을 실패로 (조용히 성공 아님)
+                    watch.main()
+                self.assertIn("문제", str(cm.exception.code))
+                self.assertNotIn("111:spike", Path(f"{tmp}/s.json").read_text())   # 못 보낸 알림은 '보냄'으로 적지 않음
+                self.assertIn("못 보냄", Path(f"{tmp}/sum.md").read_text())
+                fail[0] = False
+                watch.main()                                       # 다음 시간: 다시 보냄
+                watch.main()                                       # 그다음: 이미 보냄
+        self.assertEqual(len(sent), 1)
+        self.assertIn("긴급 알림", sent[0])
+
+    def test_watch_fails_when_most_clients_cannot_be_checked(self):
+        import tempfile
+        import watch
+
+        class D:
+            url = "https://site"
+            def __init__(self, *a): pass
+            def sync_clients(self, c, *_a, **_k):
+                return {"clients": {"111": {"managed": True, "token": "t", "name": "샵"}}}
+
+        class Broken(FakeAPI):
+            def campaigns(self, cid):
+                raise RuntimeError("down")
+        with tempfile.TemporaryDirectory() as tmp:
+            env = {"NAVER_API_KEY": "k", "NAVER_SECRET_KEY": "s", "NAVER_CUSTOMER_ID": "1", "DASHBOARD_URL": "u",
+                   "DASHBOARD_TOKEN": "t", "SMTP_USER": "u", "SMTP_PASS": "p", "WATCH_STATE": f"{tmp}/s.json"}
+            with mock.patch.dict("os.environ", env), mock.patch.object(watch, "NaverAds", lambda *a, **k: Broken()), \
+                    mock.patch.object(watch, "Dashboard", D), mock.patch("builtins.print"):
+                with self.assertRaises(SystemExit) as cm:
+                    watch.main()
+        self.assertIn("1곳 중 1곳", str(cm.exception.code))
+
+    def test_summarize_fails_when_result_mail_fails(self):
+        import smtplib
+        import tempfile
+        import run
+
+        class M:
+            def __init__(self, *a): pass
+            def send(self, *a): raise smtplib.SMTPDataError(550, b"limit")
+            def close(self): pass
+        with tempfile.TemporaryDirectory() as d:
+            Path(d, "ads-summary-0.txt").write_text("묶음 1/1, 3곳")
+            env = {"MODE": "send", "REPORT_TO": "me@x.com", "SMTP_USER": "u", "SMTP_PASS": "p", "SHARDS": "1"}
+            with mock.patch.dict(os.environ, env), mock.patch.object(run, "Mailer", M), mock.patch("builtins.print"):
+                with self.assertRaises(SystemExit):
+                    run.summarize(d)
+
+    def run_(self, i, created, status="completed", conclusion="success"):
+        return {"id": i, "created_at": created, "status": status, "conclusion": conclusion}
+
+    def test_health_report_checks(self):
+        import health
+        now = dt.datetime(2026, 12, 12, 10, 40, tzinfo=health.KST)
+        ok_jobs = [{"name": "plan", "conclusion": "success"}, {"name": "report (0)", "conclusion": "success"},
+                   {"name": "report (1)", "conclusion": "success"}, {"name": "finish", "conclusion": "success"}]
+        jobs = {1: ok_jobs}
+        today = [self.run_(1, "2026-12-11T23:00:12Z")]
+        self.assertEqual(health.report_problems(now, today, jobs.get), {})
+        # 어제 것만 있음 → 오늘 안 돎
+        self.assertIn("report_missing", health.report_problems(now, [self.run_(0, "2026-12-10T23:00:00Z")], lambda i: ok_jobs))
+        # 점검(check)만 돌고 리포트 작업은 건너뜀 → 안 돈 것
+        chk = [{"name": "check", "conclusion": "success"}, {"name": "report", "conclusion": "skipped"}]
+        self.assertIn("report_missing", health.report_problems(now, today, lambda i: chk))
+        # 아직 도는 중이면 기다림
+        self.assertEqual(health.report_problems(now, [self.run_(1, "2026-12-11T23:00:12Z", "in_progress", None)],
+                                                lambda i: []), {})
+        # 묶음 하나 실패 · 결과 메일 실패
+        bad = [{"name": "report (0)", "conclusion": "failure"}, {"name": "report (1)", "conclusion": "success"},
+               {"name": "finish", "conclusion": "failure"}]
+        p = health.report_problems(now, today, lambda i: bad)
+        self.assertIn("2개 중 1개", p["report_failed"])
+        self.assertIn("finish_failed", p)
+        # 9시 예비 실행이 실패한 묶음을 다시 해 성공 → 최신 실행 기준으로 문제 없음
+        jobs = {1: bad[:2], 2: ok_jobs}
+        later = [self.run_(1, "2026-12-11T23:00:12Z", conclusion="failure"), self.run_(2, "2026-12-12T00:30:00Z")]
+        self.assertNotIn("report_failed", health.report_problems(now, later, jobs.get))
+        # 8시 실행이 끝나기 전(9시)엔 판단하지 않음
+        self.assertEqual(health.report_problems(dt.datetime(2026, 12, 12, 9, 0, tzinfo=health.KST), [], jobs.get), {})
+
+    def test_health_watch_checks(self):
+        import health
+        now = dt.datetime(2026, 12, 12, 18, 40, tzinfo=health.KST)
+        hourly = [self.run_(i, f"2026-12-12T0{i}:10:10Z") for i in range(0, 10)]     # 09:10 ~ 18:10 KST
+        self.assertEqual(health.watch_problems(now, hourly), {})
+        p = health.watch_problems(now, hourly[:5])                                   # 마지막이 13:10 KST
+        self.assertIn("5시간째", p["watch_gap"])
+        self.assertIn("24시간 넘게", health.watch_problems(now, [])["watch_gap"])
+        hourly[3]["conclusion"] = "failure"
+        self.assertIn("1번 실패", health.watch_problems(now, hourly)["watch_failed"])
+
+
 class EffectivenessTest(unittest.TestCase):
     """승인형 적용에 필요한 번호, 전환 추적 점검, 성과 증명, 기준값 자동 조정."""
 

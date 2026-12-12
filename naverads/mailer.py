@@ -219,6 +219,18 @@ def message(to_addr: str, subject: str, html_body: str, text_body: str) -> Email
     return msg
 
 
+def temporary(e: BaseException) -> bool:
+    """다시 보내 볼 만한 오류: 연결 끊김 · 네트워크 오류 · 메일 서버의 4xx('잠시 뒤 다시').
+    받는 주소 거절 · 로그인 실패 · 5xx(하루 한도 초과 등)는 다시 해도 같음."""
+    if isinstance(e, smtplib.SMTPServerDisconnected):
+        return True
+    if isinstance(e, smtplib.SMTPResponseException):
+        return 400 <= (e.smtp_code or 0) < 500
+    if isinstance(e, smtplib.SMTPException):
+        return False
+    return isinstance(e, OSError)
+
+
 class Mailer:
     def __init__(self, user: str, password: str):
         self.user, self.password = user, password
@@ -235,12 +247,19 @@ class Mailer:
                     raise
                 time.sleep(5 * (attempt + 1))
 
-    def send(self, msg: EmailMessage, to_addrs: list[str]):
+    def send(self, msg: EmailMessage, to_addrs: list[str], retry_wait: float = 20):
+        """보내기. 연결이 끊기거나 메일 서버가 '잠시 뒤 다시'(4xx)라고 하면 다시 접속해 한 번 더.
+        2026-12-08 ~ 09 메일 서버가 거절(SMTPDataError)해 긴급 알림 · 결과 메일이 한 번에 사라졌음.
+        영구 거절(5xx, 하루 발송 한도 등)은 다시 해도 같으므로 바로 밖으로 알림 (부른 쪽이 기록 · 재시도)."""
         if not self.smtp:
             self._connect()
         try:
             self.smtp.send_message(msg, from_addr=FROM_ADDR, to_addrs=to_addrs)
-        except smtplib.SMTPServerDisconnected:
+        except OSError as e:                      # smtplib 오류도 모두 OSError
+            if not temporary(e):
+                raise
+            self.close()
+            time.sleep(retry_wait)
             self._connect()
             self.smtp.send_message(msg, from_addr=FROM_ADDR, to_addrs=to_addrs)
 
@@ -250,3 +269,4 @@ class Mailer:
                 self.smtp.quit()
             except Exception:
                 pass
+            self.smtp = None
