@@ -1,0 +1,64 @@
+name: 네이버 광고 자동화 상태 점검 (하루 두 번)
+
+# 아침 리포트 · 1시간 점검(긴급 알림)이 실제로 돌았는지 GitHub 실행 기록으로 확인하고, 문제가 있을 때만 대표님(REPORT_TO)께 메일.
+# 홈페이지 · 네이버에 접속하지 않고 광고 설정도 바꾸지 않음. 메일까지 못 보내면 이 실행이 실패로 끝나 GitHub 실패 메일이 감.
+on:
+  schedule:
+    - cron: "40 1 * * *"   # 한국시간 10:40
+    - cron: "40 9 * * *"   # 한국시간 18:40
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: write   # 실행 기록 읽기 + 같은 문제 하루 1회 기록(캐시) + 60일 무활동 시 예약 꺼짐 방지
+
+concurrency:
+  group: naver-ads-health
+  cancel-in-progress: false
+
+jobs:
+  health:
+    if: github.repository == 'tobe2111/revate'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: 오늘 날짜(한국시간)
+        id: day
+        run: echo "date=$(TZ=Asia/Seoul date +%F)" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: naverads
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: 오늘 이미 알린 문제 불러오기
+        uses: actions/cache/restore@v4
+        with:
+          path: .health-state.json
+          key: naver-ads-health-${{ steps.day.outputs.date }}-${{ github.run_id }}
+          restore-keys: naver-ads-health-${{ steps.day.outputs.date }}-
+
+      - name: 점검
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SMTP_USER: ${{ secrets.SMTP_USER }}
+          SMTP_PASS: ${{ secrets.SMTP_PASS }}
+          REPORT_TO: ${{ secrets.REPORT_TO }}
+          HEALTH_STATE: .health-state.json
+        run: python naverads/health.py
+
+      - name: 알린 문제 기록 저장
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: .health-state.json
+          key: naver-ads-health-${{ steps.day.outputs.date }}-${{ github.run_id }}
+
+      - name: 예약 유지 (60일 무활동 꺼짐 방지)
+        if: always() && github.event_name == 'schedule'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh api -X PUT "repos/${{ github.repository }}/actions/workflows/naver-ads-health.yml/enable" || true

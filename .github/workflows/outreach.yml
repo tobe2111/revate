@@ -1,21 +1,16 @@
 name: 제휴 제안 메일 자동 발송
 
 on:
-  schedule:
-    # GitHub 예약은 가끔 늦거나 건너뛰므로 3번 걸어 둠.
-    # 그날 먼저 성공한 1번만 실제로 보내고, 나머지는 "오늘 이미 보냄"으로 건너뜀.
-    # 평일(한국 월~금)만. UTC 기준이라 08:50 은 전날(일~목) 23:50.
-    - cron: "50 23 * * 0-4"   # 한국시간 08:50
-    - cron: "35 0 * * 1-5"    # 한국시간 09:35 (예비)
-    - cron: "35 1 * * 1-5"    # 한국시간 10:35 (예비)
+  # 매일 오전 8시 30분(한국시간) 구글 Apps Script(triggerDailySend)가 mode=auto 로 실행합니다.
+  # GitHub 예약 실행은 이 저장소에서 몇 시간~하루씩 늦게 돌아(예: 다음 날 새벽 2시) 껐습니다.
   workflow_dispatch:
     inputs:
       mode:
-        description: "send = 실제 발송 / dry-run = 대상만 확인 / test = 보고 주소로 3통(서버 확인용)"
+        description: "send = 실제 발송 / dry-run = 대상만 확인 / test = 보고 주소로 3통(서버 확인용) / seed = SEED_TO 주소들로 시험 발송(받은편지함·스팸 위치 확인) / auto = 매일 자동 발송(구글 Apps Script 가 오전 8시 30분에 부름)"
         required: true
         default: dry-run
         type: choice
-        options: [dry-run, test, send]
+        options: [dry-run, test, seed, send, auto]
 
 permissions:
   contents: read
@@ -27,11 +22,14 @@ concurrency:
 
 jobs:
   send:
-    if: github.repository == 'tobe2111/revate'
+    # 12/9 대표님 요청으로 자동발송 전면 중단 (첫 메일·후속 메일 모두).
+    # 다시 켜려면 아래 줄을 if: github.repository == 'tobe2111/revate' 로 되돌리세요.
+    if: false
     runs-on: ubuntu-latest
     timeout-minutes: 300
     env:
-      MODE: ${{ github.event_name == 'schedule' && 'send' || inputs.mode }}
+      # auto = 구글 Apps Script 가 매일 오전 8시 30분에 깨움. 예약 실행과 똑같이 취급(주말·쉬는 날 건너뜀, 하루 1번)
+      MODE: ${{ (github.event_name == 'schedule' || inputs.mode == 'auto') && 'send' || inputs.mode }}
     steps:
       - name: 오늘 날짜(한국시간)
         id: day
@@ -60,18 +58,44 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: 발송 실행
+      - name: 발송 실행 (1번 계정 · 구글 jiwon@ur-team.com)
         id: run
         if: steps.done.outputs.cache-hit != 'true'
         env:
-          TRIGGER: ${{ github.event_name }}
+          TRIGGER: ${{ (github.event_name == 'schedule' || inputs.mode == 'auto') && 'schedule' || github.event_name }}
           DAILY_LIMIT: ${{ vars.DAILY_LIMIT }}
+          WARMUP_START: ${{ vars.WARMUP_START }}
+          SAFETY_OFF: ${{ vars.SAFETY_OFF }}
           SHEET_API_URL: ${{ secrets.SHEET_API_URL }}
           SHEET_API_TOKEN: ${{ secrets.SHEET_API_TOKEN }}
+          SEND_WINDOW_MIN: "150"
           SMTP_USER: ${{ secrets.SMTP_USER }}
           SMTP_PASS: ${{ secrets.SMTP_PASS }}
           REPORT_TO: ${{ secrets.REPORT_TO }}
+          SEED_TO: ${{ secrets.SEED_TO }}
         run: python outreach/send.py
+
+      # 2번 계정(Daum 스마트워크 · urdeal.kr). Secrets 에 SMTP_USER_2 / SMTP_PASS_2 가 있을 때만 실행.
+      # 1번 계정이 대상을 시트에 기록한 뒤 돌아서 같은 업체에 두 번 가지 않음.
+      - name: 발송 실행 (2번 계정 · Daum)
+        id: run2
+        if: always() && steps.done.outputs.cache-hit != 'true'
+        env:
+          TRIGGER: ${{ (github.event_name == 'schedule' || inputs.mode == 'auto') && 'schedule' || github.event_name }}
+          DAILY_LIMIT: ${{ vars.DAILY_LIMIT_2 }}
+          WARMUP_START: ${{ vars.WARMUP_START_2 }}
+          SAFETY_OFF: ${{ vars.SAFETY_OFF }}
+          SHEET_API_URL: ${{ secrets.SHEET_API_URL }}
+          SHEET_API_TOKEN: ${{ secrets.SHEET_API_TOKEN }}
+          SEND_WINDOW_MIN: "90"
+          SMTP_USER: ${{ secrets.SMTP_USER_2 }}
+          SMTP_PASS: ${{ secrets.SMTP_PASS_2 }}
+          SMTP_FROM: ${{ secrets.SMTP_FROM_2 }}   # 보내는 메일 주소(예: jiwon@urdeal.kr). SMTP_USER_2 는 Daum 접속 아이디
+          REPORT_TO: ${{ secrets.REPORT_TO }}
+          SEED_TO: ${{ secrets.SEED_TO }}
+        run: |
+          if [ -z "$SMTP_USER" ]; then echo "2번 계정 설정 없음 → 건너뜀"; exit 0; fi
+          python outreach/send.py
 
       - name: 오늘 보냄 표시
         if: env.MODE == 'send' && steps.run.outcome == 'success'

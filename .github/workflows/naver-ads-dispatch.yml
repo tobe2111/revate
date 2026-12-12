@@ -1,8 +1,8 @@
-name: 네이버 광고 — 콘솔 '지금 실행' 확인
+name: 네이버 광고, 콘솔 '지금 실행' 확인
 
 # 홈페이지 운영사 콘솔(광고 리포트)에서 '지금 실행'을 누르면, 10분마다 이 작업이 그 요청을 가져가
 # 매일 실행(naver-ads-report.yml)을 그 종류(점검 · 시험 + 학습)로 시작합니다. GitHub 에 들어가지 않아도 되게.
-# 실제 고객 발송(send)은 여기서 시작하지 않습니다 — 매일 아침 예약 실행만 보냅니다.
+# 실제 실행(send)은 운영사가 콘솔에서 '광고를 실제로 바꿉니다' 칸을 체크하고 고른 것만 (오늘 이미 받은 고객은 건너뜀).
 on:
   schedule:
     - cron: "*/10 * * * *"
@@ -32,13 +32,15 @@ jobs:
           if [ -z "$DASHBOARD_URL" ] || [ -z "$DASHBOARD_TOKEN" ]; then echo "연동 키가 없어 건너뜀"; exit 0; fi
           URL="${DASHBOARD_URL%/}/ads/api/run-request"
           body=$(curl -fsS --max-time 20 -H "Authorization: Bearer $DASHBOARD_TOKEN" -H "User-Agent: ads-report-bot" "$URL") || { echo "홈페이지에 묻지 못함"; exit 0; }
-          read -r MODE LEARN AT < <(python3 -c 'import json,sys
+          read -r MODE LEARN ONLY AT < <(python3 -c 'import json,sys,re
           r=(json.loads(sys.argv[1]) or {}).get("request") or {}
-          m=r.get("mode") if r.get("mode") in ("check","test") else ""
-          print(m or "-", "true" if r.get("learn") and m=="test" else "false", json.dumps(str(r.get("at",""))))' "$body")
+          m=r.get("mode") if r.get("mode") in ("check","test","send") else ""
+          o=",".join(x for x in str(r.get("only","")).split(",") if re.fullmatch(r"[0-9]{3,20}", x))
+          print(m or "-", "true" if r.get("learn") and m=="test" else "false", o or "-", json.dumps(str(r.get("at",""))))' "$body")
           if [ "$MODE" = "-" ]; then echo "기다리는 요청 없음"; exit 0; fi
+          if [ "$ONLY" = "-" ]; then ONLY=""; fi
           gh api -X POST "repos/$REPO/actions/workflows/naver-ads-report.yml/dispatches" \
-            -f ref=main -f "inputs[mode]=$MODE" -f "inputs[learn]=$LEARN"
+            -f ref=main -f "inputs[mode]=$MODE" -f "inputs[learn]=$LEARN" -f "inputs[only]=$ONLY"
           curl -fsS --max-time 20 -X POST -H "Authorization: Bearer $DASHBOARD_TOKEN" -H "User-Agent: ads-report-bot" \
             -H "Content-Type: application/json" -d "{\"at\":$AT}" "$URL" > /dev/null
           echo "시작함: $MODE (학습 $LEARN)" | tee -a "$GITHUB_STEP_SUMMARY"

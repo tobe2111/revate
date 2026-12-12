@@ -319,7 +319,7 @@ class AnalyzeTest(unittest.TestCase):
 
     def test_zero_sales_needs_evidence_before_off(self):
         s = Settings(margin=25)
-        # 그룹 평균 구매율 1% — 클릭 100번에 구매 0 은 우연일 수 있음(기대 1건) → 그렇다고 적음
+        # 그룹 평균 구매율 1%, 클릭 100번에 구매 0 은 우연일 수 있음(기대 1건) → 그렇다고 적음
         good = Item(id="g", name="g", level="keyword", campaign="c", adgroup="a", clk=2000, cost=200000, sales=2000000, conv=20)
         few = Item(id="f", name="f", level="keyword", campaign="c", adgroup="a", clk=100, cost=10000, sales=0, conv=0)
         analyze([good, few], s)
@@ -366,6 +366,23 @@ class ReportTest(unittest.TestCase):
         self.assertEqual(kws, ["텀블러선물", "스텐텀블러"])
         self.assertEqual(self.rep["suggestions"][1]["monthly"], 2005)
 
+    def test_no_margin_hides_provisional_profit(self):
+        from mailer import build_text
+        from run import alimtalk_lines
+        import copy
+        rep = copy.deepcopy(self.rep)
+        rep["mode"] = "profit"
+        rep["settings"]["marginConfirmed"] = False
+        html = build_html(rep, "https://x/r/tok", ["a"])
+        self.assertIn("마진율 입력 전", html)
+        self.assertIn("숫자 하나만 넣으면", html)
+        self.assertNotIn("실제 남은 돈", html)
+        self.assertNotIn("손해 중인 광고비", html)
+        self.assertNotIn("실제 남은 돈", build_text(rep, "https://x", ["a"]))
+        self.assertIn("구매 매출", " ".join(alimtalk_lines(rep, ["a"])))
+        rep["settings"]["marginConfirmed"] = True
+        self.assertIn("실제 남은 돈", build_html(rep, "https://x/r/tok", ["a"]))
+
     def test_report_is_json_and_mail_renders(self):
         json.dumps(self.rep, ensure_ascii=False)
         html = build_html(self.rep, "https://x/r/tok", ["첫 줄 <b>", "둘째"])
@@ -388,7 +405,7 @@ class EfficiencyModeTest(unittest.TestCase):
         res = analyze(items, s)
         self.assertEqual(res["mode"], "efficiency")
         v = {it.id: it.verdict for it in res["items"]}
-        self.assertEqual(v, {"a": "감액", "b": "유지", "c": "감액", "d": "판단 보류"})
+        self.assertEqual(v, {"a": "감액", "b": "증액", "c": "감액", "d": "판단 보류"})   # b: 클릭률 2.5배 · 싼 클릭 → 증액 (홈페이지가 줄인 만큼만)
         self.assertNotIn("중단 검토", v.values())
         self.assertEqual(res["lossCost"], 0)
         self.assertTrue(all(it.profit == 0 for it in res["items"]))
@@ -396,9 +413,13 @@ class EfficiencyModeTest(unittest.TestCase):
         self.assertIn("전환 추적", text)
         self.assertNotIn("손해", text)
 
-    def test_with_conversion_stays_profit_mode(self):
-        res = analyze([Item(id="a", name="a", level="keyword", clk=50, cost=1000, conv=1, sales=0)], Settings())
-        self.assertEqual(res["mode"], "profit")
+    def test_conversions_without_sales_amount_use_efficiency(self):
+        """전환 건수만 있고 매출 금액이 0이면 이익을 못 잼, 예전엔 이익 기준으로 판단해 모든 키워드가 '중단 검토'가 됐음."""
+        items = [Item(id=str(i), name=str(i), level="keyword", clk=100, cost=50000, conv=5, sales=0) for i in range(5)]
+        res = analyze(items, Settings())
+        self.assertEqual(res["mode"], "efficiency")
+        self.assertFalse(any(it.verdict == "중단 검토" for it in items))
+        self.assertEqual(analyze([Item(id="a", name="a", level="keyword", clk=50, cost=1000, conv=1, sales=30000)], Settings())["mode"], "profit")
 
 
 class AlertTest(unittest.TestCase):
@@ -518,6 +539,22 @@ class FrequencyMonthlyTest(unittest.TestCase):
         with mock.patch.dict("os.environ", {"MONTH": "2026-10"}):
             self.assertEqual(run.monthly_target(dt.date(2026, 12, 2)), (2026, 10))
 
+    def test_monthly_proof_vs_before_service(self):
+        """월간 보고서 첫 줄, 서비스 시작 전 30일 vs 그 달 (하루 평균, 네이버 표시 기준)."""
+        from collect import build_monthly, proof_lines
+        from mailer import build_monthly_html
+        rep = build_monthly(FakeAPI(), {"id": "1", "name": "샵"}, Settings(), 2026, 2, started_at="2026-01-10")
+        self.assertEqual(rep["baseline"]["since"], "2025-12-11")   # 시작 전날까지 30일
+        self.assertNotIn("_campaign_ids", rep)
+        self.assertTrue(rep["proof"][0].startswith("클릭 1번 비용"))
+        self.assertIn("유어팀 운영 전과 비교", build_monthly_html(rep, "https://x"))
+        late = build_monthly(FakeAPI(), {"id": "1", "name": "샵"}, Settings(), 2026, 2, started_at="2026-02-10")
+        self.assertNotIn("proof", late)                                       # 그 달 안에 시작했으면 비교 안 함
+        lines = proof_lines({"mode": "efficiency", "baseline": {"perDay": {"cost": 50000, "clk": 50}},
+                             "recentPerDay": {"cost": 48000, "clk": 60}})
+        self.assertEqual(lines, ["클릭 1번 비용 1,000원 → 800원 (20% 낮아짐)", "같은 광고비로 받는 클릭 약 25% 더",
+                                 "하루 클릭 50번 → 60번 (20% 늘어남)"])
+
     def test_monthly_report(self):
         from collect import build_monthly
         api = FakeAPI()
@@ -542,11 +579,47 @@ class FrequencyMonthlyTest(unittest.TestCase):
         self.assertIn("지난주와 비교", build_html(rep, "https://x", ["a"], "weekly"))
         self.assertNotIn("지난주와 비교", build_html(rep, "https://x", ["a"]))
 
+    def test_no_email_when_sent_mark_cannot_be_saved(self):
+        """'오늘 보냄'을 못 남기면 메일을 보내지 않음, 보낸 뒤 기록이 실패해 예비 실행이 같은 메일을 또 보내던 것."""
+        import run
+        from unittest import mock
+        sent = []
+
+        class FakeDash:
+            url = "https://site"
+            def __init__(self, *a): pass
+            def sync_clients(self, clients, *_a, **_k):
+                return {"added": 0, "clients": {"111": {"enabled": True, "email": "a@b.c", "token": "tok", "margin": 25}}}
+            def put_report(self, cid, rep): pass
+            def put_monthly(self, cid, m, rep): pass
+            def mark_sent(self, cid, day): raise RuntimeError("down")
+
+        class FakeMailer:
+            def __init__(self, *a): pass
+            def send(self, msg, to): sent.append(msg["Subject"])
+            def close(self): pass
+        envs = {"MODE": "send", "NAVER_API_KEY": "k", "NAVER_SECRET_KEY": "s", "NAVER_CUSTOMER_ID": "1",
+                "DASHBOARD_URL": "u", "DASHBOARD_TOKEN": "t", "SMTP_USER": "u", "SMTP_PASS": "p",
+                "REPORT_TO": "", "MONTH": "", "MONTHLY": "", "ONLY": "", "ANTHROPIC_API_KEY": ""}
+
+        class Wed(dt.datetime):
+            @classmethod
+            def now(cls, tz=None): return dt.datetime(2026, 12, 2, 7, 20, tzinfo=tz)
+        with mock.patch.dict("os.environ", envs), mock.patch.object(run, "NaverAds", lambda *a, **k: FakeAPI()), \
+                mock.patch.object(run, "Dashboard", FakeDash), mock.patch.object(run, "Mailer", FakeMailer), \
+                mock.patch.object(run.dt, "datetime", Wed), mock.patch.object(run.time, "sleep", lambda s: None), \
+                mock.patch("builtins.print"):
+            try:
+                run.main()
+            except SystemExit:
+                pass
+        self.assertEqual([x for x in sent if "님 ·" in x], [])            # 고객 메일은 한 통도 안 나감
+
     def test_full_run_with_monthly(self):
         """실행 전체: 주기·월말 보고서가 업로드·메일까지 이어지는지 (가짜 네이버·홈페이지·메일)."""
         import run
         from unittest import mock
-        puts, sent = [], []
+        puts, sent, marks = [], [], []
 
         class FakeDash:
             url = "https://site"
@@ -556,6 +629,7 @@ class FrequencyMonthlyTest(unittest.TestCase):
                                                          "frequency": "weekly", "margin": 25}}}
             def put_report(self, cid, rep): puts.append(("daily", cid))
             def put_monthly(self, cid, m, rep): puts.append(("monthly", cid, m))
+            def mark_sent(self, cid, day): marks.append((cid, day, len(sent)))
 
         class FakeMailer:
             def __init__(self, *a): pass
@@ -578,6 +652,7 @@ class FrequencyMonthlyTest(unittest.TestCase):
         self.assertEqual(len(sent), 2)
         self.assertIn("확인 필요", sent[0])
         self.assertIn("2026년 11월", sent[1])
+        self.assertEqual(marks, [("111", "2026-12-01", 0)])         # '오늘 보냄'은 메일을 보내기 전에 (보낸 메일 0통일 때)
 
 
 class InsightsTest(unittest.TestCase):
@@ -627,7 +702,7 @@ class InsightsTest(unittest.TestCase):
             rep = build_report(FakeAPI(), {"id": "1", "name": "샵"}, Settings(margin=25), dt.date(2026, 11, 30), use_ai=True)
         self.assertNotIn("텀블러 무료 나눔", seen["terms"])           # 규칙으로 이미 잡은 건 AI 에 안 보냄
         got = {n["term"]: n for n in rep["negativeKeywords"]}
-        self.assertEqual(got["유어팀 텀블러"]["kind"], "ai")              # 자동 등록(junk) 아님 — 사람이 확인
+        self.assertEqual(got["유어팀 텀블러"]["kind"], "ai")              # 자동 등록(junk) 아님, 사람이 확인
         self.assertIn("정보만 찾는", got["유어팀 텀블러"]["reason"])
         self.assertNotIn("유어팀 텀블러", [p["term"] for p in rep.get("positiveKeywords", [])])
 
@@ -680,7 +755,7 @@ class InsightsTest(unittest.TestCase):
 
 
 class ChannelsTest(unittest.TestCase):
-    """메타·구글·스마트스토어 — 가짜 서버 응답으로 (실제 키 없이)."""
+    """메타·구글·스마트스토어, 가짜 서버 응답으로 (실제 키 없이)."""
 
     def opener(self, routes):
         seen = self.seen = []
@@ -833,7 +908,7 @@ class ConversionBasisTest(unittest.TestCase):
         self.assertEqual((good["conv"], good["sales"]), (20, 900000))       # 회원가입 5건은 빠짐
         self.assertEqual(api.report_days["AD_CONVERSION_DETAIL"][0], "2026-11-02")
         self.assertEqual(api.report_days["AD_CONVERSION_DETAIL"][-1], "2026-11-29")
-        self.assertEqual(api.report_days["EXPKEYWORD"], ["2026-11-29", "2026-11-28", "2026-11-27"])
+        self.assertEqual(api.report_days["EXPKEYWORD"], [f"2026-11-{d}" for d in range(29, 22, -1)])   # 최근 7일
 
     def test_direct_purchase_only(self):
         _, rep = self.rep("purchase_direct")
@@ -969,7 +1044,7 @@ class OptimizeTest(unittest.TestCase):
         from insights import hour_blocks, segment_insights
         s = Settings(margin=40, vat=False)
         rows = []
-        for h in range(24):      # 한 시간은 광고비의 약 4% — 혼자서는 8% 기준을 못 넘음
+        for h in range(24):      # 한 시간은 광고비의 약 4%, 혼자서는 8% 기준을 못 넘음
             night = h < 4
             rows.append({"key": f"{h:02d}", "cost": 10000, "clk": 20, "conv": 0 if night else 2,
                          "sales": 0 if night else 60000})
@@ -1016,7 +1091,7 @@ class OptimizeTest(unittest.TestCase):
         names = {"g1": ("c", "침대"), "g2": ("c", "중고침대")}
         def kw(name, gid, verdict, cost):
             return {"name": name, "level": "keyword", "adgroup": names[gid][1], "adgroupId": gid, "verdict": verdict, "cost": cost}
-        # g1: 광고비 대부분이 잘 되는 키워드 — 감액 키워드 하나 있다고 '나쁜 그룹'이 아님
+        # g1: 광고비 대부분이 잘 되는 키워드, 감액 키워드 하나 있다고 '나쁜 그룹'이 아님
         items = [kw("원목침대", "g1", "증액", 90000), kw("철제침대", "g1", "감액", 10000),
                  kw("중고침대", "g2", "감액", 50000), kw("침대매트", "g2", "중단 검토", 50000)]
         terms = [{"adgroup": "g1", "term": "침대 프레임 추천", "imp": 100, "clk": 5, "cost": 3000},
@@ -1051,7 +1126,7 @@ class OptimizeTest(unittest.TestCase):
     def test_silent_keywords(self):
         from optimize import silent_audit
         kw = lambda i: Item(id=f"nkw-{i}", name=f"키워드{i}", level="keyword", adgroup="그룹")
-        self.assertEqual(silent_audit([kw(i) for i in range(4)]), [])        # 몇 개는 흔함 — 말하지 않음
+        self.assertEqual(silent_audit([kw(i) for i in range(4)]), [])        # 몇 개는 흔함, 말하지 않음
         out = silent_audit([kw(i) for i in range(7)])
         self.assertIn("7개", out[0]["title"])
         self.assertIn("키워드0", out[0]["detail"])
@@ -1345,6 +1420,55 @@ class WatchTest(unittest.TestCase):
         self.assertEqual([x["type"] for x in a], ["balance"])                 # 하루 24,000원의 절반 미만
         self.assertEqual(watch.check_client(self.api(5000, 5), "1", self.now(10)), [])
 
+    def hourly_api(self, hourly, today_clk=0, biz=1_000_000):
+        class Api(FakeAPI):
+            def stats_breakdown(self, cid, ids, since, until, breakdown, fields=None):
+                return hourly
+
+            def stats(self, cid, ids, since, until, fields=None, chunk=100):
+                if since == until == "2026-11-30":
+                    return {"cmp-1": {"salesAmt": 0, "clkCnt": today_clk}}
+                return super().stats(cid, ids, since, until)
+
+            def bizmoney(self, cid):
+                return biz
+        return Api()
+
+    def test_unreadable_hours_do_not_raise_stopped(self):
+        # 시간대를 못 읽으면 하루 전체 클릭이 0시로 모여 새벽 1시마다 '클릭 0' 알림이 같은 곳에 매일 가던 것
+        import watch
+        for keys in (["합계"], [""], ["0", "합계"]):
+            hourly = {k: {"salesAmt": 70000, "clkCnt": 500} for k in keys}
+            for h in (1, 3, 15):
+                a = watch.check_client(self.hourly_api(hourly), "1", self.now(h))
+                self.assertNotIn("stopped", [x["type"] for x in a], (keys, h))
+                self.assertNotIn("spike", [x["type"] for x in a], (keys, h))
+        a = watch.check_client(self.hourly_api({"합계": {"salesAmt": 70000, "clkCnt": 500}}, biz=1000), "1", self.now(15))
+        self.assertEqual([x["type"] for x in a], ["balance"])             # 잔액 점검은 시간대와 상관없이 그대로
+
+    def test_one_am_is_too_early_for_stopped(self):
+        # 0시에 평소 클릭이 많아도 1시엔 성과가 아직 안 쌓였을 수 있음 → 비교하지 않음, 2시부터 0시 몫과 비교
+        import watch
+        hourly = {f"{h:02d}": {"salesAmt": 70000, "clkCnt": 210} for h in range(24)}   # 시간당 평균 30클릭
+        self.assertEqual(watch.check_client(self.hourly_api(hourly), "1", self.now(1)), [])
+        a = watch.check_client(self.hourly_api(hourly), "1", self.now(2))
+        self.assertEqual([x["type"] for x in a], ["stopped"])
+        self.assertIn("평소 1시까지 클릭이 30번", a[0]["detail"])
+
+    def test_night_off_schedule_is_not_stopped(self):
+        # 밤(22시 ~ 다음 날 9시)에 광고를 꺼 두는 곳: 새벽엔 평소 클릭도 0이라 알림 없음, 낮에 0이면 알림
+        import watch
+        hourly = {str(h): {"salesAmt": 70000, "clkCnt": 210 if 9 <= h < 22 else 0} for h in range(24)}
+        for h in (1, 3, 7, 9):
+            self.assertEqual(watch.check_client(self.hourly_api(hourly), "1", self.now(h)), [], h)
+        a = watch.check_client(self.hourly_api(hourly), "1", self.now(11))
+        self.assertEqual([x["type"] for x in a], ["stopped"])
+
+    def test_hour_of(self):
+        import watch
+        self.assertEqual([watch.hour_of(k) for k in ("00", "7", " 13 ", "23시", "24", "합계", "", "-1", "1.5")],
+                         [0, 7, 13, 23, None, None, None, None, None])
+
     def test_dedupe_same_day(self):
         import tempfile
         from unittest import mock
@@ -1377,6 +1501,167 @@ class WatchTest(unittest.TestCase):
         self.assertEqual(len(sent), 2)                                        # 대표 1통 + 고객 1통, 두 번째는 안 보냄
         self.assertIn("긴급 알림", sent[0][0])
         self.assertEqual(sent[1][1], ["a@b.c"])
+
+
+class StabilityTest(unittest.TestCase):
+    """메일 서버 거절 · 실행 멈춤을 조용히 넘기지 않기 (2026-12-08 ~ 09 긴급 알림 · 결과 메일이 사라진 일)."""
+
+    def test_temporary_mail_errors(self):
+        import smtplib
+        from mailer import temporary
+        self.assertTrue(temporary(smtplib.SMTPDataError(451, b"try later")))
+        self.assertTrue(temporary(smtplib.SMTPServerDisconnected("x")))
+        self.assertTrue(temporary(TimeoutError()))
+        self.assertFalse(temporary(smtplib.SMTPDataError(550, b"daily limit")))
+        self.assertFalse(temporary(smtplib.SMTPAuthenticationError(535, b"bad")))
+        self.assertFalse(temporary(smtplib.SMTPRecipientsRefused({})))
+
+    def test_mailer_retries_once_on_temporary_error(self):
+        import smtplib
+        from mailer import Mailer, message
+        calls = []
+
+        class S:
+            def __init__(self, fail):
+                self.fail = fail
+            def send_message(self, *a, **k):
+                calls.append(1)
+                if self.fail:
+                    raise self.fail
+            def quit(self): pass
+
+        m = Mailer("u", "p")
+        servers = iter([S(smtplib.SMTPDataError(421, b"later")), S(None)])
+        with mock.patch.object(Mailer, "_connect", lambda self: setattr(self, "smtp", next(servers))):
+            m.send(message("a@b.c", "s", "<p>x</p>", "x"), ["a@b.c"], retry_wait=0)
+        self.assertEqual(len(calls), 2)
+        m2 = Mailer("u", "p")
+        with mock.patch.object(Mailer, "_connect", lambda self: setattr(self, "smtp", S(smtplib.SMTPDataError(550, b"no")))):
+            with self.assertRaises(smtplib.SMTPDataError):
+                m2.send(message("a@b.c", "s", "<p>x</p>", "x"), ["a@b.c"], retry_wait=0)
+
+    def test_watch_resends_alert_after_mail_failure(self):
+        import smtplib
+        import tempfile
+        import watch
+        sent, fail = [], [True]
+
+        class D:
+            url = "https://site"
+            def __init__(self, *a): pass
+            def sync_clients(self, c, *_a, **_k):
+                return {"clients": {"111": {"managed": True, "enabled": False, "token": "t", "name": "샵"}}}
+
+        class M:
+            def __init__(self, *a): pass
+            def send(self, msg, to):
+                if fail[0]:
+                    raise smtplib.SMTPDataError(550, b"limit")
+                sent.append(msg["Subject"])
+            def close(self): pass
+        api = WatchTest().api(40000, 10)
+        with tempfile.TemporaryDirectory() as tmp:
+            env = {"NAVER_API_KEY": "k", "NAVER_SECRET_KEY": "s", "NAVER_CUSTOMER_ID": "1", "DASHBOARD_URL": "u",
+                   "DASHBOARD_TOKEN": "t", "SMTP_USER": "u", "SMTP_PASS": "p", "REPORT_TO": "me@x.com",
+                   "WATCH_STATE": f"{tmp}/s.json", "GITHUB_STEP_SUMMARY": f"{tmp}/sum.md"}
+
+            class Now(dt.datetime):
+                @classmethod
+                def now(cls, tz=None): return dt.datetime(2026, 11, 30, 15, 10, tzinfo=tz)
+            with mock.patch.dict("os.environ", env), mock.patch.object(watch, "NaverAds", lambda *a, **k: api), \
+                    mock.patch.object(watch, "Dashboard", D), mock.patch.object(watch, "Mailer", M), \
+                    mock.patch.object(watch.dt, "datetime", Now), mock.patch("builtins.print"):
+                with self.assertRaises(SystemExit) as cm:          # 메일 실패 → 실행을 실패로 (조용히 성공 아님)
+                    watch.main()
+                self.assertIn("문제", str(cm.exception.code))
+                self.assertNotIn("111:spike", Path(f"{tmp}/s.json").read_text())   # 못 보낸 알림은 '보냄'으로 적지 않음
+                self.assertIn("못 보냄", Path(f"{tmp}/sum.md").read_text())
+                fail[0] = False
+                watch.main()                                       # 다음 시간: 다시 보냄
+                watch.main()                                       # 그다음: 이미 보냄
+        self.assertEqual(len(sent), 1)
+        self.assertIn("긴급 알림", sent[0])
+
+    def test_watch_fails_when_most_clients_cannot_be_checked(self):
+        import tempfile
+        import watch
+
+        class D:
+            url = "https://site"
+            def __init__(self, *a): pass
+            def sync_clients(self, c, *_a, **_k):
+                return {"clients": {"111": {"managed": True, "token": "t", "name": "샵"}}}
+
+        class Broken(FakeAPI):
+            def campaigns(self, cid):
+                raise RuntimeError("down")
+        with tempfile.TemporaryDirectory() as tmp:
+            env = {"NAVER_API_KEY": "k", "NAVER_SECRET_KEY": "s", "NAVER_CUSTOMER_ID": "1", "DASHBOARD_URL": "u",
+                   "DASHBOARD_TOKEN": "t", "SMTP_USER": "u", "SMTP_PASS": "p", "WATCH_STATE": f"{tmp}/s.json"}
+            with mock.patch.dict("os.environ", env), mock.patch.object(watch, "NaverAds", lambda *a, **k: Broken()), \
+                    mock.patch.object(watch, "Dashboard", D), mock.patch("builtins.print"):
+                with self.assertRaises(SystemExit) as cm:
+                    watch.main()
+        self.assertIn("1곳 중 1곳", str(cm.exception.code))
+
+    def test_summarize_fails_when_result_mail_fails(self):
+        import smtplib
+        import tempfile
+        import run
+
+        class M:
+            def __init__(self, *a): pass
+            def send(self, *a): raise smtplib.SMTPDataError(550, b"limit")
+            def close(self): pass
+        with tempfile.TemporaryDirectory() as d:
+            Path(d, "ads-summary-0.txt").write_text("묶음 1/1, 3곳")
+            env = {"MODE": "send", "REPORT_TO": "me@x.com", "SMTP_USER": "u", "SMTP_PASS": "p", "SHARDS": "1"}
+            with mock.patch.dict(os.environ, env), mock.patch.object(run, "Mailer", M), mock.patch("builtins.print"):
+                with self.assertRaises(SystemExit):
+                    run.summarize(d)
+
+    def run_(self, i, created, status="completed", conclusion="success"):
+        return {"id": i, "created_at": created, "status": status, "conclusion": conclusion}
+
+    def test_health_report_checks(self):
+        import health
+        now = dt.datetime(2026, 12, 12, 10, 40, tzinfo=health.KST)
+        ok_jobs = [{"name": "plan", "conclusion": "success"}, {"name": "report (0)", "conclusion": "success"},
+                   {"name": "report (1)", "conclusion": "success"}, {"name": "finish", "conclusion": "success"}]
+        jobs = {1: ok_jobs}
+        today = [self.run_(1, "2026-12-11T23:00:12Z")]
+        self.assertEqual(health.report_problems(now, today, jobs.get), {})
+        # 어제 것만 있음 → 오늘 안 돎
+        self.assertIn("report_missing", health.report_problems(now, [self.run_(0, "2026-12-10T23:00:00Z")], lambda i: ok_jobs))
+        # 점검(check)만 돌고 리포트 작업은 건너뜀 → 안 돈 것
+        chk = [{"name": "check", "conclusion": "success"}, {"name": "report", "conclusion": "skipped"}]
+        self.assertIn("report_missing", health.report_problems(now, today, lambda i: chk))
+        # 아직 도는 중이면 기다림
+        self.assertEqual(health.report_problems(now, [self.run_(1, "2026-12-11T23:00:12Z", "in_progress", None)],
+                                                lambda i: []), {})
+        # 묶음 하나 실패 · 결과 메일 실패
+        bad = [{"name": "report (0)", "conclusion": "failure"}, {"name": "report (1)", "conclusion": "success"},
+               {"name": "finish", "conclusion": "failure"}]
+        p = health.report_problems(now, today, lambda i: bad)
+        self.assertIn("2개 중 1개", p["report_failed"])
+        self.assertIn("finish_failed", p)
+        # 9시 예비 실행이 실패한 묶음을 다시 해 성공 → 최신 실행 기준으로 문제 없음
+        jobs = {1: bad[:2], 2: ok_jobs}
+        later = [self.run_(1, "2026-12-11T23:00:12Z", conclusion="failure"), self.run_(2, "2026-12-12T00:30:00Z")]
+        self.assertNotIn("report_failed", health.report_problems(now, later, jobs.get))
+        # 8시 실행이 끝나기 전(9시)엔 판단하지 않음
+        self.assertEqual(health.report_problems(dt.datetime(2026, 12, 12, 9, 0, tzinfo=health.KST), [], jobs.get), {})
+
+    def test_health_watch_checks(self):
+        import health
+        now = dt.datetime(2026, 12, 12, 18, 40, tzinfo=health.KST)
+        hourly = [self.run_(i, f"2026-12-12T0{i}:10:10Z") for i in range(0, 10)]     # 09:10 ~ 18:10 KST
+        self.assertEqual(health.watch_problems(now, hourly), {})
+        p = health.watch_problems(now, hourly[:5])                                   # 마지막이 13:10 KST
+        self.assertIn("5시간째", p["watch_gap"])
+        self.assertIn("24시간 넘게", health.watch_problems(now, [])["watch_gap"])
+        hourly[3]["conclusion"] = "failure"
+        self.assertIn("1번 실패", health.watch_problems(now, hourly)["watch_failed"])
 
 
 class EffectivenessTest(unittest.TestCase):
@@ -1441,6 +1726,43 @@ class EffectivenessTest(unittest.TestCase):
         self.assertEqual(assess(["http://old.example.com/"], False, opener)["status"], "missing")
         self.assertEqual(assess(["http://old.example.com/"], True, opener)["status"], "ok")
         self.assertEqual(assess([], True)["status"], "unknown")
+
+    def test_landing_contact_and_keyword_check(self):
+        """광고 페이지에 연락 수단(전화 · 폼 · 카톡)이 있는지, 광고 키워드 내용이 보이는지."""
+        from tracking import keyword_match, page_text
+        from setup_plan import setup_plan
+        pad = "<p>" + "가" * 2100 + "</p>"
+
+        class Resp(io.BytesIO):
+            status = 200
+            def __enter__(self): return self
+            def __exit__(self, *a): pass
+        pages = {"https://a.kr/": f'<h1>강남 피부과 상담</h1><a href="tel:0212345678">전화</a>{pad}'.encode(),
+                 "https://b.kr/": f'<h1>회사 소개</h1><form><input></form>{pad}'.encode(),
+                 "https://c.kr/": f'<h1>회사 소개</h1>{pad}'.encode(),
+                 "https://d.kr/": b'<div id="app"></div>'}                    # 스크립트로 그리는 페이지, 판단 안 함
+        opener = lambda req, timeout: Resp(pages[req.full_url])
+        kw = {u: ["강남피부과추천"] for u in pages}
+        r = assess(list(pages), kw, False, opener)
+        by = {p["url"]: p for p in r["pages"]}
+        self.assertEqual((by["https://a.kr/"]["contact"], by["https://a.kr/"]["keywordMatch"]), (["tel"], True))
+        self.assertEqual((by["https://b.kr/"]["contact"], by["https://b.kr/"]["keywordMatch"]), (["form"], False))
+        self.assertEqual(by["https://c.kr/"]["contact"], [])
+        self.assertNotIn("contact", by["https://d.kr/"])
+        self.assertEqual(r["landing"], {"checked": 4, "noContact": 1, "noTel": 1, "offTopic": 2})
+        self.assertTrue(keyword_match(page_text("<b>강남</b> 피부과"), "강남피부과추천"))
+        rows = setup_plan({"tracking": r, "client": {"name": "가게"}, "insights": []})["items"]
+        lp = next(x for x in rows if x["area"] == "광고 페이지")
+        self.assertEqual((lp["status"], lp["impact"]), ("todo", 5))
+        self.assertIn("연락 버튼이 없는 페이지 1곳", lp["title"])
+
+    def test_landing_order_puts_costly_pages_first(self):
+        from collect import landing_order
+        items = [Item(id="1", name="싼말", level="keyword", adgroup_id="g1", cost=100),
+                 Item(id="2", name="비싼말", level="keyword", adgroup_id="g2", cost=9000)]
+        order, kws = landing_order(["https://x/1", "https://x/2"], [("https://x/1", "g1"), ("https://x/2", "g2")], items)
+        self.assertEqual(order, ["https://x/2", "https://x/1"])
+        self.assertEqual(kws["https://x/2"], ["비싼말"])
 
     def test_baseline(self):
         from collect import add_baseline
@@ -1700,10 +2022,10 @@ class ConsultTest(unittest.TestCase):
             md = to_markdown(consult(self._csv(tmp, "r.csv", rows), 25))
         for line in md.splitlines():
             if line.startswith("| 침대"):
-                self.assertEqual(line.count("|"), 9)          # 8칸 표 — 칸이 밀리지 않음
+                self.assertEqual(line.count("|"), 9)          # 8칸 표, 칸이 밀리지 않음
 
     def test_fuzz_messy_reports_never_crash(self):
-        """제멋대로 생긴 보고서 150개 — 설명하는 오류(SystemExit)로 멈추거나 분석되거나, 둘 중 하나여야 함."""
+        """제멋대로 생긴 보고서 150개, 설명하는 오류(SystemExit)로 멈추거나 분석되거나, 둘 중 하나여야 함."""
         import random
         import tempfile
         from consult import combined_markdown, consult_many, md_to_html
@@ -1730,7 +2052,7 @@ class ConsultTest(unittest.TestCase):
                     pass
 
     def test_review_fixes(self):
-        """독립 검토에서 확인된 7가지 — 다시 생기지 않게."""
+        """독립 검토에서 확인된 7가지, 다시 생기지 않게."""
         import tempfile
         from consult import consult, find_header, COLS, GFA_COLS, to_markdown
         # 2. 네이버: 장바구니 열을 구매로 잡지 않음
@@ -1830,7 +2152,7 @@ class ConsultTest(unittest.TestCase):
             self.assertIn("숫자가 있는 줄", str(e.exception))
 
 class ReviewFix2Test(unittest.TestCase):
-    """매일 리포트 엔진 독립 검토에서 확인된 문제 — 다시 생기지 않게."""
+    """매일 리포트 엔진 독립 검토에서 확인된 문제, 다시 생기지 않게."""
 
     def test_bid_never_exceeds_30_percent_after_rounding(self):
         from analyze import bid_in_range
@@ -1864,7 +2186,7 @@ class ReviewFix2Test(unittest.TestCase):
 
 
 class ConnectionCheckTest(unittest.TestCase):
-    """키를 넣은 뒤 돌리는 연결 점검 — 아무것도 바꾸지 않고 ✅/❌ 와 고칠 방법을 알려줌."""
+    """키를 넣은 뒤 돌리는 연결 점검, 아무것도 바꾸지 않고 ✅/❌ 와 고칠 방법을 알려줌."""
     ENV = {"NAVER_API_KEY": "k", "NAVER_SECRET_KEY": "s", "NAVER_CUSTOMER_ID": "1"}
 
     def test_missing_settings_are_listed_with_how_to(self):
@@ -1982,11 +2304,28 @@ class AutopilotCallTest(unittest.TestCase):
                 return {"ok": True, "done": [] if again else [{"name": "x"}] * {"undo": 0, "bids": 3, "abtest": 1, "negatives": 2}.get(task, 0),
                         **({"remaining": 4} if task == "bids" else {})}
         line = run_autopilot(Dash(), "111")
-        self.assertEqual(calls, [f"/ads/api/autopilot/111/{t}" for t in ("undo", "bids", "bids", "abtest", "negatives", "copy", "expand", "budget")])
+        self.assertEqual(calls, [f"/ads/api/autopilot/111/{t}" for t in ("undo", "bids", "bids", "abtest", "negatives", "shift", "copy", "expand", "budget")])
         self.assertIn("입찰가 조정 3개", line)
         self.assertIn("제외 키워드 등록 2개", line)
         self.assertIn("4개는 다음 실행", line)
         self.assertNotIn("되돌림", line.split("(")[0].replace("되돌릴", ""))
+
+    def test_idle_bids_logs_why(self):
+        # 아무것도 안 바꾼 날, 판정 개수 · 이유가 실행 기록에 남아 '왜 빈손인지'를 바로 앎
+        import io, contextlib
+        from run import run_autopilot
+
+        class Dash:
+            def call(self, method, path, body=None):
+                if path.endswith("/bids"):
+                    return {"ok": True, "done": [], "planned": {"up": 0, "down": 0},
+                            "skipped": [{"name": "입찰가", "reason": "증액 · 감액 판정이 난 키워드가 없음 (모두 유지 · 판단 보류)"}]}
+                return {"ok": True, "done": []}
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            run_autopilot(Dash(), "1")
+        self.assertIn("판정 올림 0개 · 내림 0개", out.getvalue())
+        self.assertIn("판정이 난 키워드가 없음", out.getvalue())
 
     def test_bids_called_again_while_work_remains(self):
         from run import run_autopilot
@@ -2227,7 +2566,7 @@ class AgencyKeyFromDashboardTest(unittest.TestCase):
 
 
 class AiMarketingOpsTest(unittest.TestCase):
-    """AI 마케팅 운영 1~5 — AI 는 가짜로 바꿔 '우리 쪽 거르기 · 연결'만 확인."""
+    """AI 마케팅 운영 1~5, AI 는 가짜로 바꿔 '우리 쪽 거르기 · 연결'만 확인."""
 
     def test_1_ai_keywords_kept_only_with_search_volume(self):
         import collect
@@ -2252,6 +2591,56 @@ class AiMarketingOpsTest(unittest.TestCase):
         self.assertEqual([g["adgroupId"] for g in sent["groups"]], ["grp-1"])       # 잘 되는 그룹만 AI 에 보냄
         self.assertEqual([(k["term"], k["source"]) for k in out], [("원목침대퀸", "ai")])  # 검색수 없는 것 · 정보 탐색은 버림
         self.assertGreater(out[0]["monthly"], 1000)
+
+    def test_ai_keywords_use_naver_related_terms_without_profit(self):
+        """전환 추적이 없어 이익이 0 이어도 클릭 많은 그룹을 고르고, 네이버 연관 검색어를 AI 에 보여 줌."""
+        import collect
+        from unittest import mock
+        items = [Item(id="k1", name="강남피부과", level="keyword", adgroup="피부", adgroup_id="g-big", campaign="c",
+                      verdict="유지", clk=300, cost=90000),
+                 Item(id="k2", name="역삼피부과", level="keyword", adgroup="피부2", adgroup_id="g-small", campaign="c",
+                      verdict="유지", clk=10, cost=3000)]
+        calls = []
+
+        class Api:
+            def related_keywords(self, cid, hints):
+                calls.append(list(hints))
+                if hints == ["강남피부과"]:
+                    return [{"relKeyword": "강남피부과추천", "monthlyPcQcCnt": "800", "monthlyMobileQcCnt": "2,200", "compIdx": "중간"},
+                            {"relKeyword": "강남피부과", "monthlyPcQcCnt": "9000", "monthlyMobileQcCnt": "9000"},
+                            {"relKeyword": "피부과알바", "monthlyPcQcCnt": "< 10", "monthlyMobileQcCnt": "< 10"}]
+                return []
+        sent = {}
+
+        def fake(groups, existing, business=""):
+            sent["groups"] = groups
+            return [{"adgroupId": "g-big", "keyword": "강남피부과추천"}]
+        with mock.patch.object(collect, "AI_KW_GROUPS", 1), mock.patch.object(collect, "suggest_keywords", fake):
+            out = collect.ai_keywords(Api(), "1", items, [], "", {})
+        self.assertEqual([g["adgroupId"] for g in sent["groups"]], ["g-big"])          # 클릭 많은 그룹
+        self.assertEqual(sent["groups"][0]["네이버연관검색어"], [{"keyword": "강남피부과추천", "월검색수": 3000}])  # 등록된 것 · 검색 적은 것 뺌
+        self.assertEqual(calls, [["강남피부과"]])                                       # 연관 검색어에서 고른 건 다시 안 물어봄
+        self.assertEqual((out[0]["term"], out[0]["monthly"], out[0]["comp"]), ("강남피부과추천", 3000, "중간"))
+
+    def test_comment_payload_has_setting_material(self):
+        """AI 코멘트가 '무엇을 어떻게' 바꿀지 말할 재료, 데이터 충분도 · 점검표 할 일 · 비용 큰 키워드 · 후보 키워드."""
+        import ai
+        rep = {"mode": "efficiency", "period": {"days": 14}, "settings": {}, "breakEvenRoas": 3, "yesterday": {},
+               "totals": {"clk": 120, "cost": 50000}, "byVerdict": {}, "lossCost": 0, "saving": 0,
+               "items": [{"level": "keyword", "name": "꽃배달", "adgroup": "꽃", "cost": 40000, "clk": 80, "imp": 4000,
+                          "rank": 1.2, "bid": 700, "suggestedBid": 500, "verdict": "감액", "note": "1위 유지 비용 큼"},
+                         {"level": "keyword", "name": "꽃집", "adgroup": "꽃", "cost": 100, "clk": 1, "imp": 50, "verdict": "판단 보류"}],
+               "setupPlan": {"items": [{"area": "예산", "status": "todo", "title": "하루 예산이 없는 캠페인", "action": "예산 잡기"},
+                                       {"area": "x", "status": "ok", "title": "됨"}]},
+               "positiveKeywords": [{"term": "꽃배달당일", "adgroup": "꽃", "monthly": 900, "source": "ai"}],
+               "breakdown": {"device": [{"key": "PC", "cost": 10000, "clk": 20}]}}
+        p = ai._payload(rep)
+        self.assertEqual(p["데이터충분도"], {"기간일수": 14, "총클릭": 120, "판단된키워드수": 1, "판단보류키워드수": 1})
+        self.assertEqual([r["title"] for r in p["세팅점검표_할일"]], ["하루 예산이 없는 캠페인"])
+        top = p["광고비큰키워드"][0]
+        self.assertEqual((top["키워드"], top["클릭률%"], top["클릭당비용"], top["제안입찰가"]), ("꽃배달", 2.0, 500, 500))
+        self.assertEqual(p["새키워드후보"][0]["term"], "꽃배달당일")
+        self.assertEqual(p["기기별"], [{"key": "PC", "cost": 10000, "clk": 20}])
 
     def test_ai_keyword_filter_drops_unknown_groups_and_existing(self):
         import ai
@@ -2330,8 +2719,8 @@ class ShardTest(unittest.TestCase):
         from run import summarize
         with tempfile.TemporaryDirectory() as d:
             Path(d, "a").mkdir(); Path(d, "b").mkdir()
-            Path(d, "a", "ads-summary-0.txt").write_text("묶음 1/2 — 3곳")
-            Path(d, "b", "ads-summary-1.txt").write_text("묶음 2/2 — 2곳")
+            Path(d, "a", "ads-summary-0.txt").write_text("묶음 1/2, 3곳")
+            Path(d, "b", "ads-summary-1.txt").write_text("묶음 2/2, 2곳")
             buf = StringIO()
             with redirect_stdout(buf), mock.patch.dict(os.environ, {"MODE": "test", "REPORT_TO": ""}):
                 summarize(d)
@@ -2396,7 +2785,7 @@ class StickyControlAndSentTest(unittest.TestCase):
     def test_run_skips_clients_already_sent_today(self):
         src = Path(__file__).with_name("run.py").read_text()
         self.assertIn('conf.get("sentOn") == today.isoformat()', src)
-        self.assertIn("dash.mark_sent(client[\"id\"], today.isoformat())", src)
+        self.assertIn("mark_sent_safely(dash, client[\"id\"], today.isoformat())", src)
 
 
 class ThirdReviewFixesTest(unittest.TestCase):
@@ -2415,12 +2804,12 @@ class ThirdReviewFixesTest(unittest.TestCase):
         return buf.getvalue()
 
     def test_missing_shard_is_reported(self):
-        out = self._summ({"ads-summary-0.txt": "묶음 1/4 — 3곳", "ads-summary-1.txt": "묶음 2/4 — 2곳"}, "failure")
+        out = self._summ({"ads-summary-0.txt": "묶음 1/4, 3곳", "ads-summary-1.txt": "묶음 2/4, 2곳"}, "failure")
         self.assertIn("묶음 3, 4 의 결과가 없습니다", out)
         self.assertIn("모을 결과가 없습니다", self._summ({}, "skipped"))   # 점검(check) 등으로 묶음이 아예 안 돈 경우는 메일 없이
 
     def test_backup_run_with_everything_sent_sends_no_mail(self):
-        files = {f"ads-summary-{i}.txt": f"묶음 {i + 1}/4 — 오늘은 이미 보냄 (예약 실행이 건너뜀)" for i in range(4)}
+        files = {f"ads-summary-{i}.txt": f"묶음 {i + 1}/4, 오늘은 이미 보냄 (예약 실행이 건너뜀)" for i in range(4)}
         self.assertNotIn("묶음 1/4", self._summ(files, "success"))
 
     def test_partial_failure_exit_does_not_send_crash_mail(self):
@@ -2465,7 +2854,7 @@ class ClientTimeBudgetTest(unittest.TestCase):
 
 
 class FederationTest(unittest.TestCase):
-    """AI 연결 — 키 없이 GitHub 출입증(ID 페더레이션)으로."""
+    """AI 연결, 키 없이 GitHub 출입증(ID 페더레이션)으로."""
 
     FED = {"ANTHROPIC_FEDERATION_RULE_ID": "fdrl_x", "ANTHROPIC_ORGANIZATION_ID": "00000000-0000-0000-0000-000000000000",
            "ACTIONS_ID_TOKEN_REQUEST_URL": "https://gh.example/token?x=1", "ACTIONS_ID_TOKEN_REQUEST_TOKEN": "t",
@@ -2895,6 +3284,21 @@ class IntentScoreTest(unittest.TestCase):
         self.assertGreater(out["lowShare"], 0)
         self.assertEqual(b.to_dict().get("intent"), 92)
 
+    def test_high_intent_cut_is_halved_when_bid_known(self):
+        from analyze import apply_intent, judge_efficiency
+        s = Settings(min_clicks=10)
+        b = Item(id="b", name="이대만화카페", level="keyword", adgroup_id="g", clk=50, imp=3000, cost=50 * 400, bid=1000)
+        others = [Item(id=x, name=x, level="keyword", adgroup_id="g", clk=50, imp=1500, cost=50 * 120) for x in ("x", "y")]
+        judge_efficiency([b, *others], s)
+        self.assertEqual(b.verdict, "감액")
+        apply_intent([b, *others], {"이대만화카페": 92}, s)
+        self.assertEqual(b.verdict, "감액")                       # 의도 강함 → 줄이되 폭은 절반 (−20% → −10%)
+        self.assertEqual(b.suggested_bid, 900)
+        b2 = Item(id="b", name="이대만화카페", level="keyword", adgroup_id="g", clk=50, imp=3000, cost=50 * 400, bid=1000)
+        b2.verdict, b2.suggested_bid = "감액", 600                # 가성비 입찰가가 600원을 권했으면 → 800원
+        apply_intent([b2], {"이대만화카페": 92}, s)
+        self.assertEqual(b2.suggested_bid, 800)
+
     def test_setup_plan_flags_low_intent_spend(self):
         from setup_plan import setup_plan
         p = setup_plan({"mode": "efficiency", "client": {"name": "샵"}, "insights": [], "breakdown": {},
@@ -2981,8 +3385,8 @@ class LeadTrackingTest(unittest.TestCase):
         from leads import apply_leads
         items = self.items()
         info = apply_leads(items, self.data([
-            {"id": "nkw-cheap", "adgroupId": "grp-1", "name": "신촌 만화카페", "visits": 50, "leads": 10, "value": 0},
-            {"id": "", "adgroupId": "grp-1", "name": "만화 카페", "visits": 40, "leads": 2, "value": 0},   # ID 없음 → 글자로 붙임
+            {"id": "nkw-cheap", "adgroupId": "grp-1", "name": "신촌 만화카페", "visits": 180, "leads": 10, "value": 0},
+            {"id": "", "adgroupId": "grp-1", "name": "만화 카페", "visits": 250, "leads": 2, "value": 0},   # ID 없음 → 글자로 붙임
             {"id": "nkw-gone", "name": "없는 키워드", "visits": 3, "leads": 1, "value": 0}]), 0, 25)
         self.assertTrue(info["used"] and info["implied"])
         self.assertEqual((info["matched"], info["unmatched"]), (12, 1))
@@ -2998,7 +3402,7 @@ class LeadTrackingTest(unittest.TestCase):
     def test_known_lead_value_gives_real_profit(self):
         from leads import apply_leads
         items = self.items()
-        info = apply_leads(items, self.data([{"id": "nkw-cheap", "name": "신촌 만화카페", "visits": 50, "leads": 10, "value": 0}]), 50000, 25)
+        info = apply_leads(items, self.data([{"id": "nkw-cheap", "name": "신촌 만화카페", "visits": 400, "leads": 10, "value": 0}]), 50000, 25)
         self.assertTrue(info["used"])
         self.assertFalse(info["implied"])
         self.assertEqual(items[0].sales, 500000)
@@ -3088,10 +3492,11 @@ class LeadWinsHealthTest(unittest.TestCase):
     def test_contract_records_set_lead_value_and_per_keyword_quality(self):
         from leads import apply_leads
         items = [self.kw("nkw-a", "a", 200, 100000), self.kw("nkw-b", "b", 200, 100000)]
-        wins = {"leads": 40, "won": 8, "value": 4000000,
-                "keywords": {"nkw-a": {"leads": 20, "won": 8, "value": 4000000}, "nkw-b": {"leads": 20, "won": 0, "value": 0}}}
-        info = apply_leads(items, self.data([{"id": "nkw-a", "name": "a", "visits": 30, "leads": 5, "value": 0},
-                                             {"id": "nkw-b", "name": "b", "visits": 30, "leads": 5, "value": 0}], wins=wins), 0, 25)
+        wins = {"leads": 60, "marked": 40, "won": 8, "priced": 8, "value": 4000000,
+                "keywords": {"nkw-a": {"leads": 30, "marked": 20, "won": 8, "priced": 8, "value": 4000000},
+                             "nkw-b": {"leads": 30, "marked": 20, "won": 0, "priced": 0, "value": 0}}}
+        info = apply_leads(items, self.data([{"id": "nkw-a", "name": "a", "visits": 150, "leads": 5, "value": 0},
+                                             {"id": "nkw-b", "name": "b", "visits": 150, "leads": 5, "value": 0}], wins=wins), 0, 25)
         self.assertEqual(info["valueSource"], "wins")
         self.assertFalse(info["implied"])
         self.assertEqual(info["perLead"], 100000)
@@ -3104,8 +3509,8 @@ class LeadWinsHealthTest(unittest.TestCase):
     def test_few_wins_keep_manual_or_implied(self):
         from leads import apply_leads
         items = [self.kw("nkw-a", "a", 200, 100000)]
-        info = apply_leads(items, self.data([{"id": "nkw-a", "name": "a", "visits": 30, "leads": 5, "value": 0}],
-                                            wins={"leads": 5, "won": 1, "value": 100000}), 0, 25)
+        info = apply_leads(items, self.data([{"id": "nkw-a", "name": "a", "visits": 150, "leads": 5, "value": 0}],
+                                            wins={"leads": 5, "marked": 5, "won": 1, "priced": 1, "value": 100000}), 0, 25)
         self.assertEqual(info["valueSource"], "implied")
 
     def test_health_alerts(self):
@@ -3133,3 +3538,1125 @@ class LeadWinsHealthTest(unittest.TestCase):
         self.assertEqual(out[0]["kind"], "lead")
         self.assertEqual(out[0]["cost"], 15000)     # 방문 30 × 그룹 클릭당 500원
         self.assertEqual(negative_queries({**info, "used": False}, items, {"grp-1": ("캠", "그룹")}, set()), [])
+
+
+class LeadSegmentsTest(unittest.TestCase):
+    def test_hour_blocks_with_cost_but_no_leads(self):
+        from leads import segment_leads
+        hours = [0] * 24
+        for h in (10, 11, 14, 15, 19, 20):
+            hours[h] = 3
+        rows = [{"key": f"{h:02d}", "cost": 10000} for h in range(24)]
+        out = segment_leads({"byHour": hours}, {"hour": rows})
+        titles = " ".join(o["title"] for o in out)
+        self.assertIn("0~3시", titles)
+        self.assertIn("광고비만 쓰고 문의 0건", titles)
+        self.assertEqual(rows[10]["leads"], 3)
+        self.assertEqual(segment_leads({"byHour": [0] * 23 + [5]}, {"hour": rows}), [])   # 문의가 적으면 말하지 않음
+
+    def test_device_cost_per_lead(self):
+        from leads import segment_leads
+        rows = [{"key": "PC", "cost": 200000}, {"key": "모바일", "cost": 200000}]
+        out = segment_leads({"byDevice": {"m": {"leads": 20}, "p": {"leads": 5}}}, {"device": rows})
+        self.assertEqual(out[0]["type"], "device")
+        self.assertIn("PC 문의가 4.0배 비쌈", out[0]["title"])
+        self.assertIn("50%", out[0]["detail"])
+        self.assertEqual(rows[0]["leads"], 5)
+        zero = segment_leads({"byDevice": {"m": {"leads": 12}, "p": {"leads": 0}}}, {"device": rows})
+        self.assertIn("문의 0건", zero[0]["title"])
+
+    def test_monday_mail_asks_to_mark_contracts_and_monthly_shows_leads(self):
+        from mailer import build_monthly_html
+        rep = build_report(FakeAPI(), {"id": "1", "name": "샵"}, Settings(), dt.date(2026, 11, 30))
+        rep["leads"] = {"askMark": True, "unmarked": 4, "matched": 9, "cpl": 12000}
+        self.assertIn("4건</b>이 아직 계약 여부", build_html(rep, "https://x", ["a"]))
+        mrep = {**rep, "month": "2026-11", "prevMonth": {}, "mode": "leads"}
+        html = build_monthly_html(mrep, "https://x")
+        self.assertIn("광고로 온 문의 <b>9건</b>", html)
+        self.assertNotIn("전환 추적이 설정되지 않아", html)
+
+
+
+class LeadReviewFixesTest(unittest.TestCase):
+    """독립 검토에서 나온 것들."""
+    kw = staticmethod(LeadTrackingTest.kw)
+    data = LeadWinsHealthTest.data
+
+    def test_unmarked_and_unpriced_do_not_drag_value_down(self):
+        from leads import apply_leads
+        items = [self.kw("nkw-a", "a", 100, 100000)]
+        # 문의 50건 중 12건만 표시 · 계약 3건 중 금액은 2건만 적음 → 평균 계약 금액 300,000 × 계약률 3/12
+        wins = {"leads": 50, "marked": 12, "won": 3, "priced": 2, "value": 600000, "keywords": {}}
+        info = apply_leads(items, self.data([{"id": "nkw-a", "name": "a", "visits": 90, "leads": 5, "value": 0}], wins=wins), 0, 25)
+        self.assertEqual(info["valueSource"], "wins")
+        self.assertEqual(info["perLead"], 75000)
+
+    def test_buy_value_from_site_is_not_trusted_for_judgement(self):
+        from leads import apply_leads
+        items = [self.kw("nkw-a", "a", 100, 100000)]
+        apply_leads(items, self.data([{"id": "nkw-a", "name": "a", "visits": 90, "leads": 3, "value": 99000000}]), 20000, 25)
+        self.assertEqual(items[0].sales, 60000)
+
+    def test_groups_landing_on_untracked_pages_are_held(self):
+        from leads import apply_leads
+        items = [self.kw("nkw-a", "a", 200, 100000, "grp-1"), self.kw("nkw-b", "b", 300, 200000, "grp-2")]
+        info = apply_leads(items, self.data([{"id": "nkw-a", "name": "a", "visits": 180, "leads": 6, "value": 0},
+                                             {"id": "nkw-b", "name": "b", "visits": 10, "leads": 0, "value": 0}]), 0, 25)
+        self.assertTrue(items[1].extra.get("untracked"))
+        self.assertFalse(items[0].extra.get("untracked"))
+        self.assertEqual(info["untrackedGroups"], 1)
+        self.assertEqual(info["cpl"], round(100000 / 6))     # 못 세는 그룹의 광고비는 문의당 비용에서 뺌
+
+    def test_lead_valued_profit_account_hides_daily_profit_and_holds_shopping(self):
+        class NoConv(FakeAPI):
+            def get(self, path, customer_id=None, **params):
+                res = super().get(path, customer_id, **params)
+                if path == "/stats":
+                    for row in res.get("data", []):
+                        for k in ("ccnt", "convAmt"):
+                            row.pop(k, None)
+                        for sub in row.get("breakdowns", []):
+                            sub["ccnt"] = sub["convAmt"] = 0
+                return res
+        d = LeadTrackingTest().data([{"id": "kw-good", "name": "유어팀 텀블러", "visits": 190, "leads": 12, "value": 0},
+                                     {"id": "kw-bad", "name": "텀블러", "visits": 280, "leads": 1, "value": 0}])
+        rep = build_report(NoConv(), {"id": "1", "name": "샵"}, Settings(lead_value=50000), dt.date(2026, 11, 30), leads=lambda a, b: d)
+        self.assertEqual(rep["mode"], "profit")
+        self.assertTrue(all(r["profit"] == 0 for r in rep["daily"]))
+        self.assertTrue(all(p["verdict"] == "판단 보류" for p in rep.get("shoppingProducts", []) if p.get("cost")))
+        from collect import naver_profit
+        self.assertFalse(naver_profit(rep))
+        html = build_html({**rep, "mode": "leads"}, "https://x", ["a"])
+        self.assertIn("문의 ", html)
+
+
+class LinkBaseTest(unittest.TestCase):
+    def test_customer_links_use_public_address_when_set(self):
+        from run import link_base
+        from watch import _base
+        dash = types.SimpleNamespace(url="https://website.example.workers.dev")
+        with mock.patch.dict(os.environ, {"REPORT_LINK_BASE": "https://ads.ur-team.com/"}):
+            self.assertEqual(link_base(dash), "https://ads.ur-team.com")
+            self.assertEqual(_base(dash), "https://ads.ur-team.com")
+        with mock.patch.dict(os.environ, {"REPORT_LINK_BASE": "javascript:alert(1)"}):
+            self.assertEqual(link_base(dash), dash.url)
+        with mock.patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("REPORT_LINK_BASE", None)
+            self.assertEqual(link_base(dash), dash.url)
+
+
+class LeadBidOptimizerTest(unittest.TestCase):
+    def test_leads_mode_note_talks_about_inquiries_not_profit(self):
+        from optimize import optimize_bids
+
+        class Api:
+            def performance(self, cid, kid, bids, device="MOBILE"):
+                return [{"bid": b, "clicks": 100 + (b - 1000) * 0.5, "cost": (100 + (b - 1000) * 0.5) * b * 0.6, "impressions": 0} for b in bids]
+        up = Item(id="u", name="u", level="keyword", bid=1000, clk=100, cost=60000, verdict="증액", real_roas=8.0)
+        optimize_bids(Api(), "1", [up], Settings(), [], leads=True)
+        self.assertEqual(up.suggested_bid, 1300)
+        self.assertIn("문의", up.note)
+        self.assertNotIn("이익", up.note)
+
+    def test_build_report_runs_optimizer_in_leads_mode(self):
+        calls = []
+        orig = T_optimize = __import__("collect").optimize_bids
+        def spy(api, cid, items, s, diag, leads=False):
+            calls.append(leads)
+            return 0
+        class NoConv(FakeAPI):
+            def get(self, path, customer_id=None, **params):
+                res = super().get(path, customer_id, **params)
+                if path == "/stats":
+                    for row in res.get("data", []):
+                        for k in ("ccnt", "convAmt"):
+                            row.pop(k, None)
+                        for sub in row.get("breakdowns", []):
+                            sub["ccnt"] = sub["convAmt"] = 0
+                return res
+        d = LeadTrackingTest().data([{"id": "kw-good", "name": "유어팀 텀블러", "visits": 190, "leads": 12, "value": 0},
+                                     {"id": "kw-bad", "name": "텀블러", "visits": 280, "leads": 1, "value": 0}])
+        with mock.patch("collect.optimize_bids", spy):
+            rep = build_report(NoConv(), {"id": "1", "name": "샵"}, Settings(), dt.date(2026, 11, 30), leads=lambda a, b: d)
+        self.assertEqual(rep["mode"], "leads")
+        self.assertEqual(calls, [True])
+
+
+class BudgetShiftTest(unittest.TestCase):
+    def test_moves_budget_from_losing_to_capped_winner(self):
+        from optimize import budget_shift
+        camps = [{"nccCampaignId": "cmp-w", "useDailyBudget": True, "dailyBudget": 30000},
+                 {"nccCampaignId": "cmp-l", "useDailyBudget": True, "dailyBudget": 50000}]
+        limited = [{"campaignId": "cmp-w", "campaign": "잘됨", "budget": 30000, "stopHour": 17, "verdict": "증액", "steady": True}]
+        lose = Item(id="cmp-l", name="안됨", level="campaign", cost=28 * 40000, verdict="중단 검토", real_roas=1.2)
+        win = Item(id="cmp-w", name="잘됨", level="campaign", cost=28 * 30000, verdict="증액", real_roas=9)
+        out = budget_shift(limited, [lose, win], camps, 28, "profit")
+        self.assertEqual(len(out), 1)
+        self.assertEqual((out[0]["from"], out[0]["to"], out[0]["amount"]), ("안됨", "잘됨", 9000))
+        self.assertIn("120%", out[0]["detail"])
+        self.assertEqual(budget_shift(limited, [lose, win], camps, 28, "efficiency"), [])      # 이익 · 문의를 모르면 안 함
+        self.assertEqual(budget_shift([{**limited[0], "steady": False}], [lose, win], camps, 28, "profit"), [])   # 하루 반짝 소진이면 안 함
+
+
+class LeadPositiveQueryTest(unittest.TestCase):
+    def test_queries_that_brought_leads_become_keyword_candidates(self):
+        from leads import lead_positive_queries
+        items = [LeadTrackingTest.kw("nkw-a", "만화카페", 100, 50000, "grp-1")]
+        info = {"_queries": [{"q": "신촌 만화카페 추천", "adgroupId": "grp-1", "visits": 12, "leads": 3},
+                             {"q": "만화카페", "adgroupId": "grp-1", "visits": 50, "leads": 5},          # 이미 키워드
+                             {"q": "만화카페 가격", "adgroupId": "grp-1", "visits": 9, "leads": 1},       # 문의 1건은 우연일 수 있음
+                             {"q": "다른 그룹", "adgroupId": "grp-x", "visits": 9, "leads": 4}]}          # 모르는 광고그룹
+        out = lead_positive_queries(info, items, {"grp-1": ("캠", "그룹")}, set())
+        self.assertEqual([o["term"] for o in out], ["신촌 만화카페 추천"])
+        self.assertEqual((out[0]["leads"], out[0]["adgroupId"]), (3, "grp-1"))
+
+
+class RepeatClickTest(unittest.TestCase):
+    def test_repeat_clicks_raise_alert_with_cost_estimate(self):
+        from leads import health
+        now = dt.datetime(2026, 12, 1, tzinfo=dt.timezone.utc)
+        info = {"lastSeen": "2026-11-30T23:00:00Z", "total": {"adVisits": 200, "naverVisits": 0},
+                "repeat": {"visits": 24, "sources": 3, "days": ["2026-11-28", "2026-11-29"]}}
+        a = health(info, 500, now, kw_cost=250000)
+        r = [x for x in a if "반복" in x["title"]][0]
+        self.assertIn("24회", r["title"])
+        self.assertIn("12,000원", r["detail"])          # 24회 × 클릭당 500원
+        self.assertIn("2026-11-28", r["detail"])
+        few = {**info, "repeat": {"visits": 6, "sources": 1, "days": []}}
+        self.assertFalse([x for x in health(few, 500, now, kw_cost=250000) if "반복" in x["title"]])
+
+
+class ReviewFixes2Test(unittest.TestCase):
+    def test_lead_keyword_candidates_are_marked_for_human_check(self):
+        from leads import lead_positive_queries
+        items = [LeadTrackingTest.kw("nkw-a", "a", 100, 50000, "grp-1")]
+        out = lead_positive_queries({"_queries": [{"q": "대출", "adgroupId": "grp-1", "visits": 3, "leads": 2}]}, items, {"grp-1": ("c", "g")}, set())
+        self.assertEqual(out[0]["kind"], "lead")
+
+    def test_small_shift_does_not_use_up_the_donor(self):
+        from optimize import budget_shift
+        camps = [{"nccCampaignId": "w1", "useDailyBudget": True, "dailyBudget": 5000},
+                 {"nccCampaignId": "w2", "useDailyBudget": True, "dailyBudget": 40000},
+                 {"nccCampaignId": "l", "useDailyBudget": True, "dailyBudget": 50000}]
+        lim = [{"campaignId": "w1", "campaign": "작은", "budget": 5000, "stopHour": 15, "verdict": "증액", "steady": True},
+               {"campaignId": "w2", "campaign": "큰", "budget": 40000, "stopHour": 15, "verdict": "증액", "steady": True}]
+        lose = Item(id="l", name="안됨", level="campaign", cost=28 * 40000, verdict="중단 검토", real_roas=1)
+        out = budget_shift(lim, [lose], camps, 28, "profit")
+        self.assertEqual([o["to"] for o in out], ["큰"])
+
+    def test_untracked_items_are_flagged_for_autopilot(self):
+        it = LeadTrackingTest.kw("nkw-a", "a", 100, 50000)
+        it.extra["untracked"] = True
+        self.assertTrue(it.to_dict()["untracked"])
+
+    def test_monthly_compare_hides_sales_rows_when_prev_unknown(self):
+        from mailer import compare_table
+        html = compare_table({"cost": 100, "clk": 10, "sales": 500, "profit": 50}, {"cost": 90, "clk": 9, "sales": None, "profit": None}, "11월", "10월", False)
+        self.assertIn(">-</td>", html)
+        self.assertNotIn("0원</td>", html.split("전환매출")[1].split("</tr>")[0])
+
+
+class BrandNameTest(unittest.TestCase):
+    def test_login_ids_are_not_brands(self):
+        from optimize import brand_name, brand_audit
+        for n in ("ynw0512", "shop_1", "abc.def", "myshop", "a@b.kr"):
+            self.assertEqual(brand_name(n), "", n)
+        for n in ("벌툰 이대점", "IKEA", "유어팀", "Cafe Mori"):
+            self.assertEqual(brand_name(n), n)
+        items = [Item(id="k", name="텀블러", level="keyword")]
+        self.assertEqual(brand_audit(items, brand_name("ynw0512")), [])
+
+    def test_report_marks_unknown_brand_and_scorecard_says_so(self):
+        rep = build_report(FakeAPI(), {"id": "1", "name": "ynw0512"}, Settings(), dt.date(2026, 11, 30))
+        self.assertTrue(rep.get("brandUnknown"))
+        self.assertFalse(any("ynw0512" in str(i.get("detail", "")) for i in rep.get("insights", [])))
+        row = next(r for r in rep["setupPlan"]["items"] if r["area"] == "브랜드 키워드")
+        self.assertEqual(row["status"], "info")
+        self.assertIn("표시 이름", row["action"])
+
+
+class ActionPlanTest(unittest.TestCase):
+    """실행 계획표, 흩어진 제안을 기대 효과 큰 순 할 일로."""
+
+    def _rep(self, **kw):
+        rep = {"mode": "efficiency", "period": {"days": 10}, "settings": {"minClicks": 20, "step": 0.2},
+               "totals": {"cost": 100000, "clk": 200},
+               "items": [{"level": "keyword", "id": "k1", "name": "비싼말", "adgroup": "g", "cost": 50000, "clk": 70,
+                          "bid": 1000, "suggestedBid": 600, "verdict": "감액", "rank": 1.1},
+                         {"level": "keyword", "id": "k2", "name": "버릴말", "adgroup": "g", "cost": 9000, "clk": 5, "verdict": "중단 검토"}],
+               "negativeKeywords": [{"term": "무료", "cost": 3000, "clk": 6}]}
+        rep.update(kw)
+        return rep
+
+    def test_plan_sorted_by_effect_with_confidence(self):
+        from plan import build_plan
+        p = build_plan(self._rep())
+        self.assertEqual([x["kind"] for x in p], ["down", "stop", "neg"])   # 끄기 900원/일 × 확실도 낮음 0.5 > 제외 429원/일
+        down = p[0]
+        self.assertEqual(down["title"], "'비싼말' (g) 입찰가 1,000원 → 600원")
+        self.assertEqual(down["saveDay"], 1200)                     # 5,000원/일 × 40% × 0.6
+        self.assertEqual(down["confidence"], "높음")                # 클릭 70 = 기준 20의 3배 이상
+        self.assertEqual(down["effect"], "한 달 약 36,000원 절약 (어림)")
+        self.assertEqual(p[2]["saveDay"], 429)                      # 7일 3,000원
+        self.assertEqual(p[1]["confidence"], "낮음")                # 클릭 5번
+
+    def test_efficiency_account_gets_cpc_segment_advice(self):
+        from plan import build_plan
+        rep = self._rep(items=[], negativeKeywords=[], breakdown={"device": [{"key": "PC", "cost": 60000, "clk": 40},
+                                                                            {"key": "모바일", "cost": 40000, "clk": 160}]})
+        p = build_plan(rep)
+        self.assertEqual(len(p), 1)
+        self.assertTrue(p[0]["title"].startswith("기기 'PC' 입찰 가중치"))
+        self.assertIn("클릭 1번에 1,500원", p[0]["why"])
+
+    def test_setup_todo_rises_without_money(self):
+        from plan import build_plan
+        rep = self._rep(items=[], negativeKeywords=[],
+                        setupPlan={"items": [{"area": "전환 추적", "status": "todo", "title": "전환 추적이 없어", "action": "설치", "impact": 5}]})
+        p = build_plan(rep)
+        self.assertEqual((p[0]["kind"], p[0]["howText"]), ("setup", "설치"))
+
+    def test_mail_shows_plan_and_pending_days(self):
+        from mailer import build_html
+        from run import carry_plan
+        rep = self._rep(client={"name": "가게"}, yesterday={"cost": 0, "clk": 0, "sales": 0}, saving=0, lossCost=0,
+                        period={"since": "a", "until": "b", "days": 10}, settings={"margin": 30, "minClicks": 20})
+        rep["totals"].update({"profit": 0, "sales": 0, "roas": 0})
+        rep["items"] = [{**it, "campaign": "c", "action": "", "profit": 0} for it in rep["items"]]
+        from plan import build_plan
+        rep["plan"] = build_plan(rep)
+        carry_plan(rep, {rep["plan"][0]["id"]: {"firstSeen": "2026-11-20", "pendingDays": 5}})
+        html = build_html(rep, "https://x", ["코멘트"])
+        self.assertIn("이번에 할 일 (효과 큰 순)", html)
+        self.assertIn("5일째 대기", html)
+        self.assertIn("한 달 약 36,000원 절약 (어림)", html)
+
+
+class EfficiencyBidTest(unittest.TestCase):
+    """전환 추적 없는 계정의 가성비 입찰가, 한계 클릭 단가가 평균의 1.5배를 넘기 직전."""
+
+    def _run(self, est, bid=1000, clk=100, cost=50000, pc=False):
+        from optimize import efficiency_bids
+        it = Item(id="k", name="꽃배달", level="keyword", adgroup="g", adgroup_id="g1", campaign="c",
+                  bid=bid, clk=clk, cost=cost, verdict="유지")
+
+        class Api:
+            def performance(self, cid, kid, bids, device="MOBILE"):
+                asked.append(device)
+                return [{"bid": b, **est[b]} for b in bids if b in est]
+        asked = []
+        self.asked = asked
+        if pc:
+            it.extra["device"] = "PC"
+        diag = []
+        n = efficiency_bids(Api(), "1", [it], Settings(vat=False, min_clicks=30), diag)
+        return n, it
+
+    def test_lowers_bid_past_the_knee(self):
+        # 평균 클릭 단가 500원. 850→1000원 구간에서 클릭 1번 더 받는 데 1,500원(>750원) → 850원이 가성비 지점
+        est = {700: {"clicks": 80, "cost": 32000}, 850: {"clicks": 95, "cost": 40000}, 1000: {"clicks": 100, "cost": 47500},
+               1150: {"clicks": 103, "cost": 55000}, 1300: {"clicks": 104, "cost": 60000}}
+        n, it = self._run(est)
+        self.assertEqual((n, it.verdict, it.suggested_bid), (1, "감액", 850))
+        self.assertIn("가성비 지점", it.note)
+        self.assertIn("광고비 약 16% 줄고", it.note)
+
+    def test_raises_when_extra_clicks_are_cheap(self):
+        est = {700: {"clicks": 60, "cost": 25000}, 850: {"clicks": 80, "cost": 33000}, 1000: {"clicks": 100, "cost": 42000},
+               1150: {"clicks": 130, "cost": 54000}, 1300: {"clicks": 135, "cost": 62000}}
+        n, it = self._run(est, cost=42000)
+        self.assertEqual((n, it.verdict, it.suggested_bid), (1, "증액", 1150))   # 1000→1150: 클릭 1번 400원 < 평균 420원
+
+    def test_asks_estimate_for_the_device_with_most_clicks(self):
+        est = {700: {"clicks": 80, "cost": 32000}, 850: {"clicks": 95, "cost": 40000}, 1000: {"clicks": 100, "cost": 47500}}
+        self._run(est, pc=True)
+        self.assertEqual(self.asked, ["PC"])
+
+    def test_never_raises_a_keyword_already_judged_down(self):
+        from optimize import efficiency_bids
+        est = {700: {"clicks": 60, "cost": 25000}, 850: {"clicks": 80, "cost": 33000}, 1000: {"clicks": 100, "cost": 42000},
+               1150: {"clicks": 130, "cost": 54000}, 1300: {"clicks": 135, "cost": 62000}}
+        it = Item(id="k", name="무료견적방법", level="keyword", adgroup="g", adgroup_id="g1", campaign="c",
+                  bid=1000, clk=100, cost=42000, verdict="감액")              # 검색 의도가 낮아 이미 '감액'
+
+        class Api:
+            def performance(self, cid, kid, bids, device="MOBILE"):
+                return [{"bid": b, **est[b]} for b in bids if b in est]
+        efficiency_bids(Api(), "1", [it], Settings(vat=False, min_clicks=30), [])
+        self.assertEqual(it.verdict, "감액")                                 # 예상치가 좋아도 올리지 않음
+
+    def test_keeps_bid_when_already_at_knee(self):
+        est = {700: {"clicks": 80, "cost": 32000}, 850: {"clicks": 95, "cost": 40000}, 1000: {"clicks": 100, "cost": 47000},
+               1150: {"clicks": 101, "cost": 52000}, 1300: {"clicks": 102, "cost": 57000}}
+        n, it = self._run(est, bid=850, cost=40000, clk=95)
+        self.assertEqual((n, it.verdict), (0, "유지"))
+
+
+class DeviceWeightPlanTest(unittest.TestCase):
+    def test_device_weight_plan_carries_apply_targets(self):
+        from plan import build_plan
+        rep = {"mode": "efficiency", "period": {"days": 10}, "settings": {"minClicks": 20}, "totals": {"cost": 100000, "clk": 200},
+               "items": [{"level": "keyword", "id": "k1", "name": "a", "adgroup": "큰그룹", "adgroupId": "grp-big", "cost": 9000, "clk": 30, "verdict": "유지"},
+                         {"level": "keyword", "id": "k2", "name": "b", "adgroup": "작은그룹", "adgroupId": "grp-small", "cost": 100, "clk": 2, "verdict": "유지"}],
+               "breakdown": {"device": [{"key": "PC", "cost": 60000, "clk": 40}, {"key": "모바일", "cost": 40000, "clk": 160}]}}
+        row = next(x for x in build_plan(rep) if x["kind"] == "segment")
+        self.assertIn("70%", row["title"])                                 # 한 번에 30% 넘게는 안 내림
+        self.assertEqual([a["id"] for a in row["apply"]], ["dev:grp-big|PC|70", "dev:grp-small|PC|70"])
+        self.assertEqual(row["apply"][0]["op"], "device_weight")
+        self.assertEqual(row["saveDay"], round(60000 / 10 * 0.3 * 0.6))   # 버튼이 닿는 그룹이 광고비 전부, 몫 100%
+
+
+class ShapeProbeTest(unittest.TestCase):
+    def test_records_only_key_names(self):
+        from collect import shape_probe
+
+        class Api:
+            def get(self, path, cid, **p):
+                return [{"targetTp": "TIME_WEEKLY_TARGET", "target": {"mon": [{"hour": 3, "weight": 80}]}}]
+
+            def ad_extensions(self, cid, gid):
+                return [{"type": "HEADLINE", "adExtension": '{"headline": "비밀 문구"}'}, {"type": "IMAGE", "adExtension": {}}]
+        out = shape_probe(Api(), "1", [Item(id="k", name="a", level="keyword", adgroup_id="grp-1", cost=10)])
+        self.assertEqual(out, ["모양 TIME_WEEKLY_TARGET target={mon:[{hour:int,weight:int}]}", "모양 확장소재 HEADLINE adExtension={headline:str}"])
+        self.assertNotIn("비밀", " ".join(out))                          # 값은 남기지 않음
+
+
+class PacingTest(unittest.TestCase):
+    def test_pricey_morning_block_gets_lowered_so_budget_lasts(self):
+        from optimize import pacing_plan
+        hours = {str(h): {"salesAmt": 3000, "clkCnt": 10} for h in range(0, 18)}
+        for h in (8, 9, 10, 11):
+            hours[str(h)] = {"salesAmt": 9000, "clkCnt": 10}             # 아침 4시간이 클릭당 900원, 평균의 2배 넘음
+        p = pacing_plan(hours, 18)
+        self.assertEqual((p["from"], p["to"], p["weight"]), (8, 11, 50))
+        self.assertEqual(p["freed"], 18000)
+        self.assertIn("8~11시", p["text"])
+
+    def test_falls_back_to_night_when_no_pricey_block(self):
+        from optimize import pacing_plan
+        hours = {str(h): {"salesAmt": 3000, "clkCnt": 10} for h in range(0, 16)}
+        p = pacing_plan(hours, 16)
+        self.assertEqual(p["from"], 0)
+        self.assertIn("새벽", p["text"])
+
+
+class SplitPlanTest(unittest.TestCase):
+    def test_mixed_group_gets_concrete_split(self):
+        from optimize import split_plan
+        names = [("강남피부과", 9000), ("강남피부과추천", 5000), ("강남피부과잘하는곳", 4000),
+                 ("여드름치료", 8000), ("여드름치료비용", 6000), ("여드름흉터치료", 3000), ("기타", 100)]
+        kws = [Item(id=str(i), name=n, level="keyword", adgroup="피부", adgroup_id="grp-1", cost=c) for i, (n, c) in enumerate(names)]
+        sp = split_plan(kws)
+        self.assertEqual([p["keywords"][0] for p in sp["parts"]], ["강남피부과", "여드름치료"])
+        self.assertIn("'피부' →", sp["text"])
+
+    def test_coherent_group_not_split(self):
+        from optimize import split_plan
+        kws = [Item(id=str(i), name=n, level="keyword", adgroup="g", adgroup_id="grp-2", cost=1000)
+               for i, n in enumerate(["원목침대", "원목침대퀸", "원목침대추천", "원목침대가격", "원목침대싱글", "원목침대프레임"])]
+        self.assertIsNone(split_plan(kws))
+
+
+class SearchTermWindowTest(unittest.TestCase):
+    def test_plan_and_collect_agree(self):
+        import collect, plan
+        self.assertEqual(collect.SEARCH_TERM_DAYS, plan.SEARCH_TERM_DAYS)
+        self.assertGreaterEqual(collect.SEARCH_TERM_DAYS, 7)
+
+
+class ExpansionAuditTest(unittest.TestCase):
+    def test_flags_expanded_spend_that_performs_worse(self):
+        from collect import expansion_audit
+        items = [Item(id="k", name="강남피부과", level="keyword", adgroup="g", adgroup_id="grp-1")]
+        terms = [{"adgroup": "grp-1", "term": "강남피부과", "imp": 1000, "clk": 50, "cost": 25000},
+                 {"adgroup": "grp-1", "term": "피부과 알바", "imp": 2000, "clk": 20, "cost": 20000},
+                 {"adgroup": "grp-1", "term": "피부 좋아지는 법", "imp": 1500, "clk": 10, "cost": 9000},
+                 {"adgroup": "grp-2", "term": "엉뚱", "imp": 999, "clk": 9, "cost": 99999}]       # 확장 검색 꺼진 그룹은 안 셈
+        ex = expansion_audit(terms, items, {"grp-1"}, {"grp-1": ("c", "피부")}, Settings(vat=False))
+        self.assertEqual(ex["cost"], 29000)
+        self.assertIn("확장 검색으로 등록 안 한 검색어에 광고비 54%", ex["title"])
+        self.assertIn("클릭률", ex["detail"])
+        self.assertEqual(ex["terms"][0]["term"], "피부과 알바")
+
+    def test_quiet_when_expansion_does_as_well(self):
+        from collect import expansion_audit
+        items = [Item(id="k", name="꽃배달", level="keyword", adgroup="g", adgroup_id="grp-1")]
+        terms = [{"adgroup": "grp-1", "term": "꽃배달", "imp": 1000, "clk": 50, "cost": 25000},
+                 {"adgroup": "grp-1", "term": "꽃배달 당일", "imp": 1000, "clk": 50, "cost": 25000}]
+        self.assertIsNone(expansion_audit(terms, items, {"grp-1"}, {}, Settings(vat=False)))
+
+
+class ReachTest(unittest.TestCase):
+    def test_good_keyword_seen_by_few_searchers(self):
+        from collect import impression_share
+        items = [Item(id="k1", name="강남 꽃집", level="keyword", adgroup="g", adgroup_id="grp-1", imp=1000, clk=50, cost=50000, rank=5.2, verdict="유지"),
+                 Item(id="k2", name="꽃바구니", level="keyword", adgroup="g", adgroup_id="grp-1", imp=9000, clk=90, cost=40000, verdict="유지"),
+                 Item(id="k3", name="장미", level="keyword", adgroup="g", adgroup_id="grp-1", imp=100, clk=1, cost=900, verdict="감액")]
+
+        class Api:
+            def related_keywords(self, cid, hints):
+                v = {"강남꽃집": ("1,000", "9,000"), "꽃바구니": ("5,000", "15,000")}
+                return [{"relKeyword": h.replace(" ", ""), "monthlyPcQcCnt": v[h.replace(" ", "")][0], "monthlyMobileQcCnt": v[h.replace(" ", "")][1]}
+                        for h in hints if h.replace(" ", "") in v]
+        out = impression_share(Api(), "1", items, 14)
+        self.assertEqual([r["name"] for r in out], ["강남 꽃집"])          # 꽃바구니는 클릭률이 그룹 평균보다 낮음 · 장미는 감액
+        self.assertEqual(out[0]["share"], round(1000 / 14 * 30 / 10000, 3))     # 약 21%
+        self.assertGreater(out[0]["clicksDay"], 0)
+
+
+class PlanConsistencyTest(unittest.TestCase):
+    def test_no_quality_advice_for_a_keyword_we_say_to_stop(self):
+        from plan import build_plan
+        rep = {"mode": "profit", "period": {"days": 10}, "settings": {"minClicks": 20}, "totals": {"cost": 1, "clk": 1},
+               "items": [{"level": "keyword", "id": "k1", "name": "a", "adgroup": "g", "cost": 9000, "clk": 80, "verdict": "중단 검토", "profit": -9000}],
+               "lowQuality": [{"id": "k1", "name": "a", "qi": 2, "cost": 9000, "fix": "문구"}]}
+        self.assertEqual([p["kind"] for p in build_plan(rep)], ["stop"])
+
+    def test_brand_check_ignores_shop_suffix(self):
+        from optimize import brand_audit
+        kws = [Item(id="1", name="유어팀 텀블러", level="keyword")]
+        self.assertEqual(brand_audit(kws, "유어팀 텀블러샵"), [])
+        self.assertEqual(brand_audit(kws, "유어팀"), [])
+        self.assertTrue(brand_audit([Item(id="2", name="텀블러", level="keyword")], "유어팀 텀블러샵"))
+
+
+class BrandGuardTest(unittest.TestCase):
+    def test_brand_keyword_below_top_is_not_lowered_and_gets_one_plan_line(self):
+        from optimize import brand_guard
+        from plan import build_plan
+        it = Item(id="b", name="유어팀 텀블러", level="keyword", rank=4.2)
+        it.extra["brand"] = True
+        self.assertTrue(brand_guard(it))
+        top = Item(id="c", name="유어팀", level="keyword", rank=1.1)
+        top.extra["brand"] = True
+        self.assertFalse(brand_guard(top))                                    # 이미 1위권이면 평소대로
+        rep = {"mode": "efficiency", "period": {"days": 10}, "settings": {"minClicks": 20}, "totals": {"cost": 1, "clk": 1},
+               "items": [{"level": "keyword", "id": "b", "name": "유어팀 텀블러", "adgroup": "g", "cost": 5000, "clk": 50, "imp": 900,
+                          "rank": 4.2, "verdict": "유지", "brand": True}]}
+        p = build_plan(rep)
+        self.assertEqual([x["id"] for x in p], ["brand:b"])
+        self.assertIn("1위 지키기", p[0]["title"])
+
+
+class BudgetWordingTest(unittest.TestCase):
+    def test_efficiency_account_never_talks_about_profit(self):
+        from optimize import budget_exhaustion
+        camps = [{"nccCampaignId": "c1", "name": "캠", "useDailyBudget": True, "dailyBudget": 10000}]
+        hourly = {"c1": {str(h): {"impCnt": 10, "salesAmt": 600, "clkCnt": 2} for h in range(0, 17)}}
+        for mode, bad in (("efficiency", "이익"), ("leads", "이익")):
+            out = budget_exhaustion(camps, hourly, {"c1": 10000}, {"c1": "감액"}, {"c1": 9500}, mode)
+            self.assertNotIn(bad, out[0]["detail"])
+        self.assertIn("이익이 나지 않는", budget_exhaustion(camps, hourly, {"c1": 10000}, {"c1": "감액"}, {"c1": 9500})[0]["detail"])
+
+
+class MoneySafetyEngineTest(unittest.TestCase):
+    """독립 검토에서 재현된 '돈 잃는' 판단들이 다시 생기지 않게."""
+
+    def test_leads_vat_does_not_mark_average_keywords_down(self):
+        from leads import apply_leads
+        items = [Item(id=f"nkw-{i}", name=f"k{i}", level="keyword", clk=100, cost=10000, adgroup_id="grp-1") for i in range(4)]
+        data = {"installed": True, "keywords": [{"id": f"nkw-{i}", "leads": 2, "visits": 60} for i in range(4)], "total": {"adLeads": 8, "leads": 8}}
+        info = apply_leads(items, data, 0, 25.0, vat=True)
+        self.assertTrue(info and info.get("used"))
+        analyze(items, Settings(vat=True, margin=25.0))
+        self.assertTrue(all(it.verdict == "유지" for it in items), [it.verdict for it in items])
+
+    def test_tiny_sample_never_raises(self):
+        it = Item(id="a", name="a", level="keyword", clk=5, cost=2500, conv=1, sales=300000)
+        analyze([it, Item(id="b", name="b", level="keyword", clk=500, cost=250000, conv=10, sales=1000000)], Settings(min_clicks=30))
+        self.assertNotEqual(it.verdict, "증액")
+
+    def test_junk_words_do_not_block_buying_terms(self):
+        from insights import junk_hit
+        for term in ("따뜻한이불", "뜻깊은선물", "중고등수학학원", "재택근무의자", "케이크만들기키트", "무료주차한의원".replace("무료주차", " ")):
+            self.assertFalse(any(junk_hit(w, term.lower()) for w in ("뜻", "중고", "재택", "만들기", "무료")), term)
+        self.assertTrue(junk_hit("뜻", "텀블러 뜻"))
+        self.assertTrue(junk_hit("중고", "중고 텀블러"))
+        self.assertTrue(junk_hit("재택", "재택 부업"))
+
+    def test_brand_keyword_below_top_not_left_at_down(self):
+        from collect import mark_brand
+        it = Item(id="b", name="유어팀 텀블러", level="keyword", rank=2.4, verdict="감액", suggested_bid=700, bid=1000)
+        mark_brand([it], "유어팀 텀블러샵")
+        self.assertEqual((it.verdict, it.suggested_bid), ("유지", 0))
+
+    def test_no_forced_raise_when_target_cpc_is_lower(self):
+        from collect import suggest_bids
+        it = Item(id="k", name="k", level="keyword", bid=1000, clk=100, cost=100000, verdict="증액")
+        it.extra["vpc"] = 800               # 목표 클릭 단가 600원 < 지금 1,000원
+
+        class Api:
+            def position_bids(self, *a, **k): return {}
+        suggest_bids(Api(), "1", [it], Settings())
+        self.assertEqual(it.verdict, "유지")
+
+    def test_optimizer_respects_target_roas(self):
+        from optimize import optimize_bids
+        it = Item(id="k", name="k", level="keyword", bid=500, clk=200, cost=100000, verdict="감액", real_roas=4.2, profit=10000)
+
+        class Api:
+            def performance(self, cid, kid, bids, device="MOBILE"):
+                return [{"bid": b, "clicks": b / 2, "cost": b * b / 20} for b in bids]
+        optimize_bids(Api(), "1", [it], Settings(target_roas=500), [])
+        self.assertNotEqual(it.verdict, "증액")
+
+
+class KeywordExpansionSafetyTest(unittest.TestCase):
+    def test_ai_keywords_skip_losing_groups_and_too_broad_terms(self):
+        import collect
+        from unittest import mock
+        items = [Item(id="a", name="꽃", level="keyword", adgroup="좋음", adgroup_id="grp-g", campaign="c", verdict="유지", clk=50, cost=1000),
+                 Item(id="b", name="꽃집", level="keyword", adgroup="나쁨", adgroup_id="grp-b", campaign="c", verdict="유지", clk=90, cost=1000),
+                 Item(id="c", name="꽃다발", level="keyword", adgroup="나쁨", adgroup_id="grp-b", campaign="c", verdict="감액", clk=10, cost=9000)]
+
+        class Api:
+            def related_keywords(self, cid, hints):
+                v = {"꽃배달": "900", "꽃": "990000", "꽃무료나눔": "5000"}
+                return [{"relKeyword": h, "monthlyPcQcCnt": v.get(h, "0"), "monthlyMobileQcCnt": "0"} for h in hints]
+        sent = {}
+
+        def fake(groups, existing, business=""):
+            sent["g"] = [g["adgroupId"] for g in groups]
+            return [{"adgroupId": "grp-g", "keyword": "꽃배달"}, {"adgroupId": "grp-g", "keyword": "꽃무료나눔"}]
+        with mock.patch.object(collect, "suggest_keywords", fake):
+            out = collect.ai_keywords(Api(), "1", items, [], "", {})
+        self.assertEqual(sent["g"], ["grp-g"])                               # 광고비 대부분이 감액인 그룹은 빼고
+        self.assertEqual([k["term"] for k in out], ["꽃배달"])                 # '나눔' 같은 말은 시험 등록 안 함
+
+    def test_positive_candidates_need_mostly_good_group(self):
+        from optimize import positive_candidates
+        terms = [{"adgroup": "grp-1", "term": "텀블러 각인", "imp": 100, "clk": 20, "cost": 5000}]
+        items = [{"name": "a", "level": "keyword", "adgroupId": "grp-1", "adgroup": "g", "verdict": "유지", "cost": 1000},
+                 {"name": "b", "level": "keyword", "adgroupId": "grp-1", "adgroup": "g", "verdict": "중단 검토", "cost": 9000}]
+        self.assertEqual(positive_candidates(terms, items, {"grp-1": ("c", "g")}), [])
+
+
+class AuditNumbersAndLeadsTest(unittest.TestCase):
+    def test_fake_leads_beyond_naver_clicks_are_dropped_and_flagged(self):
+        from leads import apply_leads
+        items = [Item(id="nkw-v", name="v", level="keyword", clk=10, cost=5000, adgroup_id="grp-1"),
+                 Item(id="nkw-o", name="o", level="keyword", clk=200, cost=50000, adgroup_id="grp-1")]
+        data = {"installed": True, "keywords": [{"id": "nkw-v", "leads": 100, "visits": 100}, {"id": "nkw-o", "leads": 3, "visits": 150}],
+                "total": {"adLeads": 103}}
+        info = apply_leads(items, data, 0, 25.0)
+        self.assertEqual(items[0].extra["leads"], 5)                      # 클릭 10번이면 문의는 5건까지만 믿음
+        self.assertTrue(info["suspect"])
+        self.assertFalse(info["used"])                                    # 가짜 의심 → 판단에 안 씀
+        self.assertIn("가짜 신호", info["note"])
+
+    def test_stop_row_counts_money_once_and_group_ids_change_with_content(self):
+        from plan import build_plan
+        rep = {"mode": "profit", "period": {"days": 14}, "settings": {"minClicks": 20}, "totals": {"cost": 1, "clk": 1},
+               "items": [{"level": "keyword", "id": "k", "name": "k", "adgroup": "g", "cost": 140000, "clk": 80, "verdict": "중단 검토", "profit": -140000}],
+               "negativeKeywords": [{"term": "a", "cost": 700}]}
+        p = build_plan(rep)
+        stop = next(x for x in p if x["kind"] == "stop")
+        self.assertEqual((stop["saveDay"], stop["gainDay"]), (0, 10000))
+        neg1 = next(x for x in p if x["kind"] == "neg")["id"]
+        rep["negativeKeywords"] = [{"term": "b", "cost": 700}]
+        self.assertNotEqual(neg1, next(x for x in build_plan(rep) if x["kind"] == "neg")["id"])
+
+    def test_weekly_lines_do_not_claim_profit_without_tracking(self):
+        from run import weekly_lines
+        acts = [{"customerId": "1", "itemId": "k", "action": "bid_down", "doneAt": "2026-11-28T00:00:00Z",
+                 "before": {"costPerDay": 10000, "profitPerDay": -10000}, "after": {"costPerDay": 6000, "profitPerDay": -6000}}]
+        out = " ".join(weekly_lines(acts, "1", dt.date(2026, 11, 30), "efficiency"))
+        self.assertNotIn("이익", out)
+        self.assertIn("4,000원 절약", out)
+
+    def test_month_compare_uses_per_day_when_lengths_differ(self):
+        from mailer import compare_table
+        html = compare_table({"cost": 280000, "clk": 280, "sales": 0}, {"cost": 310000, "clk": 310, "sales": 0}, "2월", "1월", True, (28, 31))
+        self.assertIn("하루 평균", html)
+        self.assertIn("10,000원", html)
+        self.assertNotIn("▼", html.split("광고비")[1].split("</tr>")[0])   # 같은 하루 광고비면 줄었다고 하지 않음
+
+
+class WatchPausedTest(unittest.TestCase):
+    def test_paused_campaigns_are_not_watched(self):
+        import watch
+        seen = {}
+
+        class Api:
+            def campaigns(self, cid):
+                return [{"nccCampaignId": "cmp-a", "status": "PAUSED"}, {"nccCampaignId": "cmp-b", "userLock": True},
+                        {"nccCampaignId": "cmp-c", "status": "ELIGIBLE"}]
+
+            def stats_breakdown(self, cid, ids, *a, **k):
+                seen["ids"] = list(ids)
+                return {}
+
+            def __getattr__(self, n):
+                return lambda *a, **k: {}
+        try:
+            watch.check_client(Api(), "1", dt.datetime(2026, 12, 2, 15, 0))
+        except Exception:
+            pass
+        self.assertEqual(seen.get("ids"), ["cmp-c"])
+
+
+class EmptyAccountTest(unittest.TestCase):
+    def test_empty_account_is_not_reported_as_all_good(self):
+        from setup_plan import setup_plan
+        p = setup_plan({"itemCount": 0, "totals": {"cost": 0}, "period": {"days": 28}, "client": {"name": "x"}})
+        self.assertEqual([r["area"] for r in p["items"]], ["광고 데이터"])
+        self.assertEqual(p["items"][0]["status"], "todo")
+        self.assertNotEqual(analyze([], Settings())["mode"], "profit")
+
+
+class DeviceSetupTest(unittest.TestCase):
+    def test_reads_weights_and_pc_mobile_target(self):
+        from collect import device_setting, device_summary
+        g1 = {"name": "a", "pcNetworkBidWeight": 100, "mobileNetworkBidWeight": 70,
+              "targets": [{"targetTp": "PC_MOBILE_TARGET", "target": {"pc": True, "mobile": False}}]}
+        g2 = {"name": "b", "pcNetworkBidWeight": 100, "mobileNetworkBidWeight": 100}
+        d = device_summary([device_setting(g1, "c"), device_setting(g2, "c")])
+        self.assertEqual((d["groups"], d["mobileOff"], d["pcOff"], d["mobileLow"], d["known"]), (2, 1, 0, 0, True))
+        self.assertEqual(d["list"][0]["mobileOn"], False)
+        from insights import breakdown_rows
+        rows = breakdown_rows({"P": {"impCnt": 900, "clkCnt": 9, "salesAmt": 900}, "M": {"impCnt": 0, "clkCnt": 0, "salesAmt": 0}}, Settings(vat=False), "device")
+        self.assertEqual({r["key"]: r["imp"] for r in rows}, {"PC": 900, "모바일": 0})
+
+
+class ConsoleNumberAndHourlyTest(unittest.TestCase):
+    def test_console_number_suffix_is_not_part_of_brand(self):
+        from optimize import brand_name
+        self.assertEqual(brand_name("가나상사2"), "가나상사")
+        self.assertEqual(brand_name("가나상사 (2)"), "가나상사")
+        self.assertEqual(brand_name("7번가피자"), "7번가피자")
+
+    def test_unreadable_hourly_data_does_not_claim_budget_ran_out(self):
+        from optimize import budget_exhaustion
+        camps = [{"nccCampaignId": "c1", "name": "쇼핑", "useDailyBudget": True, "dailyBudget": 250000}]
+        hourly = {"c1": {"00~01": {"impCnt": 900, "salesAmt": 250000, "clkCnt": 90}}}     # 시간대를 못 읽어 전부 0시로 모임
+        self.assertEqual(budget_exhaustion(camps, hourly, {"c1": 250000}, {"c1": "유지"}, {"c1": 240000}), [])
+
+
+class PlanStepsTest(unittest.TestCase):
+    def test_rows_carry_where_steps_and_caution(self):
+        from plan import build_plan
+        rep = {"mode": "profit", "period": {"days": 28}, "settings": {"minClicks": 20}, "totals": {"cost": 1, "clk": 1},
+               "items": [{"level": "keyword", "id": "k", "name": "현수막", "campaign": "C", "adgroup": "G", "cost": 90000, "clk": 60,
+                          "bid": 1000, "suggestedBid": 700, "verdict": "감액"}],
+               "shoppingProducts": [{"id": "nad-1", "name": "큰상품", "campaign": "쇼핑", "adgroup": "주요", "cost": 2800000, "clk": 750,
+                                     "sales": 3700000, "verdict": "중단 검토"},
+                                    {"id": "nad-2", "name": "잘팔림", "campaign": "쇼핑", "adgroup": "주요", "cost": 170000, "clk": 60,
+                                     "sales": 2000000, "verdict": "증액"}]}
+        p = {x["id"]: x for x in build_plan(rep)}
+        self.assertIn("입찰가를 1,000원에서 700원으로 바꾸기", p["down:k"]["steps"])
+        self.assertIn("광고그룹 'G'", p["down:k"]["where"])
+        self.assertIn("끄지는 마세요", p["shopdown:nad-1"]["caution"])
+        self.assertIn("10~20% 높게", p["shopup:nad-2"]["steps"])
+
+
+class MarginUnconfirmedTest(unittest.TestCase):
+    def test_selling_keyword_is_not_stopped_before_margin(self):
+        from analyze import Settings, Item, judge
+        s = Settings.from_dict({"margin": 25, "minClicks": 20, "marginConfirmed": False})
+        it = Item(level="keyword", id="k", name="가나", campaign="C", cost=100000, clk=60, sales=100000)
+        it.real = 100000; it.real_roas = 1.0; it.be = 4.0
+        self.assertEqual(judge(it, s), "감액")
+        s2 = Settings.from_dict({"margin": 25, "minClicks": 20})
+        self.assertEqual(judge(it, s2), "중단 검토")
+        it.real = 0
+        self.assertEqual(judge(it, s), "중단 검토")      # 하나도 안 팔리면 마진과 상관없음
+
+
+class BaselineModeTest(unittest.TestCase):
+    """마진율을 모르는 고객, 시작 전 실제 ROAS 를 기준선으로 판단"""
+    def _it(self, real, cost=100000, clk=60):
+        from analyze import Item
+        it = Item(level="keyword", id="k", name="가나", campaign="C", cost=cost, clk=clk, sales=real)
+        return it
+
+    def test_settings_use_baseline_as_breakeven(self):
+        from analyze import Settings
+        s = Settings.from_dict({"margin": 25, "marginConfirmed": False, "marginUnknown": True, "baselineRoas": 400})
+        self.assertEqual(s.baseline_roas, 400)
+        self.assertAlmostEqual(s.margin, 25.0)
+        s = Settings.from_dict({"margin": 25, "marginConfirmed": False, "marginUnknown": True, "baselineRoas": 250})
+        self.assertAlmostEqual(s.margin, 40.0)
+        # 마진을 확인했으면 기준선은 쓰지 않음 · 기준선이 너무 낮으면 쓰지 않음
+        self.assertEqual(Settings.from_dict({"margin": 30, "marginConfirmed": True, "marginUnknown": True, "baselineRoas": 250}).baseline_roas, 0)
+        self.assertEqual(Settings.from_dict({"marginConfirmed": False, "marginUnknown": True, "baselineRoas": 10}).baseline_roas, 0)
+
+    def test_judge_against_baseline(self):
+        from analyze import Settings, evaluate
+        s = Settings.from_dict({"minClicks": 20, "marginConfirmed": False, "marginUnknown": True, "baselineRoas": 300})
+        self.assertEqual(evaluate(self._it(600000), s).verdict, "증액")     # 기준선의 2배
+        self.assertEqual(evaluate(self._it(320000), s).verdict, "유지")     # 기준선 근처
+        self.assertEqual(evaluate(self._it(150000), s).verdict, "감액")     # 기준선의 절반, 팔리긴 하니 끄지 않고 낮춤
+        self.assertEqual(evaluate(self._it(0), s).verdict, "중단 검토")     # 클릭 충분한데 하나도 안 팔림
+
+    def test_summary_mentions_baseline_not_profit(self):
+        from analyze import Settings, Item, analyze, rule_summary
+        s = Settings.from_dict({"minClicks": 20, "marginConfirmed": False, "marginUnknown": True, "baselineRoas": 300})
+        res = analyze([Item(level="keyword", id="k", name="가나", campaign="C", cost=100000, clk=60, sales=400000)], s)
+        txt = " ".join(rule_summary(res, s))
+        self.assertIn("기준선", txt)
+        self.assertNotIn("남은 돈은", txt)
+
+
+class FirstClientAuditTest(unittest.TestCase):
+    """첫 고객 점검에서 나온 것들"""
+    def test_one_big_order_does_not_raise(self):
+        from analyze import Settings, Item, evaluate
+        s = Settings.from_dict({"margin": 30, "minClicks": 30})
+        it = Item(level="keyword", id="k", name="가나", campaign="C", cost=100000, clk=35, sales=3000000, conv=1)
+        self.assertEqual(evaluate(it, s).verdict, "유지")
+        it = Item(level="keyword", id="k", name="가나", campaign="C", cost=100000, clk=35, sales=3000000, conv=4)
+        self.assertEqual(evaluate(it, s).verdict, "증액")
+
+    def test_baseline_mode_keeps_near_average(self):
+        from analyze import Settings, Item, evaluate
+        s = Settings.from_dict({"minClicks": 20, "marginConfirmed": False, "marginUnknown": True, "baselineRoas": 400})
+        it = Item(level="keyword", id="k", name="가나", campaign="C", cost=100000, clk=60, sales=300000, conv=5)   # 기준선의 0.75배
+        self.assertEqual(evaluate(it, s).verdict, "유지")
+        self.assertEqual(Settings.from_dict({"marginConfirmed": False, "marginUnknown": True, "baselineRoas": 2000}).baseline_roas, 0)
+        self.assertEqual(Settings.from_dict({"marginConfirmed": False, "marginUnknown": True, "baselineRoas": 60}).baseline_roas, 0)
+
+    def test_brand_terms_and_release(self):
+        from analyze import Item
+        from collect import mark_brand
+        a = Item(level="keyword", id="a", name="투모로우", campaign="C", cost=360000, clk=400, sales=0)
+        b = Item(level="keyword", id="b", name="투모로우 간판", campaign="C", cost=30000, clk=40, sales=0)
+        c = Item(level="keyword", id="c", name="투모로우 영화", campaign="C", cost=30000, clk=40, sales=0)
+        mark_brand([a, b, c], "투모로우")
+        self.assertFalse(a.extra.get("brand"))       # 클릭 400번에 매출 0, 보호 풂
+        self.assertTrue(b.extra.get("brand"))
+        for it in (a, b, c):
+            it.extra.pop("brand", None)
+        mark_brand([a, b, c], "투모로우", ["투모로우간판"])
+        self.assertTrue(b.extra.get("brand"))
+        self.assertFalse(c.extra.get("brand"))       # 직접 지정했으면 그것만
+        b.extra.pop("brand", None)
+        mark_brand([b], "투모로우", [])
+        self.assertFalse(b.extra.get("brand"))       # '없음'
+
+    def test_company_form_stripped_and_product_margin_order(self):
+        from optimize import brand_name
+        from analyze import Settings, Item
+        self.assertEqual(brand_name("(주)투모로우"), "투모로우")
+        self.assertEqual(brand_name("주식회사 투모로우"), "투모로우")
+        s = Settings.from_dict({"productMargins": {"텀블러": 50, "텀블러 세트": 20}})
+        it = Item(level="product", id="p", name="텀블러 세트 2개입", campaign="C")
+        self.assertEqual(s.margin_for(it), 20)
+
+
+class FirstClientAudit2Test(unittest.TestCase):
+    def test_placeholder_conversion_value_uses_efficiency(self):
+        from analyze import Settings, Item, analyze
+        s = Settings.from_dict({"margin": 30, "minClicks": 20})
+        items = [Item(level="keyword", id=f"k{i}", name=f"키워드{i}", campaign="C", cost=50000, clk=60, sales=2, conv=2) for i in range(3)]
+        self.assertEqual(analyze(items, s)["mode"], "efficiency")      # 전환 1건에 1원, 실제 매출 아님
+        items = [Item(level="keyword", id=f"k{i}", name=f"키워드{i}", campaign="C", cost=50000, clk=60, sales=90000, conv=2) for i in range(3)]
+        self.assertEqual(analyze(items, s)["mode"], "profit")
+
+    def test_free_in_any_order_is_buyer(self):
+        from analyze import Settings
+        from insights import negative_candidates
+        items = [{"name": "임플란트", "level": "keyword", "adgroup": "G", "adgroupId": "g", "verdict": "중단 검토", "cost": 10000}]
+        terms = [{"adgroup": "g", "term": t, "imp": 10, "clk": 5, "cost": 3000} for t in ("임플란트 상담무료", "간판 견적 무료", "당근 케이크 맛집", "무료 다운로드")]
+        got = {x["term"]: x for x in negative_candidates(terms, items, {"g": ("C", "G")}, Settings())}
+        for t in ("임플란트 상담무료", "간판 견적 무료", "당근 케이크 맛집"):
+            self.assertNotEqual(got.get(t, {}).get("kind"), "junk", t)
+        self.assertEqual(got["무료 다운로드"]["kind"], "junk")
+
+    def test_calibrate_rate_ignores_off(self):
+        import calibrate
+        self.assertNotIn("off", calibrate.RATE_CUT_ACTIONS)
+
+
+class AutopilotStageTest(unittest.TestCase):
+    def test_stage(self):
+        import datetime as dt
+        from run import autopilot_stage
+        on = {"autopilotOnAt": "2026-12-01"}
+        self.assertEqual(autopilot_stage(on, dt.date(2026, 12, 1)), "warm1")
+        self.assertEqual(autopilot_stage(on, dt.date(2026, 12, 14)), "warm14")
+        self.assertEqual(autopilot_stage(on, dt.date(2026, 12, 15)), "start")
+        self.assertEqual(autopilot_stage(on, dt.date(2026, 12, 16)), "")
+        self.assertEqual(autopilot_stage({}, dt.date(2026, 12, 16)), "")
+
+
+class AmbiguousBrandTest(unittest.TestCase):
+    def test_flag_any_client(self):
+        from analyze import Item
+        from collect import ambiguous_brand
+        kws = [Item(level="keyword", id="a", name="투모로우", campaign="C", cost=300000, clk=300, sales=0),
+               Item(level="keyword", id="b", name="투모로우 영화", campaign="C", cost=50000, clk=60, sales=0)]
+        self.assertIsNotNone(ambiguous_brand(kws, "투모로우", None))
+        self.assertIsNone(ambiguous_brand(kws, "투모로우", ["투모로우간판"]))        # 직접 지정했으면 안 띄움
+        ok = [Item(level="keyword", id="a", name="유어팀 간판", campaign="C", cost=300000, clk=300, sales=900000)]
+        self.assertIsNone(ambiguous_brand(ok, "유어팀", None))                       # 상호 검색이 잘 팔리면 정상
+
+    def test_name_collision_terms_are_review_or_junk(self):
+        from insights import JUNK_WORDS
+        for w in ("영화", "다시보기", "줄거리"):
+            self.assertIn(w, JUNK_WORDS)
+
+
+class AutoBrakeLineTest(unittest.TestCase):
+    def test_brake_message_reaches_mail(self):
+        from run import run_autopilot
+        class D:
+            def call(self, m, p):
+                return {"ok": True, "skipped": "자동 브레이크: 최근 3일 하루 광고비가 늘어 오늘은 바꾸지 않음", "done": []} if p.endswith("/bids") else {"ok": True, "done": []}
+        line = run_autopilot(D(), "1")
+        self.assertIn("자동 브레이크", line)
+
+
+class SplitRowsTest(unittest.TestCase):
+    def test_both_shapes(self):
+        from naver_api import _split_rows
+        self.assertEqual(_split_rows({"id": "c", "breakdowns": [{"name": "P", "clkCnt": 3}]}, "pcMblTp")[0][0], "P")
+        self.assertEqual(_split_rows({"id": "c", "breakdowns": [{"value": "13", "clkCnt": 3}]}, "hh24")[0][0], "13")
+        self.assertEqual(_split_rows({"id": "c", "pcMblTp": "M", "clkCnt": 3}, "pcMblTp")[0][0], "M")
+        self.assertEqual(_split_rows({"id": "c", "clkCnt": 3}, "hh24"), [])
+
+
+class BizmoneyPlanTest(unittest.TestCase):
+    def test_low_balance_is_first(self):
+        from plan import build_plan
+        from alerts import find_alerts
+        daily = [{"date": f"2026-11-{d:02d}", "cost": 100000, "clk": 30, "conv": 1, "sales": 300000} for d in range(1, 15)]
+        al = find_alerts(daily, has_conversion=True, bizmoney=50000)
+        rep = {"mode": "profit", "period": {"days": 14}, "settings": {"minClicks": 20}, "totals": {"cost": 1, "clk": 1}, "alerts": al,
+               "items": [{"level": "keyword", "id": "k", "name": "가나", "campaign": "C", "adgroup": "G", "cost": 900000, "clk": 600,
+                          "bid": 1000, "suggestedBid": 700, "verdict": "감액"}]}
+        p = build_plan(rep)
+        self.assertEqual(p[0]["kind"], "money")
+        self.assertIn("오늘 안에", p[0]["why"])
+        self.assertNotIn("urgent", p[0])
+
+
+class DarkWeekdayTest(unittest.TestCase):
+    def test_weekend_zero(self):
+        import datetime as dt
+        from setup_plan import dark_weekdays
+        start = dt.date(2026, 11, 2)   # 월요일
+        daily = [{"date": (start + dt.timedelta(days=i)).isoformat(),
+                  "cost": 0 if (start + dt.timedelta(days=i)).weekday() >= 5 else 100000} for i in range(21)]
+        self.assertEqual(dark_weekdays(daily), ["토", "일"])
+        self.assertEqual(dark_weekdays([{**d, "cost": 1000} for d in daily]), [])
+        self.assertEqual(dark_weekdays([{**d, "cost": 0} for d in daily]), [])
+
+
+class AgencyOwnerTest(unittest.TestCase):
+    def test_agency_login_from_links(self):
+        from accounts import load_accounts
+        from naver_api import NaverAds
+
+        class Stub(NaverAds):
+            def get(self, path, customer_id=None, **params):
+                return [{"clientCustomerId": 11, "clientLoginId": "가나", "managerLoginId": "agency1", "managerCustomerId": 99}]
+        acc = load_accounts({"NAVER_API_KEY": "k", "NAVER_SECRET_KEY": "s", "NAVER_CUSTOMER_ID": "99"}, make=Stub)
+        self.assertEqual(acc.agency["loginId"], "agency1")
+        self.assertEqual(acc.agency["customerId"], "99")
+
+
+class TopRankTest(unittest.TestCase):
+    def test_no_raise_when_always_first(self):
+        from analyze import Settings, Item
+        from collect import suggest_bids
+        s = Settings.from_dict({"margin": 30, "minClicks": 20})
+        it = Item(level="keyword", id="nkw-1", name="가나", campaign="C", cost=100000, clk=200, sales=900000, bid=500, rank=1.0)
+        it.verdict = "증액"; it.extra["vpc"] = 900
+
+        class NoApi:
+            def position_bids(self, *a, **k):
+                return {}
+        suggest_bids(NoApi(), "1", [it], s)
+        self.assertEqual(it.verdict, "유지")
+        self.assertIn("1.0위", it.note)
+
+
+class ZeroTargetsWarnTest(unittest.TestCase):
+    """분석할 계정이 0곳인 날은 조용히 끝내지 않고 결과 메일에 경고 (첫 묶음만, 같은 경고가 네 번 오지 않게)."""
+
+    def test_first_shard_writes_warning(self):
+        import tempfile
+        import run as R
+        with tempfile.TemporaryDirectory() as d:
+            p = os.path.join(d, "s.txt")
+            with mock.patch.dict(os.environ, {"SUMMARY_FILE": p, "SHARD": "0", "SHARDS": "4", "DASHBOARD_URL": "", "DASHBOARD_TOKEN": ""}):
+                R.report_zero(dt.date(2026, 12, 6))
+            self.assertIn("0곳", open(p).read())
+            q = os.path.join(d, "t.txt")
+            with mock.patch.dict(os.environ, {"SUMMARY_FILE": q, "SHARD": "2", "SHARDS": "4", "DASHBOARD_URL": "", "DASHBOARD_TOKEN": ""}):
+                R.report_zero(dt.date(2026, 12, 6))
+            self.assertFalse(os.path.exists(q))
+
+
+class RunawayTest(unittest.TestCase):
+    """1시간마다: 오늘 광고비가 있는 키워드만 홈페이지로 넘김 (3배 · 전환 0 판단은 홈페이지가 다시 함)."""
+
+    def test_candidates(self):
+        from watch import runaway_candidates
+        watch = [{"id": "nkw-1", "avg": 1000}, {"id": "nkw-2", "avg": 1000}]
+        out = runaway_candidates(watch, {"nkw-1": {"salesAmt": 12000, "ccnt": 0}, "nkw-2": {"salesAmt": 0}})
+        self.assertEqual(out, [{"id": "nkw-1", "today": 12000, "conv": 0.0}])
+
+
+class MarketCalendarTest(unittest.TestCase):
+    """시장 달력: 공휴일 · 기념일 · 작년 같은 때(이 계정)의 다음 2주 수요."""
+
+    def test_events(self):
+        from calendar_kr import events_of, upcoming, last_year_date
+        names = {n for n, _ in events_of(2026)}
+        for n in ("설날", "추석", "어린이날", "빼빼로데이", "블랙프라이데이", "크리스마스"):
+            self.assertIn(n, names)
+        self.assertEqual(dict(events_of(2026))["블랙프라이데이"], dt.date(2026, 11, 27))
+        self.assertIn("크리스마스", [n for n, _ in upcoming(dt.date(2026, 12, 20))])
+        self.assertEqual(last_year_date("추석", dt.date(2026, 9, 25)), dt.date(2025, 10, 6))
+
+    def test_season_signal(self):
+        from calendar_kr import season_signal
+
+        class Api:
+            def stats(self, cid, ids, a, b):
+                d0, d1 = dt.date.fromisoformat(a), dt.date.fromisoformat(b)
+                days = (d1 - d0).days + 1
+                # 작년 12월 중순부터 매출이 2배 (성수기) · 크리스마스 앞뒤는 3배
+                per = lambda d: 30000 if dt.date(2025, 12, 24) <= d <= dt.date(2025, 12, 26) else 20000 if d >= dt.date(2025, 12, 13) else 10000
+                return {"c": {"convAmt": sum(per(d0 + dt.timedelta(days=i)) for i in range(days))}}
+        s = season_signal(Api(), "1", ["c"], dt.date(2026, 12, 15))
+        self.assertGreater(s["next14"], 0.5)
+        self.assertIn("성수기", s["advice"])
+        self.assertTrue(any(e["name"] == "크리스마스" and e["lift"] > 0.3 for e in s["events"]))
+        self.assertIsNone(season_signal(type("A", (), {"stats": lambda *a: {}})(), "1", ["c"], dt.date(2026, 12, 15)))
+
+
+class LearningTest(unittest.TestCase):
+    """업체 간 학습: 홈페이지가 준 조정값을 이번 실행의 판단 기준에 더함 (범위 안으로)."""
+
+    def test_apply(self):
+        from run import apply_learning
+        confs = {"1": {"tuning": {"upRatio": 1.3, "downRatio": 0.7, "step": 0.2}}, "2": {}}
+        self.assertIn("증액", apply_learning(confs, {"upAdj": 0.1, "downAdj": -0.05}))
+        self.assertEqual(confs["1"]["tuning"]["upRatio"], 1.4)
+        self.assertEqual(confs["2"]["tuning"]["downRatio"], 0.65)
+        self.assertEqual(apply_learning(confs, {"upAdj": 0, "downAdj": 0}), "")
+        self.assertEqual(apply_learning(confs, None), "")
+
+
+class LandingScoreTest(unittest.TestCase):
+    """광고 페이지별 성적, 계정 평균 전환율의 절반도 안 되는 페이지를 광고비 큰 순으로."""
+
+    def test_scores(self):
+        from collect import landing_scores
+        from analyze import Item
+        items = [Item(id="k1", name="a", level="keyword", adgroup_id="g1", cost=100000, clk=400, conv=2),
+                 Item(id="k2", name="b", level="keyword", adgroup_id="g2", cost=100000, clk=400, conv=20)]
+        out = landing_scores([("https://a.kr/bad", "g1"), ("https://a.kr/good", "g2")], items)
+        self.assertEqual([x["url"] for x in out], ["https://a.kr/bad"])
+        self.assertEqual(landing_scores([("u", "g1")], [Item(id="k", name="a", level="keyword", adgroup_id="g1", cost=1, clk=10, conv=0)]), [])
+
+
+class ReviewFixTest(unittest.TestCase):
+    """검토 반영: 시장 달력은 같은 단위로만 비교 · 블랙프라이데이 날짜 · 시간대 배분안."""
+
+    def test_same_unit(self):
+        from calendar_kr import season_signal
+
+        class Api:
+            def stats(self, cid, ids, a, b):
+                d0 = dt.date.fromisoformat(a)
+                # 작년 기준 기간엔 매출이 있고, 다음 2주엔 클릭만 (매출 0), 예전엔 매출 ÷ 클릭으로 −99.7%
+                if d0 < dt.date(2025, 12, 1):
+                    return {"c": {"convAmt": 280000, "clkCnt": 280}}
+                return {"c": {"convAmt": 0, "clkCnt": 140}}
+        s = season_signal(Api(), "1", ["c"], dt.date(2026, 11, 30))
+        self.assertEqual(s["metric"], "매출")
+        self.assertEqual(s["next14"], -1.0)          # 같은 단위(매출)로 보면 진짜로 0 → −100%
+
+    def test_black_friday(self):
+        from calendar_kr import events_of
+        self.assertEqual(dict(events_of(2030))["블랙프라이데이"], dt.date(2030, 11, 29))
+        self.assertEqual(dict(events_of(2026))["블랙프라이데이"], dt.date(2026, 11, 27))
+
+
+class SiteDownTest(unittest.TestCase):
+    def test_site_down_vs_key_problem(self):
+        import watch
+        self.assertTrue(watch.site_down("홈페이지에 저장한 계정 키를 못 가져옴 (HTTP 500)"))
+        self.assertTrue(watch.site_down("홈페이지에 저장한 계정 키를 못 가져옴 (URLError)"))
+        self.assertFalse(watch.site_down("홈페이지에 저장한 계정 키를 못 가져옴 (HTTP 401), 연동 키"))
+        self.assertFalse(watch.site_down(""))
+
+    def test_alert_skips_without_mail_settings(self):
+        import watch, datetime as dt
+        from unittest import mock
+        with mock.patch.dict(os.environ, {"REPORT_TO": "", "SMTP_USER": ""}):
+            watch.alert_site_down("x (HTTP 500)", dt.datetime(2026, 12, 7, 2))    # 메일 설정 없으면 조용히 넘어감
+
+
+class DetailBreakdownTest(unittest.TestCase):
+    # 네이버 AD_DETAIL 줄: 날짜, 광고주, 캠페인, 그룹, 키워드, 소재, 비즈채널, 시간, 지역, 매체, PC/모바일, 노출, 클릭, 비용, 순위합, 조회
+    AD = {"2026-12-06": [
+        ["20261206", "1", "cmp-1", "grp-1", "nkw-a", "nad-1", "bsn-1", "9", "11", "27758", "M", "100", "10", "5000", "300", "0"],
+        ["20261206", "1", "cmp-1", "grp-1", "nkw-a", "nad-1", "bsn-1", "21", "11", "27758", "P", "50", "2", "1200", "100", "0"],
+        ["20261206", "1", "cmp-2", "grp-2", "nkw-b", "nad-2", "bsn-1", "9", "11", "27758", "M", "40", "4", "800", "80", "0"],
+        ["garbage"]]}
+    CONV = {"2026-12-06": [["20261206", "1", "cmp-1", "grp-1", "nkw-a", "nad-1", "bsn-1", "9", "11", "27758", "M", "1", "1", "2", "60000"]]}
+
+    def test_hour_and_device_totals(self):
+        from insights import detail_breakdown
+        h, d, ok, bad = detail_breakdown(self.AD, self.CONV)
+        self.assertEqual((ok, bad), (3, 1))
+        self.assertEqual(h["9"]["clkCnt"], 14)
+        self.assertEqual(h["9"]["salesAmt"], 5800)
+        self.assertEqual(h["9"]["ccnt"], 2)
+        self.assertEqual(h["9"]["convAmt"], 60000)
+        self.assertEqual(d["P"]["clkCnt"], 2)
+        self.assertEqual(d["M"]["impCnt"], 140)
+
+    def test_column_order_shift_still_read(self):
+        from insights import detail_breakdown
+        shifted = {"d": [["20261206", "1", "cmp-1", "grp-1", "nkw-a", "nad-1", "bsn-1", "x", "13", "11", "27758", "P", "7", "3", "900"]]}
+        h, d, ok, _ = detail_breakdown(shifted)
+        self.assertEqual(ok, 1)
+        self.assertEqual(h["13"]["clkCnt"], 3)
+        self.assertEqual(d["P"]["salesAmt"], 900)
+
+    def test_index_keyword_device_and_campaign_hours(self):
+        from insights import detail_index
+        ix = detail_index(self.AD)
+        self.assertEqual(ix["kwdev"]["nkw-a"]["M"]["clkCnt"], 10)
+        self.assertEqual(ix["kwdev"]["nkw-a"]["P"]["clkCnt"], 2)
+        self.assertEqual(ix["camphour"]["2026-12-06"]["cmp-1"]["21"]["salesAmt"], 1200)
+
+
+class NoEmDashTest(unittest.TestCase):
+    def test_ai_text_has_no_long_dash(self):
+        from ai import plain_text
+        self.assertEqual(plain_text("텀블러 끄기, 한 달 21만 원"), "텀블러 끄기, 한 달 21만 원")
+        self.assertNotIn("—", plain_text("가—나"))
+
+
+def _footer_follows_autopilot(self):
+    from mailer import build_html
+    self.assertIn("자동 운영이 켜져 있어", build_html(self.rep, "https://x/r/a", [], autopilot=True))
+    self.assertIn("자동 운영이 꺼져 있어", build_html(self.rep, "https://x/r/a", []))
+
+
+ReportTest.test_footer_follows_autopilot = _footer_follows_autopilot
+
+
+class CreativeAiOnlyForPlusTest(unittest.TestCase):
+    def test_no_copy_keyword_ext_ai_without_plus(self):
+        # 확장 운영이 꺼진 업체는 AI 새 문구 · 새 키워드 찾기 · 홍보 문구를 부르지 않음 (AI 비용)
+        import collect
+        called = []
+        orig = (collect.suggest_ad_copy, collect.ai_keywords)
+        collect.suggest_ad_copy = lambda *a, **k: called.append("copy") or {}
+        collect.ai_keywords = lambda *a, **k: called.append("kw") or []
+        try:
+            with mock.patch.dict(os.environ, {"ANTHROPIC_API_KEY": ""}):
+                build_report(FakeAPI(), {"id": "111", "name": "샵1"}, Settings(margin=25), dt.date(2026, 11, 30), creative_ai=False)
+            self.assertEqual(called, [])
+            with mock.patch.dict(os.environ, {"ANTHROPIC_API_KEY": ""}):
+                build_report(FakeAPI(), {"id": "111", "name": "샵1"}, Settings(margin=25), dt.date(2026, 11, 30), creative_ai=True)
+            self.assertIn("kw", called)                     # 켜진 업체는 그대로 부름
+        finally:
+            collect.suggest_ad_copy, collect.ai_keywords = orig

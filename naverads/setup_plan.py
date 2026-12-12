@@ -1,4 +1,4 @@
-"""세팅 점검표 — 키워드(파워링크) 광고를 '어떻게 세팅해야 성과가 나는지' 계정마다 영역별로 점검하고 할 일을 순서대로.
+"""세팅 점검표, 키워드(파워링크) 광고를 '어떻게 세팅해야 성과가 나는지' 계정마다 영역별로 점검하고 할 일을 순서대로.
 
 매일 리포트에서 이미 계산한 것(판정 · 기기 · 시간대 · 구조 · 확장소재 · 품질지수 · 예산 · 브랜드)을 한 장으로 모으고,
 지역 매장(○○점 · 법무법인 등)이면 지역 · 전화 · 영업시간 같은 매장형 항목을 더한다.
@@ -26,7 +26,37 @@ def _has(insights: list[dict], *words: str) -> list[dict]:
     return [i for i in insights or [] if any(w in str(i.get("title", "")) for w in words)]
 
 
+WEEKDAY_NAMES = "월화수목금토일"
+
+
+def dark_weekdays(daily: list[dict]) -> list[str]:
+    """기간 안에서 두 번 넘게 돌아왔는데 매번 광고비 0원인 요일 (다른 요일엔 광고비가 있을 때만).
+    오늘처럼 아직 덜 잡힌 날(partial)은 셈하지 않음."""
+    import datetime as _dt
+    seen: dict[int, list[float]] = {}
+    for d in daily:
+        if d.get("partial") or not d.get("date"):
+            continue
+        try:
+            wd = _dt.date.fromisoformat(str(d["date"])[:10]).weekday()
+        except ValueError:
+            continue
+        seen.setdefault(wd, []).append(float(d.get("cost") or 0))
+    if not any(c > 0 for v in seen.values() for c in v):
+        return []
+    dark = [WEEKDAY_NAMES[w] for w in sorted(seen) if len(seen[w]) >= 2 and all(c <= 0 for c in seen[w])]
+    return dark if len(dark) < 5 else []      # 거의 모든 요일이 0이면 요일 문제가 아니라 계정이 멈춘 것
+
+
 def setup_plan(report: dict) -> dict:
+    # 판단 기간에 광고 데이터가 하나도 없으면 점검표가 모두 '잘 됨'으로 보이던 것, 점검할 것이 없다고 정직하게
+    if report.get("itemCount") == 0 and "totals" in report and not (report.get("totals") or {}).get("cost"):
+        p = report.get("period") or {}
+        return {"local": False, "score": 0, "total": 1, "empty": True, "items": [{
+            "area": "광고 데이터", "status": "todo", "impact": 5, "auto": False,
+            "title": f"최근 {p.get('days', 28)}일 이 계정에서 광고비 · 클릭이 하나도 잡히지 않았습니다",
+            "action": "① 운영 콘솔의 이 고객 광고 계정 번호(CUSTOMER_ID)가 실제로 광고하는 계정과 같은지 ② 그 계정의 캠페인이 켜져 있고 "
+                      "비즈머니 잔액이 있는지 ③ 대행사 키라면 이 광고주가 '관리 중인 광고주'로 연결돼 있는지 확인해 주세요."}]}
     ins = report.get("insights") or []
     name = (report.get("client") or {}).get("name", "")
     local = is_local(name)
@@ -37,7 +67,7 @@ def setup_plan(report: dict) -> dict:
     def add(area, status, title, action="", auto=False, impact=2):
         rows.append({"area": area, "status": status, "title": title, "action": action, "auto": auto, "impact": impact})
 
-    # 1) 전환 추적 — 이게 없으면 '돈 버는 키워드 키우기 · 손해 키워드 줄이기'를 못 함
+    # 1) 전환 추적, 이게 없으면 '돈 버는 키워드 키우기 · 손해 키워드 줄이기'를 못 함
     li = report.get("leads") or {}
     if profit_mode and not li.get("used"):
         add("전환 추적", "ok", "구매 · 예약이 잡히고 있어 이익 기준으로 판단합니다")
@@ -58,7 +88,37 @@ def setup_plan(report: dict) -> dict:
     add("예산", "todo" if b else "ok", b[0]["title"] if b else "하루 예산이 잡혀 있습니다",
         b[0].get("detail", "") if b else "", auto=bool(b), impact=3)
 
-    # 3) 확장소재 — 노출 면적 · 클릭률 · 품질지수
+    # 2-1) 광고 페이지, 들어온 손님이 바로 연락할 수 있는지 · 검색한 내용이 보이는지 (사람 마케터가 가장 먼저 보는 것)
+    tr = report.get("tracking") or {}
+    ld = tr.get("landing") or {}
+    if ld.get("checked"):
+        bad = [p for p in tr.get("pages") or [] if p.get("contact") == [] or p.get("keywordMatch") is False
+               or (p.get("contact") and "tel" not in p["contact"])]
+        if bad:
+            parts = []
+            if ld.get("noContact"):
+                parts.append(f"연락 버튼이 없는 페이지 {ld['noContact']}곳")
+            if ld.get("noTel"):
+                parts.append(f"전화 걸기 버튼이 없는 페이지 {ld['noTel']}곳")
+            if ld.get("offTopic"):
+                parts.append(f"광고 키워드 내용이 안 보이는 페이지 {ld['offTopic']}곳")
+            first = bad[0]
+            add("광고 페이지", "todo", " · ".join(parts),
+                f"예) {first['url']}, {' / '.join(n for n in first.get('notes', []) if '버튼' in n or '키워드' in n)}. "
+                "휴대폰 화면 아래에 늘 보이는 '전화 걸기 · 카톡 상담' 버튼을 붙이고, 첫 화면 제목에 광고 키워드(상품 · 지역)를 넣으세요. "
+                "광고비는 그대로 두고 문의만 느는 가장 싼 개선입니다.", impact=5 if ld.get("noContact") else 4)
+        else:
+            add("광고 페이지", "ok", "광고 페이지에 연락 버튼이 있고 광고 키워드 내용이 보입니다")
+
+    # 2-2) 광고가 아예 안 나가는 요일, 일부러 끈 것인지 모르고 지나가기 쉬움 (예: 주말 0원)
+    dark = dark_weekdays(report.get("daily") or [])
+    if dark:
+        add("광고 요일", "todo", f"{' · '.join(dark)}요일에는 광고가 나가지 않습니다 (기간 내 그 요일 모두 광고비 0원)",
+            "일부러 끈 것이 아니라면 네이버 광고시스템 → 캠페인(또는 광고그룹) → 기본 정보 → 수정의 '요일/시간대' 설정과 "
+            "하루 예산을 확인하세요. 일부러 껐다면 이 줄은 무시해도 됩니다. 그 요일에 손님이 있는 업종이면 입찰가 가중치를 "
+            "낮게(예: 50%) 해서 시험 삼아 켜 보는 방법도 있습니다.", impact=3)
+
+    # 3) 확장소재, 노출 면적 · 클릭률 · 품질지수
     e = _has(ins, "확장소재")
     if local:
         need = "매장형은 전화번호 · 위치(플레이스) · 홍보문구 · 서브링크를 기본으로 붙이세요."
@@ -72,12 +132,12 @@ def setup_plan(report: dict) -> dict:
     add("광고 문구", "todo" if a else "ok", a[0]["title"] if a else "광고그룹마다 비교할 문구가 있습니다",
         a[0].get("detail", "") if a else "", auto=bool(a), impact=3)
 
-    # 5) 키워드 구조 — 중복 · 너무 큰 그룹 · 품질지수
-    st = _has(ins, "같은 키워드가 여러", "키워드가 너무 많은", "품질지수")
+    # 5) 키워드 구조, 중복 · 너무 큰 그룹 · 품질지수
+    st = _has(ins, "뜻이 다른 키워드가 섞인", "같은 키워드가 여러", "키워드가 너무 많은", "품질지수")
     add("키워드 구조", "todo" if st else "ok", " · ".join(i["title"] for i in st[:2]) if st else "키워드 배치가 깔끔합니다",
         st[0].get("detail", "") if st else "", impact=3)
 
-    # 6) 제외 키워드 — 엉뚱한 검색어로 새는 돈
+    # 6) 제외 키워드, 엉뚱한 검색어로 새는 돈
     n = _has(ins, "제외 키워드", "엉뚱한 검색어", "검색어")
     add("제외 키워드", "todo" if n else "ok", n[0]["title"] if n else "새는 검색어가 크지 않습니다",
         n[0].get("detail", "") if n else "", auto=bool(n), impact=3)
@@ -119,14 +179,18 @@ def setup_plan(report: dict) -> dict:
 
     # 9) 지역 (매장형)
     if local:
-        add("지역", "info", "매장형 계정입니다 — 노출 지역을 매장 반경(구 · 시 단위)으로 묶었는지 확인하세요",
+        add("지역", "info", "매장형 계정입니다, 노출 지역을 매장 반경(구 · 시 단위)으로 묶었는지 확인하세요",
             "전국 노출이면 방문할 수 없는 지역의 클릭에도 돈이 나갑니다. 네이버 광고 → 광고그룹 → 노출 지역에서 매장 주변 시 · 구만 고르세요.",
             impact=3)
 
     # 10) 브랜드 키워드
-    br = _has(ins, "브랜드")
-    add("브랜드 키워드", "todo" if br else "ok", br[0]["title"] if br else "브랜드 검색이 지켜지고 있습니다",
-        br[0].get("detail", "") if br else "", impact=2)
+    br = _has(ins, "브랜드", "업체명 키워드")
+    if report.get("brandUnknown"):
+        add("브랜드 키워드", "info", "업체명을 몰라 업체명 키워드를 점검하지 못했습니다",
+            "이 고객의 표시 이름이 네이버 로그인 아이디로 되어 있습니다. 운영 콘솔에서 표시 이름을 실제 상호로 바꾸면 다음 리포트부터 점검합니다.", impact=1)
+    else:
+        add("브랜드 키워드", "todo" if br else "ok", br[0]["title"] if br else "브랜드 검색이 지켜지고 있습니다",
+            br[0].get("detail", "") if br else "", impact=2)
 
     order = {"todo": 0, "info": 1, "ok": 2}
     rows.sort(key=lambda r: (order[r["status"]], -r["impact"]))

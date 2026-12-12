@@ -1,4 +1,4 @@
-"""네이버 API '모양' 알아보기 — 세팅 적용 기능(기기 가중치 · 노출 시간 · 지역 · 확장소재 · 비즈채널)을 정확히 만들려고,
+"""네이버 API '모양' 알아보기, 세팅 적용 기능(기기 가중치 · 노출 시간 · 지역 · 확장소재 · 비즈채널)을 정확히 만들려고,
 실제 계정에서 그 객체들이 어떤 칸(키)으로 되어 있는지만 읽는다. 읽기만 하고 아무것도 바꾸지 않음.
 
 공개 저장소 로그에 남으므로 '키 이름 · 값의 종류(숫자/글/참거짓/목록)'와 대문자 코드값(예: TIME_WEEKLY_TARGET)만 남기고,
@@ -32,7 +32,7 @@ def shape(v, depth: int = 0, key: str = ""):
 
 
 def probe(api, cid: str, campaign_id: str, adgroup_id: str) -> list[tuple[str, object]]:
-    """[(이름, 모양)] — 실패한 것은 (이름, "읽기 실패 HTTP n")."""
+    """[(이름, 모양)], 실패한 것은 (이름, "읽기 실패 HTTP n")."""
     out = []
     for label, path, params in (
         ("캠페인", f"/ncc/campaigns/{campaign_id}", {}),

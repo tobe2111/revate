@@ -179,7 +179,7 @@ const PLATFORMS = {
   },
   naver: {
     label: '네이버 검색광고',
-    hint: '네이버 광고시스템 → 보고서 → 키워드 보고서 다운로드 (.xlsx/.csv) — 노출수·클릭수·총비용·전환매출액 포함',
+    hint: '네이버 광고시스템 → 보고서 → 키워드 보고서 다운로드 (.xlsx/.csv), 노출수·클릭수·총비용·전환매출액 포함',
     unit: 'campaign', unitLabel: '캠페인',
     vatDefault: false, vatHint: '(네이버 보고서 "총비용(VAT포함)"이면 끄세요)',
     cols: {
@@ -439,7 +439,7 @@ function renderSettings() {
   document.getElementById('setVat').checked = s.vat;
   document.getElementById('vatHint').textContent = P.vatHint;
   const sel = document.getElementById('setBasis');
-  sel.innerHTML = P.basis.map(b => `<option value="${b.id}" ${basisAvailable(b.id) ? '' : 'disabled'}>${esc(b.name)}${basisAvailable(b.id) ? '' : ' — 보고서에 열 없음'}</option>`).join('');
+  sel.innerHTML = P.basis.map(b => `<option value="${b.id}" ${basisAvailable(b.id) ? '' : 'disabled'}>${esc(b.name)}${basisAvailable(b.id) ? '' : ', 보고서에 열 없음'}</option>`).join('');
   sel.value = basisAvailable(s.basis) ? s.basis : P.reported;
   document.getElementById('basisHint').textContent = (P.basis.find(b => b.id === sel.value) || {}).hint || '';
   const gb = document.getElementById('groupBy');

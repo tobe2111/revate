@@ -1,4 +1,4 @@
-"""'더 아낄 수 있는 곳' 찾기 — 요일·시간대·기기·검색어·광고 문구.
+"""'더 아낄 수 있는 곳' 찾기, 요일·시간대·기기·검색어·광고 문구.
 
 모든 판단은 '실제 이익' 기준(전환 추적이 있는 계정)입니다. 전환 추적이 없는 계정은
 요일·시간대·기기 손익을 말하지 않고, 검색어·문구처럼 클릭 효율로 볼 수 있는 것만 봅니다.
@@ -16,14 +16,16 @@ DEVICE_NAMES = {"P": "PC", "PC": "PC", "M": "모바일", "MOBILE": "모바일", 
 MIN_SHARE = 0.08          # 전체 광고비의 8% 이상 쓰는 구간만 말함
 # 사려는 사람이 아닐 가능성이 큰 검색어 (제외 키워드 후보)
 JUNK_WORDS = ("무료", "공짜", "중고", "알바", "구인", "채용", "하는법", "하는 법", "만드는법", "만들기", "뜻",
-              "도안", "diy", "DIY", "부업", "나눔", "당근", "이벤트 당첨", "재택", "버리는", "폐기")
+              "도안", "diy", "DIY", "부업", "나눔", "당근", "이벤트 당첨", "재택", "버리는", "폐기",
+              # 상호가 작품 · 노래 이름과 겹칠 때 들어오는 검색 (예: '투모로우 영화'). 업체가 이 말을 키워드로 쓰면 빠짐
+              "영화", "드라마", "다시보기", "줄거리", "결말", "출연진", "가사", "ost", "OST", "웹툰", "몇부작")
 
 
-def _row(key: str, cost: float, clk: float, conv: float, sales: float, s: Settings) -> dict:
+def _row(key: str, cost: float, clk: float, conv: float, sales: float, s: Settings, imp: float = 0) -> dict:
     cost_v = cost * (1.1 if s.vat else 1)
     real = sales * (1 - s.organic / 100) * (1 - s.refund / 100)     # 키워드 이익 계산과 같은 기준
     return {"key": key, "cost": round(cost_v), "clk": round(clk), "conv": round(conv, 1), "sales": round(sales),
-            "profit": round(real * s.margin / 100 - cost_v), "roas": round(real / cost_v, 3) if cost_v else 0}
+            "profit": round(real * s.margin / 100 - cost_v), "roas": round(real / cost_v, 3) if cost_v else 0, "imp": round(imp)}
 
 
 def weekday_rows(daily: list[dict], s: Settings) -> list[dict]:
@@ -45,13 +47,13 @@ def breakdown_rows(raw: dict[str, dict], s: Settings, kind: str) -> list[dict]:
         elif kind == "hour":
             key = f"{int(to_num(key)):02d}"
         rows.append(_row(key, to_num(v.get("salesAmt")), to_num(v.get("clkCnt")), to_num(v.get("ccnt")),
-                         to_num(v.get("convAmt")), s))
+                         to_num(v.get("convAmt")), s, to_num(v.get("impCnt"))))
     merged: dict[str, dict] = {}
     for r in rows:   # 같은 이름(예: 'P' 와 'PC')은 합침
-        m = merged.setdefault(r["key"], {"key": r["key"], "cost": 0, "clk": 0, "conv": 0, "sales": 0})
-        for k in ("cost", "clk", "conv", "sales"):
+        m = merged.setdefault(r["key"], {"key": r["key"], "cost": 0, "clk": 0, "conv": 0, "sales": 0, "imp": 0})
+        for k in ("cost", "clk", "conv", "sales", "imp"):
             m[k] += r[k]
-    out = [_row(m["key"], m["cost"] / (1.1 if s.vat else 1), m["clk"], m["conv"], m["sales"], s)
+    out = [_row(m["key"], m["cost"] / (1.1 if s.vat else 1), m["clk"], m["conv"], m["sales"], s, m["imp"])
            for m in merged.values()]
     return sorted(out, key=lambda r: r["key"])
 
@@ -95,13 +97,15 @@ def segment_insights(rows: list[dict], kind: str, s: Settings) -> list[dict]:
         out.append({"type": kind, "title": f"{label}: {names} 은(는) 평균보다 효율이 낮음",
                     "detail": f"이 구간 실제 ROAS {', '.join(pct(r['roas']) for r in bad[:6])} (계정 평균 {pct(avg)}). "
                               f"네이버 광고 {label} 입찰 가중치를 "
-                              + ", ".join(f"{fmt(r['key'])} {weight(r)}%" for r in bad[:6]) + " 정도로 낮추는 것을 추천합니다."})
+                              + ", ".join(f"{fmt(r['key'])} {weight(r)}%" for r in bad[:6]) + " 정도로 낮추는 것을 추천합니다.",
+                    "weights": {str(r["key"]): weight(r) for r in bad[:6]}})
     if good:
         names = ", ".join(fmt(r["key"]) for r in good[:6])
         out.append({"type": kind, "title": f"{label}: {names} 은(는) 평균보다 잘 됨",
                     "detail": f"실제 ROAS {', '.join(pct(r['roas']) for r in good[:6])} (계정 평균 {pct(avg)}, 손익분기 {pct(be)} 이상). "
                               f"{label} 입찰 가중치를 " + ", ".join(f"{fmt(r['key'])} {weight(r)}%" for r in good[:6])
-                              + " 정도로 올려볼 만합니다."})
+                              + " 정도로 올려볼 만합니다.",
+                    "weights": {str(r["key"]): weight(r) for r in good[:6]}})
     return out
 
 
@@ -133,9 +137,35 @@ def parse_search_terms(rows: list[list[str]]) -> list[dict]:
     return out
 
 
-# '무료'가 들어가도 사려는 사람의 말 — 제외 키워드 판단 전에 지움
-BUYER_PHRASES = ("무료배송", "무료 배송", "무료체험", "무료 체험", "무료견적", "무료 견적", "무료상담", "무료 상담", "무료설치", "무료 설치",
+# 단어가 다른 말 속에 들어 있을 뿐인 경우, '따뜻한'의 '뜻', '중고등'의 '중고', '재택근무 의자'의 '재택',
+# '케이크 만들기 키트'의 '만들기' 는 사려는 사람의 말이라 막으면 안 됨
+JUNK_FALSE = {
+    "뜻": ("따뜻", "뜻깊", "뜻밖"),
+    "중고": ("중고등", "중고생"),
+    "재택": ("재택근무",),
+    "만들기": ("키트", "재료", "세트", "클래스", "체험"),
+    "나눔": ("나눔고딕",),
+    "당근": ("케이크", "라페", "주스", "맛집", "카페", "베이커리"),   # 음식 · 가게 맥락의 당근은 중고 거래(당근마켓)가 아님
+}
+
+
+def junk_hit(word: str, low: str) -> bool:
+    w = word.lower()
+    if w not in low:
+        return False
+    if any(x in low for x in JUNK_FALSE.get(w, ())):
+        return False
+    if w == "뜻":                      # 한 글자, 끝에 오거나 '뜻이 · 뜻은 · 뜻풀이'일 때만
+        return low.rstrip().endswith("뜻") or any(x in low for x in ("뜻이", "뜻은", "뜻풀이", " 뜻"))
+    return True
+
+
+# '무료'가 들어가도 사려는 사람의 말, 제외 키워드 판단 전에 지움
+BUYER_PHRASES = ("무료주차", "무료 주차", "무료배송", "무료 배송", "무료체험", "무료 체험", "무료견적", "무료 견적", "무료상담", "무료 상담", "무료설치", "무료 설치",
                  "무료반품", "무료 반품", "무료교환", "무료 교환")
+
+
+BUYER_ROOTS = ("배송", "주차", "체험", "견적", "상담", "설치", "반품", "교환", "시공", "방문")
 
 
 def negative_candidates(terms: list[dict], items: list[dict], group_names: dict[str, tuple[str, str]],
@@ -150,7 +180,7 @@ def negative_candidates(terms: list[dict], items: list[dict], group_names: dict[
             a[f] += t[f]
     keywords = {i["name"].replace(" ", "") for i in items if i["level"] == "keyword"}
     kw_text = " ".join(i["name"].lower() for i in items if i["level"] == "keyword")
-    # 업체가 일부러 사는 말은 '살 사람 아님'이 아님 — 중고 매장의 '중고', DIY 키트 판매처의 '만들기' 등
+    # 업체가 일부러 사는 말은 '살 사람 아님'이 아님, 중고 매장의 '중고', DIY 키트 판매처의 '만들기' 등
     junk_words = [w for w in JUNK_WORDS if w.lower() not in kw_text]
     # 광고그룹은 이름이 아니라 ID 로 (다른 캠페인의 같은 이름 '기본 그룹'이 섞이지 않게).
     # '나쁜 그룹' = 그 그룹 광고비의 절반 넘게가 감액·중단 검토 키워드에서 나감 (키워드 하나만 감액이어도 나쁜 그룹으로 보던 것을 고침)
@@ -174,12 +204,16 @@ def negative_candidates(terms: list[dict], items: list[dict], group_names: dict[
         low = term.lower()
         for ok_phrase in BUYER_PHRASES:          # '무료배송' 의 '무료'는 사려는 사람
             low = low.replace(ok_phrase, " ")
-        junk = next((w for w in junk_words if w.lower() in low), None)
+        # 순서가 바뀐 꼴('배송비 무료' · '상담무료' · '견적 무료')도 사려는 사람, 같은 검색어에 이 말이 있으면 '무료'를 지움
+        if "무료" in low and any(r in low for r in BUYER_ROOTS):
+            low = low.replace("무료", " ")
+        junk = next((w for w in junk_words if junk_hit(w, low)), None)
         reason, kind = None, ""
         squashed = term.replace(" ", "").lower()
         if junk:
             # 잘 되는 그룹(광고비 절반 넘게가 증액·유지)에서는 자동으로 막지 않고 사람이 봄
-            reason, kind = f"'{junk}'(이)가 들어간 검색어 — 살 사람이 아닐 가능성이 큼", ("review" if gid in good_groups else "junk")
+            # 자동 등록(junk)은 '손해 쪽' 그룹에서만, 잘 되는 그룹 · 반반 · 표에 없는 그룹은 사람이 봄
+            reason, kind = f"'{junk}'(이)가 들어간 검색어, 살 사람이 아닐 가능성이 큼", ("junk" if gid in bad_groups else "review")
         elif gid in bad_groups and squashed not in keywords and a["clk"] >= 3 \
                 and not any(k and k in squashed for k in good_kw):   # 잘 되는 키워드가 들어간 검색어는 막지 않음
             reason, kind = "성과가 나쁜 광고그룹에서 등록하지 않은 검색어로 클릭이 남 (검색어별 구매 수는 네이버가 주지 않아 사람이 확인)", "review"
@@ -212,8 +246,79 @@ def low_ctr_ads(ads: list[dict], min_imp: int = 1000, limit: int = 5) -> list[di
 
 
 def winning_ads(ads: list[dict], min_imp: int = 1000, limit: int = 5) -> list[dict]:
-    """이 계정에서 가장 잘 눌린 문구 (노출이 충분한 것 중 클릭률 높은 순) — AI 가 새 문구를 쓸 때 참고."""
+    """이 계정에서 가장 잘 눌린 문구 (노출이 충분한 것 중 클릭률 높은 순), AI 가 새 문구를 쓸 때 참고."""
     rows = [{**a, "ctr": a["clk"] / a["imp"]} for a in ads if a.get("imp", 0) >= min_imp and a.get("headline")]
     rows.sort(key=lambda a: -a["ctr"])
     return rows[:limit]
 
+
+
+# ---------- 시간대 · 기기: 상세 보고서(StatReport AD_DETAIL)에서 ----------
+# /stats 의 breakdown(hh24 · pcMblTp)이 모든 계정에서 빈 응답이라(2026-12 실행 기록 13번 모두 '첫줄=없음')
+# 시간대 · 기기 칸이 늘 비었음 → 하루치 상세 보고서의 줄마다 있는 '시간 · PC/모바일' 칸을 모아 같은 모양으로 만듦.
+# 열 순서(네이버 문서): 날짜, 광고주, 캠페인, 광고그룹, 키워드, 소재, 비즈채널, 시간, 지역, 매체, PC/모바일, 노출, 클릭, 비용, …
+# 앞쪽 칸이 늘거나 줄어도 읽히게: 'P'·'M' 칸을 PC/모바일로, 그 세 칸 앞을 시간으로, 그 뒤 세 칸을 노출·클릭·비용으로.
+def _detail_cols(cols: list[str]) -> tuple[int, int] | None:
+    if len(cols) > 13 and cols[10].strip() in ("P", "M") and cols[7].strip().isdigit() and 0 <= int(cols[7]) <= 23:
+        return 7, 10
+    dev = next((i for i, c in enumerate(cols) if i >= 6 and c.strip() in ("P", "M")), -1)
+    if dev < 0:
+        return None
+    hr = dev - 3                      # 시간 · 지역 · 매체 · PC/모바일 순서는 그대로 (지역 코드도 작은 숫자라 '아무 0~23 칸'으로 찾으면 틀림)
+    return (hr, dev) if hr >= 6 and cols[hr].strip().isdigit() and 0 <= int(cols[hr]) <= 23 else None
+
+
+def detail_breakdown(ad_days: dict[str, list[list[str]]], conv_days: dict[str, list[list[str]]] | None = None
+                     ) -> tuple[dict[str, dict], dict[str, dict], int, int]:
+    """→ (시간대 {시: 합계}, 기기 {P|M: 합계}, 읽은 줄, 못 읽은 줄). 합계 칸은 stats_breakdown 과 같음
+    (impCnt · clkCnt · salesAmt(=광고비) · ccnt · convAmt)."""
+    hour: dict[str, dict] = {}
+    dev: dict[str, dict] = {}
+    ok = bad = 0
+
+    def acc(d, k):
+        return d.setdefault(k, {"impCnt": 0.0, "clkCnt": 0.0, "salesAmt": 0.0, "ccnt": 0.0, "convAmt": 0.0})
+
+    for rows in (ad_days or {}).values():
+        for cols in rows:
+            pos = _detail_cols(cols)
+            if not pos or len(cols) < pos[1] + 4:
+                bad += 1
+                continue
+            h, d = pos
+            imp, clk, cost = (to_num(cols[d + i]) for i in (1, 2, 3))
+            ok += 1
+            for a in (acc(hour, str(int(cols[h]))), acc(dev, cols[d].strip())):
+                a["impCnt"] += imp; a["clkCnt"] += clk; a["salesAmt"] += cost
+    for rows in (conv_days or {}).values():
+        for cols in rows:
+            pos = _detail_cols(cols)
+            if not pos or len(cols) < 4:
+                continue
+            h, d = pos
+            cnt, sales = to_num(cols[-2]), to_num(cols[-1])
+            for a in (acc(hour, str(int(cols[h]))), acc(dev, cols[d].strip())):
+                a["ccnt"] += cnt; a["convAmt"] += sales
+    return hour, dev, ok, bad
+
+
+def detail_index(ad_days: dict[str, list[list[str]]]) -> dict:
+    """상세 보고서 → 키워드별 기기 클릭 {kw: {P|M: {clkCnt}}} · 날짜별 캠페인 시간대 {날짜: {캠페인: {시: {salesAmt, clkCnt, impCnt}}}}.
+    /stats 의 id 별 나눔(키워드 기기 · 예산 소진 시간대)도 비어 있어서 같은 보고서로 채움."""
+    kw: dict[str, dict] = {}
+    camp: dict[str, dict] = {}
+    for day, rows in (ad_days or {}).items():
+        for cols in rows:
+            pos = _detail_cols(cols)
+            if not pos or len(cols) < pos[1] + 4:
+                continue
+            h, d = pos
+            imp, clk, cost = (to_num(cols[d + i]) for i in (1, 2, 3))
+            c_id, k_id, dv = cols[2].strip(), cols[4].strip(), cols[d].strip()
+            if k_id and k_id != "-":
+                a = kw.setdefault(k_id, {}).setdefault(dv, {"clkCnt": 0.0})
+                a["clkCnt"] += clk
+            if c_id:
+                a = camp.setdefault(day, {}).setdefault(c_id, {}).setdefault(str(int(cols[h])), {"salesAmt": 0.0, "clkCnt": 0.0, "impCnt": 0.0})
+                a["salesAmt"] += cost; a["clkCnt"] += clk; a["impCnt"] += imp
+    return {"kwdev": kw, "camphour": camp}

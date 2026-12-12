@@ -6,10 +6,10 @@
 클릭이 적으면 운이 큼). 매주 월요일 아침 추천을 '운영사가 전부 승인했다'고 보고 반영합니다.
 
 비교
-  A 그대로      — 아무것도 바꾸지 않음
-  B 추천 적용    — 지금 시스템 그대로 (구매 전환만·지연 보정·통계 보정·입찰 최적화)
-  C 단순 규칙    — 정확도 장치를 뺀 버전 (모든 전환·지연 보정 없음·통계 보정 없음)
-  D 정답 최적    — 정답을 아는 사람이 키워드마다 이익이 가장 큰 입찰가로 둔 경우 (이론상 최대)
+  A 그대로     , 아무것도 바꾸지 않음
+  B 추천 적용   , 지금 시스템 그대로 (구매 전환만·지연 보정·통계 보정·입찰 최적화)
+  C 단순 규칙   , 정확도 장치를 뺀 버전 (모든 전환·지연 보정 없음·통계 보정 없음)
+  D 정답 최적   , 정답을 아는 사람이 키워드마다 이익이 가장 큰 입찰가로 둔 경우 (이론상 최대)
 실행: python naverads/simulate.py [시드 수]
 주의: 시장 모형은 가정입니다. 실제 계정 성과를 보장하지 않습니다. 추천 로직이 '이런 상황에서
       제대로 움직이는지'를 확인하는 도구입니다.
@@ -88,7 +88,7 @@ def make_market(rng: random.Random) -> list[Kw]:
     n = 0
     for c in range(3):
         camp = f"cmp-{c}"
-        for g in range(3):
+        for g in range(ABLATE.get("groups", 3)):    # 실험용: 광고그룹 수를 늘려 큰 계정 흉내
             grp = f"grp-{c}-{g}"
             for _ in range(rng.randint(3, 6)):
                 n += 1
@@ -104,11 +104,54 @@ def make_market(rng: random.Random) -> list[Kw]:
     return kws
 
 
+def season_mult(day: dt.date) -> float:
+    """실험용 계절 수요: ABLATE["season"] = 진폭 (예 0.4 → 검색량이 ±40% 로 오르내림, 주기 ABLATE["season_days"] 일)."""
+    amp = ABLATE.get("season") or 0
+    if not amp:
+        return 1.0
+    per = ABLATE.get("season_days", 56)
+    return 1 + amp * math.sin(2 * math.pi * (day - START).days / per)
+
+
+def _day_intraday(k: Kw, day: dt.date, rng: random.Random, wk: float) -> dict:
+    """하루를 24토막으로, 실험용 '돈 새는 날'(spike_p: 키워드-날마다 확률, 엉뚱한 클릭이 3배 몰리고 구매율 1/10)과
+    1시간마다 막기(runaway: {"ratio": 3, "cut": 0.3}), 오늘 광고비가 평소 하루치의 ratio 배를 넘고 오늘 잡힌 구매가 0이면 남은 시간 입찰가를 cut 만큼 낮춤."""
+    spike = rng.random() < (ABLATE.get("spike_p") or 0)
+    rw = ABLATE.get("runaway")
+    past = [k.log[d]["cost"] for d in k.log if (day - d).days <= 28]
+    avg = sum(past) / len(past) if past else 0
+    bid = k.bid
+    imp = clk = signups = 0
+    cost = 0.0
+    buys = []
+    cut_done = False
+    for h in range(24):
+        share = 1 / 24
+        im = max(0, int(rng.gauss(k.volume * wk * season_mult(day) * k.imp_share(bid) * share, math.sqrt(k.volume * share) + 0.5)))
+        c_rate = k.ctr(bid) * (3 if spike else 1)
+        cl = max(0, int(rng.gauss(im * c_rate, math.sqrt(im * c_rate) + 0.5))) if im else 0
+        pb = k.p_buy * (0.1 if spike else 1)
+        for _ in range(cl):
+            if rng.random() < pb:
+                lag = rng.choices(range(len(LAG_CURVE)), LAG_CURVE)[0]
+                buys.append((lag, max(1000.0, rng.gauss(k.aov, k.aov * 0.3))))
+        signups += sum(1 for _ in range(cl) if rng.random() < k.q_signup)
+        imp += im; clk += cl; cost += cl * k.cpc(bid)
+        if rw and not cut_done and avg > 0 and cost >= avg * rw.get("ratio", 3) and cost >= rw.get("min", 0) \
+                and not any(l == 0 for l, _ in buys):
+            bid = max(70, bid * (1 - rw.get("cut", 0.3)))
+            cut_done = True
+    return {"imp": imp, "clk": clk, "cost": cost, "rank": k.rank(k.bid), "buys": buys, "signups": signups}
+
+
 def simulate_day(kws: list[Kw], day: dt.date, rng: random.Random) -> None:
     wk = 1.15 if day.weekday() < 5 else 0.8
     for k in kws:
         if k.paused:
             k.log[day] = {"imp": 0, "clk": 0, "cost": 0.0, "rank": 0, "buys": [], "signups": 0}
+            continue
+        if ABLATE.get("spike_p") or ABLATE.get("runaway") or ABLATE.get("season"):
+            k.log[day] = _day_intraday(k, day, rng, wk)
             continue
         imp = int(rng.gauss(k.volume * wk * k.imp_share(k.bid), math.sqrt(k.volume) + 1))
         imp = max(0, imp)
@@ -146,6 +189,9 @@ class SimAPI(NaverAds):
     def ad_extensions(self, cid, adgroup_id):
         return []                     # 시뮬레이션 시장엔 확장소재가 없음 (점검만 하고 입찰엔 영향 없음)
 
+    def get(self, path, customer_id=None, **params):
+        return []                     # 그 밖의 조회는 빈 값, 시뮬레이션이 진짜 네이버로 요청을 보내지 않게
+
     def ads(self, cid, adgroup_id):
         return []
 
@@ -163,6 +209,8 @@ class SimAPI(NaverAds):
                     sig = e["signups"] if day + dt.timedelta(days=1) < self.now else 0
                     imp += e["imp"]; clk += e["clk"]; cost += e["cost"]; rank_w += e["rank"] * e["imp"]
                     conv += n + sig; sales += amt
+        if ABLATE.get("no_conv"):        # 실험용: 전환 추적이 없는 계정 (효율 모드로 판단)
+            conv = sales = 0.0
         return {"impCnt": imp, "clkCnt": clk, "salesAmt": round(cost), "ccnt": conv, "convAmt": round(sales),
                 "avgRnk": rank_w / imp if imp else 0}
 
@@ -231,7 +279,106 @@ class SimAPI(NaverAds):
 def apply_report(kws: list[Kw], rep: dict) -> int:
     by = {k.id: k for k in kws}
     n = 0
-    for it in rep["items"]:
+    items = rep["items"]
+    guard = ABLATE.get("guard")          # 홈페이지 자동 운영의 주간 광고비 한도(±비율) 흉내, None 이면 없음
+    if guard:
+        days = max(1, rep.get("period", {}).get("days", 14))
+        base = sum(i["cost"] for i in items) / days
+        up_x = ABLATE.get("up_factor", 1.3)
+        up = down = 0.0
+        kept = []
+        for it in sorted(items, key=lambda i: -i["cost"]):
+            k = by.get(it["id"])
+            if not k:
+                continue
+            c = it["cost"] / days
+            if it["verdict"] == "중단 검토":
+                d = -c
+            elif it["verdict"] in ("증액", "감액"):
+                nb = it.get("suggestedBid") or k.bid * (1.2 if it["verdict"] == "증액" else 0.8)
+                d = c * (nb / k.bid - 1) if k.bid else 0
+                if d > 0:
+                    d = max(d * up_x, 500)
+            else:
+                kept.append(it)
+                continue
+            g_up = guard
+            if ABLATE.get("season_guard") and ABLATE.get("season"):
+                today = rep.get("_sim_day")
+                if today:
+                    fut = sum(season_mult(today + dt.timedelta(days=i)) for i in range(14)) / 14
+                    past = sum(season_mult(today - dt.timedelta(days=i)) for i in range(1, 29)) / 28
+                    ch = fut / past - 1
+                    sg = ABLATE.get("season_guard")
+                    g_up = guard * (1.5 if ch >= 0.2 and sg in (True, "up") else 0.5 if ch <= -0.2 and sg in (True, "down") else 1)
+            if d > 0 and up + d > base * g_up:
+                continue
+            gd = ABLATE.get("guard_down")                 # 줄이는 쪽 한도, 실제 운영과 같이 기본 없음 (숫자를 주면 그 폭)
+            if d < 0 and gd is not None and -(down + d) > base * gd:
+                continue
+            if d > 0:
+                up += d
+            else:
+                down += d
+            kept.append(it)
+        items = kept
+    stop_cap = ABLATE.get("stop_cap")    # 홈페이지 자동 운영: 한 주에 끄는 손해 키워드 수 한도 (None = 없음)
+    if stop_cap is not None:
+        stops = sorted((i for i in items if i["verdict"] == "중단 검토"), key=lambda i: i.get("profit") or 0)[stop_cap:]
+        drop = {id(i) for i in stops}
+        items = [i for i in items if id(i) not in drop]
+    fb = ABLATE.get("owner_fb")         # 실험용: 사장님 주간 한 줄 응답 '손님이 줄었다' 흉내, 최근 7일 실제 판매가 시작 전보다 이 비율 넘게 줄면 감액 · 끄기를 멈춤
+    if fb and rep.get("mode") == "efficiency" and rep.get("_sim_day"):
+        today = rep["_sim_day"]
+        def buys(a, b):
+            if ABLATE.get("owner_fb_profit"):       # 매출 − 광고비(남는 돈)로 답함
+                return sum(sum(x for _, x in e["buys"]) * MARGIN - e["cost"] for k in kws for d, e in k.log.items() if a <= d < b)
+            return sum(len(e["buys"]) for k in kws for d, e in k.log.items() if a <= d < b)
+        st = ABLATE.setdefault("_fb0", {})
+        if id(kws) not in st:
+            st[id(kws)] = buys(today - dt.timedelta(days=14), today) / 2
+        base0, now = st[id(kws)], buys(today - dt.timedelta(days=7), today)
+        said = (now < base0 - abs(base0) * fb) if ABLATE.get("owner_fb_profit") else (base0 > 0 and now < base0 * (1 - fb))
+        err = ABLATE.get("owner_fb_err")       # 사장님 답이 이 확률로 반대로 나옴
+        if err and random.Random(hash((today.toordinal(), len(kws), round(base0)))).random() < err:
+            said = not said
+        streak = ABLATE.setdefault("_fbn", {"n": 0})
+        streak["n"] = streak["n"] + 1 if said else 0
+        if streak["n"] >= ABLATE.get("owner_fb_need", 1):
+            items = [i for i in items if i["verdict"] not in ("감액", "중단 검토")]
+            if ABLATE.get("owner_fb_restore"):         # 줄어든 만큼 되살림: 이번 주 판단과 상관없이 최근 깎인 입찰가를 조금 올림
+                for k in kws:
+                    k0 = ABLATE.setdefault("_bid0", {}).get(k.id)
+                    if k0 and k.bid < k0:
+                        k.bid = min(k0, round(k.bid * 1.15 / 10) * 10)
+    if fb and ABLATE.get("owner_fb_restore"):
+        for k in kws:
+            ABLATE.setdefault("_bid0", {}).setdefault(k.id, k.bid)
+    floor = ABLATE.get("eff_floor")      # 실험용: 효율 모드 광고비 바닥, 처음 광고비의 이 비율 아래로는 더 줄이지 않음
+    if floor and rep.get("mode") == "efficiency":
+        days = max(1, rep.get("period", {}).get("days", 14))
+        now = sum(i["cost"] for i in rep["items"] if i.get("level") == "keyword") / days
+        first = ABLATE.setdefault("_first", {}).setdefault(id(kws), now)
+        if now < first * floor:
+            items = [i for i in items if i["verdict"] not in ("감액", "중단 검토")]
+    step_cap = ABLATE.get("step_cap")    # 홈페이지 자동 운영: 입찰가 한 번에 바꾸는 폭 한도 (예: 0.3 = ±30%)
+    if ABLATE.get("net_zero"):
+        # 홈페이지 효율 모드 흉내: 늘리는 조치는 같은 날 줄인 만큼만 (광고비 총액이 늘지 않게), 줄이기 먼저, 늘리기는 효율 좋은 순
+        days = max(1, rep.get("period", {}).get("days", 14))
+        dd = []
+        for it in items:
+            k = by.get(it["id"])
+            if not k or it["verdict"] not in ("증액", "감액"):
+                dd.append((it, 0.0)); continue
+            nb = it.get("suggestedBid") or k.bid * (1.2 if it["verdict"] == "증액" else 0.8)
+            dd.append((it, it["cost"] / days * (nb / k.bid - 1) if k.bid else 0.0))
+        room = -sum(d for _, d in dd if d < 0)
+        kept = [it for it, d in dd if d <= 0]
+        for it, d in sorted(((it, d) for it, d in dd if d > 0), key=lambda x: x[1]):
+            if d <= room:
+                room -= d; kept.append(it)
+        items = kept
+    for it in items:
         k = by.get(it["id"])
         if not k:
             continue
@@ -239,12 +386,48 @@ def apply_report(kws: list[Kw], rep: dict) -> int:
             k.paused = True
             n += 1
         elif it["verdict"] in ("증액", "감액") and it.get("suggestedBid"):
-            k.bid = it["suggestedBid"]
+            nb = it["suggestedBid"]
+            if step_cap:
+                nb = min(max(nb, math.ceil(k.bid * (1 - step_cap) / 10) * 10), math.floor(k.bid * (1 + step_cap) / 10) * 10)
+            k.bid = max(70, nb)
             n += 1
         elif it["verdict"] in ("증액", "감액"):
             k.bid = max(70, round(k.bid * (1.2 if it["verdict"] == "증액" else 0.8) / 10) * 10)
             n += 1
     return n
+
+
+def sim_intent(kws, rep, noise, rng):
+    """실험용: AI 검색 의도 점수 흉내, 키워드 구매 확률의 순위(0~100) + 잡음(표준편차 noise 점).
+    실제 apply_intent 와 같은 규칙: 80 이상은 감액을 '유지'로 되돌리고, 30 미만에 비싸게 사면 감액."""
+    import analyze as _an
+    by = {k.id: k for k in kws}
+    order = sorted(kws, key=lambda k: k.p_buy)
+    pct = {k.id: 100 * n / max(1, len(order) - 1) for n, k in enumerate(order)}
+    kw = [i for i in rep["items"] if i.get("level") == "keyword" and i["id"] in by]
+    cost, clk = sum(i["cost"] for i in kw), sum(i.get("clk", 0) for i in kw)
+    avg = cost / clk if clk else 0
+    out = []
+    for it in rep["items"]:
+        k = by.get(it["id"])
+        if not k or it.get("level") != "keyword":
+            out.append(it); continue
+        sc = pct[k.id] + rng.gauss(0, noise)
+        cpc = it["cost"] / it["clk"] if it.get("clk") else 0
+        if it["verdict"] == "감액" and sc >= _an.INTENT_HIGH:
+            soft = ABLATE.get("intent_soft")    # None: 감액 취소 · 숫자: 줄이는 폭에 이 비율만 남김 (0.5 = 절반만)
+            if soft is None:
+                it = {**it, "verdict": "유지", "suggestedBid": None}
+            else:
+                nb = it.get("suggestedBid") or k.bid * 0.8
+                it = {**it, "suggestedBid": max(70, round((k.bid - (k.bid - nb) * soft) / 10) * 10)}
+        elif it["verdict"] == "유지" and sc >= ABLATE.get("intent_up", 999) and it.get("clk", 0) >= 10 \
+                and (not avg or cpc <= avg * ABLATE.get("intent_up_cpc", 99)):
+            it = {**it, "verdict": "증액", "suggestedBid": None}      # 실험용: 의도 강한 키워드는 키움 (홈페이지는 줄인 만큼만)
+        elif it["verdict"] == "유지" and sc < _an.INTENT_LOW and it.get("clk", 0) >= 10 and avg and cpc >= avg * 0.8:
+            it = {**it, "verdict": "감액", "suggestedBid": None}
+        out.append(it)
+    return {**rep, "items": out}
 
 
 def true_profit(kws: list[Kw], since: dt.date) -> dict:
@@ -279,8 +462,15 @@ ABLATE: dict = {}       # 실험용: {"lag": 0, "shrink": False, "basis": "all",
 
 
 def run(seed: int, mode: str) -> dict:
+    for key in ("_first", "_fb0", "_bid0", "_fbn", "_cls", "_nrep", "_base", "_drop"):    # 실험 상태는 계정(시드)마다 새로
+        ABLATE.pop(key, None)
     rng = random.Random(seed)
     kws = make_market(rng)
+    if ABLATE.get("fair_start"):        # 실험용: 이미 잘 관리된 계정 (입찰가가 최적 근처 ±25% 에서 시작)
+        fr = random.Random(seed * 31 + 5)
+        for k in kws:
+            b = k.best_bid()
+            k.bid = max(70, round((b or 70) * fr.uniform(0.8, 1.25) / 10) * 10)
     if mode == "oracle":
         for k in kws:
             b = k.best_bid()
@@ -299,12 +489,23 @@ def run(seed: int, mode: str) -> dict:
         saved_max = _opt.MAX_BID_OPT
         if mode in ("ours", "simple") and ABLATE.get("optimizer") is False:
             _opt.MAX_BID_OPT = 0
+        import analyze as _an
+        saved_upc = _an.MIN_UP_CONV
+        if mode == "ours" and "min_up_conv" in ABLATE:
+            _an.MIN_UP_CONV = ABLATE["min_up_conv"]
+        import importlib
+        saved_patch = []
+        for key, val in (ABLATE.get("patch") or {}).items() if mode == "ours" else ():   # {"analyze.NO_RAISE_ON_LOSS": False}
+            mod, attr = key.split(".")
+            m = importlib.import_module(mod)
+            saved_patch.append((m, attr, getattr(m, attr)))
+            setattr(m, attr, val)
         for i in range(DAYS):
             day = START + dt.timedelta(days=i)
             simulate_day(kws, day, sim_rng)
             nxt = day + dt.timedelta(days=1)
-            if mode in ("ours", "simple") and nxt.weekday() == 0 and i >= 13:
-                conf = {"margin": MARGIN * 100}
+            if mode in ("ours", "simple") and nxt.weekday() == 0 and i >= ABLATE.get("start_day", 13):   # start_day: 자동 운영 시작을 늦춘 날 (켠 뒤 지켜보기 기간 흉내)
+                conf = {"margin": MARGIN * 100, **((ABLATE.get("conf") or {}) if mode == "ours" else {})}
                 if mode == "simple" or (mode == "ours" and ABLATE.get("basis") == "all"):
                     conf["convBasis"] = "all"
                 s = Settings.from_dict(conf)
@@ -316,11 +517,62 @@ def run(seed: int, mode: str) -> dict:
                     a = decision_accuracy(kws, rep)
                     for key in acc:
                         acc[key] += a[key]
+                ad = ABLATE.get("adaptive")      # 실험용: 첫 리포트의 '1위권 광고비 비중'으로 계정마다 세게/약하게 줄일지 고름
+                if ad and "resp" in ad and rep.get("mode") == "efficiency" and "_cls" not in ABLATE:
+                    # 반응으로 가름: 시작 전 7일 대비 최근 7일, 광고비가 준 만큼 클릭은 덜 줄었나(클릭당 비용이 내려갔나)
+                    n_rep = ABLATE["_nrep"] = ABLATE.get("_nrep", 0) + 1
+                    def tot(a, b):
+                        c = k_ = 0.0
+                        for kk in kws:
+                            for dd, e in kk.log.items():
+                                if a <= dd < b:
+                                    c += e["cost"]; k_ += e["clk"]
+                        return c, k_
+                    if n_rep == 1:
+                        ABLATE["_base"] = tot(nxt - dt.timedelta(days=7), nxt)
+                    elif n_rep > ad.get("after", 2):
+                        c0, k0 = ABLATE["_base"]; c1, k1 = tot(nxt - dt.timedelta(days=7), nxt)
+                        cpc0, cpc1 = (c0 / k0 if k0 else 0), (c1 / k1 if k1 else 0)
+                        drop = 1 - cpc1 / cpc0 if cpc0 else 0          # 클릭당 비용이 얼마나 내려갔나
+                        ABLATE["_drop"] = drop
+                        cls = "agg" if drop >= ad["resp"] else "gentle"
+                        ABLATE["_cls"] = cls
+                        for key, val in (ad.get(cls) or {}).items():
+                            if "." in key:
+                                mod, attr = key.split(".")
+                                m = importlib.import_module(mod)
+                                saved_patch.append((m, attr, getattr(m, attr)))
+                                setattr(m, attr, val)
+                            else:
+                                ABLATE[key] = val
+                elif ad and "resp" not in ad and rep.get("mode") == "efficiency" and "_cls" not in ABLATE:
+                    kwi = [x for x in rep["items"] if x.get("level") == "keyword"]
+                    tot = sum(x["cost"] for x in kwi) or 1
+                    top = sum(x["cost"] for x in kwi if x.get("rank") and x["rank"] <= 1.5) / tot
+                    rk = sum(x["cost"] * (x.get("rank") or 5) for x in kwi) / tot      # 광고비로 무게를 준 평균 순위
+                    cls = ("agg" if rk <= ad["rank"] else "gentle") if "rank" in ad else ("agg" if top >= ad["thr"] else "gentle")
+                    ABLATE["_cls"] = cls
+                    for key, val in (ad.get(cls) or {}).items():
+                        if "." in key:
+                            mod, attr = key.split(".")
+                            m = importlib.import_module(mod)
+                            saved_patch.append((m, attr, getattr(m, attr)))
+                            setattr(m, attr, val)
+                        else:
+                            ABLATE[key] = val
+                if ABLATE.get("intent_noise") is not None and rep.get("mode") == "efficiency":
+                    rep = sim_intent(kws, rep, ABLATE["intent_noise"], random.Random(seed * 17 + 3))
+                if i < ABLATE.get("up_start_day", 0):          # 실험용: 이 날 전에는 줄이는 조치만 (늘리는 조치는 지켜보기)
+                    rep = {**rep, "items": [it for it in rep["items"] if it["verdict"] != "증액"]}
+                rep["_sim_day"] = nxt
                 applied += apply_report(kws, rep)
     finally:
         collect.LAG_DAYS = saved_lag
         collect.LAG_MODE = saved_mode
         _opt.MAX_BID_OPT = saved_max
+        _an.MIN_UP_CONV = saved_upc
+        for m, attr, val in saved_patch:
+            setattr(m, attr, val)
     res = true_profit(kws, START + dt.timedelta(days=WARMUP))
     res.update(acc)
     res["applied"] = applied

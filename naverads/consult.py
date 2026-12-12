@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""무료 광고 컨설팅 — 업체가 보낸 네이버 광고 보고서 엑셀로 바로 분석 보고서를 만듭니다.
+"""무료 광고 컨설팅, 업체가 보낸 네이버 광고 보고서 엑셀로 바로 분석 보고서를 만듭니다.
 
 API 연결 없이, 매일 리포트와 같은 분석 엔진(실제 이익·통계 보정·판정·요일/기기·제외 키워드)을 씁니다.
 
@@ -29,7 +29,7 @@ from analyze import TARGET_CPC_SHARE, Item, Settings, analyze, pct, rule_summary
 from insights import JUNK_WORDS, breakdown_rows, hour_blocks, segment_insights, weekday_rows  # noqa: E402
 from naver_api import to_num                                                            # noqa: E402
 
-# 열 찾기: (이름, [반드시 들어갈 말들], [들어가면 안 되는 말들]) — 위에서부터 처음 맞는 것
+# 열 찾기: (이름, [반드시 들어갈 말들], [들어가면 안 되는 말들]), 위에서부터 처음 맞는 것
 COLS = {
     "date": [(["일별"], []), (["일자"], []), (["날짜"], []), (["기간"], [])],
     "campaign": [(["캠페인"], ["id", "유형"])],
@@ -103,7 +103,7 @@ def ad_type(platform: str, ctype: str, campaign: str) -> str:
                 return name
     return "파워링크"
 # 쿠팡 광고 보고서. 쿠팡이 보여주는 매출(총·14일)에는 다른 상품 구매·14일 뒤 귀속이 섞여 부풀려짐(허수).
-# 인정 매출은 '직접·14일'(광고한 그 상품이 팔린 것) — 없으면 총 매출을 쓰고 보고서에 적음.
+# 인정 매출은 '직접·14일'(광고한 그 상품이 팔린 것), 없으면 총 매출을 쓰고 보고서에 적음.
 COUPANG_COLS = {
     "date": [(["날짜"], []), (["일자"], [])],
     "campaign": [(["캠페인명"], []), (["캠페인"], ["id"])],
@@ -217,7 +217,7 @@ def load_report(path, platform: str | None = None) -> dict:
                 raise SystemExit("서로 다른 매체 보고서는 consult_many 로 따로 분석합니다.")
             if p["hasDirect"] != out["hasDirect"]:
                 raise SystemExit("보고서마다 매출 열 구성이 다릅니다 (어떤 파일엔 직접·구매완료 매출 열이 있고 어떤 파일엔 없음). "
-                                 "같은 열로 다시 받아주세요 — 섞으면 허수가 실제 매출로 계산됩니다.")
+                                 "같은 열로 다시 받아주세요, 섞으면 허수가 실제 매출로 계산됩니다.")
             out["span"] |= p["span"]
             if p["vatIncluded"] != out["vatIncluded"]:
                 raise SystemExit("보고서마다 비용 열의 부가세 포함 여부가 다릅니다. 같은 형식으로 받아주세요.")
@@ -269,7 +269,7 @@ def load_report(path, platform: str | None = None) -> dict:
             a[k] += v
         raw_d = str(g(r, "date") or "") if "date" in col else ""
         ends = re.findall(r"\d{4}[.\-/년\s]*\d{1,2}[.\-/월\s]*\d{1,2}|\d{8}", raw_d)
-        if len(ends) >= 2:          # '2024.01.01 ~ 2024.01.31' — 하루치가 아니라 기간 합계 (일별 분석은 못 함)
+        if len(ends) >= 2:          # '2024.01.01 ~ 2024.01.31', 하루치가 아니라 기간 합계 (일별 분석은 못 함)
             for e in (to_date(ends[0]), to_date(ends[-1])):
                 if e:
                     span.add(e)
@@ -338,7 +338,7 @@ def is_brand(it, words: list[str]) -> bool:
 
 
 def brand_split(items, words: list[str]) -> dict | None:
-    """브랜드 키워드(업체명 검색)는 광고가 없어도 대부분 샀을 손님이라 계정 ROAS 를 부풀림 — 따로 보여줌."""
+    """브랜드 키워드(업체명 검색)는 광고가 없어도 대부분 샀을 손님이라 계정 ROAS 를 부풀림, 따로 보여줌."""
     b = [it for it in items if is_brand(it, words)]
     if not b or len(b) == len(items):
         return None
@@ -351,7 +351,7 @@ def brand_split(items, words: list[str]) -> dict | None:
 
 
 def trend(daily: list[dict], s: Settings) -> dict | None:
-    """기간 앞쪽 절반 vs 뒤쪽 절반 — 좋아지는 중인지 나빠지는 중인지."""
+    """기간 앞쪽 절반 vs 뒤쪽 절반, 좋아지는 중인지 나빠지는 중인지."""
     if len(daily) < 14:
         return None
     h = len(daily) // 2
@@ -405,7 +405,7 @@ def media_leak(raw: dict[str, dict], s: Settings) -> list[dict]:
 
 
 def low_ctr_keywords(items) -> list[dict]:
-    """노출은 많은데 클릭이 유난히 적은 키워드 — 광고 문구가 검색 의도와 안 맞거나 순위가 너무 낮음.
+    """노출은 많은데 클릭이 유난히 적은 키워드, 광고 문구가 검색 의도와 안 맞거나 순위가 너무 낮음.
     비용은 거의 안 들지만 품질지수를 깎아 다른 키워드 단가까지 올림."""
     imp = sum(it.imp for it in items)
     clk = sum(it.clk for it in items)
@@ -419,41 +419,41 @@ def low_ctr_keywords(items) -> list[dict]:
 
 
 def first_actions(a: dict) -> list[str]:
-    """보고서 맨 위 '가장 먼저 할 일' — 돈이 큰 순서로 최대 3개."""
+    """보고서 맨 위 '가장 먼저 할 일', 돈이 큰 순서로 최대 3개."""
     unit = "소재" if a.get("platform") == "gfa" else "키워드"
     acts = []   # (금액, 문장)
     if a["mode"] == "efficiency":
-        acts.append((10**12, "네이버 전환 추적(프리미엄 로그분석)부터 설치 — 이게 없으면 어떤 키워드가 돈을 버는지 알 수 없습니다"))
+        acts.append((10**12, "네이버 전환 추적(프리미엄 로그분석)부터 설치, 이게 없으면 어떤 키워드가 돈을 버는지 알 수 없습니다"))
     stops = [i for i in a["items"] if i["verdict"] == "중단 검토"]
     if stops:
         acts.append((sum(-i["profit"] for i in stops),
-                     f"끄기 검토 {unit} {len(stops)}개 정리 — 같은 기간 손해 약 {won(sum(-i['profit'] for i in stops))}이 사라집니다"))
+                     f"끄기 검토 {unit} {len(stops)}개 정리, 같은 기간 손해 약 {won(sum(-i['profit'] for i in stops))}이 사라집니다"))
     downs = [i for i in a["items"] if i["verdict"] == "감액"]
     if downs:
         top = max(downs, key=lambda i: i["cost"])
         acts.append((sum(i["cost"] for i in downs) * 0.2,
-                     f"{'예산·입찰 낮출 소재' if unit == '소재' else '입찰가 낮출 키워드'} {len(downs)}개 조정 — 가장 큰 것은 '{top['name']}' (광고비 {won(top['cost'])})"))
+                     f"{'예산·입찰 낮출 소재' if unit == '소재' else '입찰가 낮출 키워드'} {len(downs)}개 조정, 가장 큰 것은 '{top['name']}' (광고비 {won(top['cost'])})"))
     if a.get("negatives"):
         acts.append((sum(n["cost"] for n in a["negatives"]),
-                     f"제외 키워드 {len(a['negatives'])}개 등록 — 사지 않을 검색어에 쓴 {won(sum(n['cost'] for n in a['negatives']))}"))
+                     f"제외 키워드 {len(a['negatives'])}개 등록, 사지 않을 검색어에 쓴 {won(sum(n['cost'] for n in a['negatives']))}"))
     stop_names = {i["name"] for i in stops}
     hidden = [h for h in a.get("hiddenLoss") or [] if h["name"] not in stop_names]   # 끄기와 겹치면 한 번만
     if hidden:
         acts.append((sum(-h["profit"] for h in hidden),
-                     f"화면 ROAS 는 좋아 보이지만 실제 손해인 광고 {len(hidden)}개 손보기 — "
+                     f"화면 ROAS 는 좋아 보이지만 실제 손해인 광고 {len(hidden)}개 손보기, "
                      f"부풀려진 매출을 빼면 손해 {won(sum(-h['profit'] for h in hidden))}"))
     below = [x for x in a.get("targetRoas") or [] if x["below"]]
     if below:
         acts.append((sum(x["cost"] for x in below) * 0.3,
-                     f"목표 광고수익률을 실제 매출 기준으로 다시 설정할 캠페인 {len(below)}개 — 지금 값으로는 허수 때문에 손해"))
+                     f"목표 광고수익률을 실제 매출 기준으로 다시 설정할 캠페인 {len(below)}개, 지금 값으로는 허수 때문에 손해"))
     if a.get("rankPremium"):
         acts.append((sum(-r["profit"] for r in a["rankPremium"]) * 0.5,
-                     f"1위를 고집하는 키워드 {len(a['rankPremium'])}개를 2~3위로 — 1위 프리미엄이 이익을 깎고 있습니다"))
+                     f"1위를 고집하는 키워드 {len(a['rankPremium'])}개를 2~3위로, 1위 프리미엄이 이익을 깎고 있습니다"))
     acts.sort(key=lambda x: -x[0])
     return [t for _, t in acts[:3]]
 
 
-SAFETY = 1.1   # 목표 광고수익률에 얹는 여유 — 손익분기 '딱 맞춤'이면 운이 나쁜 주에 손해
+SAFETY = 1.1   # 목표 광고수익률에 얹는 여유, 손익분기 '딱 맞춤'이면 운이 나쁜 주에 손해
 
 
 def platform_target_roas(items, s: Settings, platform: str) -> list[dict]:
@@ -515,13 +515,13 @@ def consult(report_path, margin: float, *, organic: float = 0, name: str = "", t
     gfa = rep["platform"] == "gfa"
     for it in result["items"]:
         typ = it.extra["type"]
-        if gfa:           # 디스플레이는 키워드 입찰이 아님 — 소재·광고그룹 단위로 안내
+        if gfa:           # 디스플레이는 키워드 입찰이 아님, 소재·광고그룹 단위로 안내
             it.action = (it.action.replace("입찰가 −", "입찰가(목표 비용)·예산 −").replace("입찰가·예산 +", "예산 +")
                          .replace("광고 끄기(OFF) 검토", "소재·광고그룹 끄기 검토"))
         if typ == "브랜드검색":
-            it.note = (it.note + " · " if it.note else "") + "브랜드검색은 기간 계약 금액이라 입찰 조정 대상이 아님 — 다음 계약 때 금액 대비 매출로 판단"
+            it.note = (it.note + " · " if it.note else "") + "브랜드검색은 기간 계약 금액이라 입찰 조정 대상이 아님, 다음 계약 때 금액 대비 매출로 판단"
         if typ == "ADVoost" and it.verdict in ("감액", "중단 검토"):
-            it.note = (it.note + " · " if it.note else "") + "ADVoost는 AI 학습에 1주 이상 필요 — 시작 1주 안이면 판단을 미루세요"
+            it.note = (it.note + " · " if it.note else "") + "ADVoost는 AI 학습에 1주 이상 필요, 시작 1주 안이면 판단을 미루세요"
     # 적정 클릭 단가 (입찰가 정보가 없으므로 '평균 클릭 단가를 이만큼으로'로 안내)
     for it in result["items"]:
         vpc = it.extra.get("vpc")
@@ -591,7 +591,7 @@ def consult(report_path, margin: float, *, organic: float = 0, name: str = "", t
     words = [w.replace(" ", "").lower() for w in (brand_words or ([name] if name else []))]
     for it in result["items"]:      # 브랜드 검색은 '많이 올리기'가 아니라 '맨 위 지키기'
         if is_brand(it, words) and it.verdict == "증액":
-            it.note = (it.note + " · " if it.note else "") + "브랜드 검색 — 1~2위만 지키면 충분, 크게 올려도 새 손님은 거의 안 늘어남"
+            it.note = (it.note + " · " if it.note else "") + "브랜드 검색, 1~2위만 지키면 충분, 크게 올려도 새 손님은 거의 안 늘어남"
     stops = [it for it in result["items"] if it.verdict == "중단 검토"]
     shown = sum(it.extra.get("shownSales", 0) for it in result["items"])
     be = result["breakEvenRoas"]
@@ -656,7 +656,7 @@ def to_markdown(a: dict) -> str:
         L += [f"- 광고비 **{won(t['cost'])}**{' (부가세 포함)' if a['settings']['vatAdded'] else ''} → {media} 화면의 전환매출 "
               f"{won(shown)} (화면 ROAS {pct(shown / screen_cost if screen_cost else 0)})"]
         if a.get("hasDirect") and a.get("fakeShare", 0) > 0.03:
-            L.append(f"- 이 중 **{'광고를 클릭하고 산 매출' if gfa else '광고한 그 상품이 실제로 팔린 매출'}은 {won(t['sales'])}** — 나머지 {pct(a['fakeShare'])}는 "
+            L.append(f"- 이 중 **{'광고를 클릭하고 산 매출' if gfa else '광고한 그 상품이 실제로 팔린 매출'}은 {won(t['sales'])}**, 나머지 {pct(a['fakeShare'])}는 "
                      + ("다른 상품 구매·클릭 후 며칠 지난 구매까지 광고 덕으로 잡힌 '허수'입니다" if cp else
                         "광고를 보기만 하고 클릭하지 않은 사람의 구매(조회 후 전환)나 장바구니 담기·회원가입 같은 "
                         "'구매가 아닌 전환'이라 광고 매출로 보기 어렵습니다" if gfa else
@@ -677,12 +677,12 @@ def to_markdown(a: dict) -> str:
               + (f" (그중 끄기 검토만으로 이익 약 {won(a['stopGain'])} 개선)" if a.get("stopGain") else "")]
         if a.get("concentration"):
             c = a["concentration"]
-            L.append(f"- 키워드 {c['count']}개 중 **상위 5개가 광고비의 {pct(c['top5Share'])}** — 이 5개만 바로잡아도 결과가 크게 바뀝니다"
+            L.append(f"- 키워드 {c['count']}개 중 **상위 5개가 광고비의 {pct(c['top5Share'])}**, 이 5개만 바로잡아도 결과가 크게 바뀝니다"
                      if c["top5Share"] >= 0.5 else f"- 광고비가 키워드 {c['count']}개에 고르게 퍼져 있습니다 (상위 5개 {pct(c['top5Share'])})")
         L.append("")
         if a.get("storeSales") and a["storeSales"]["total"]:
             ss = a["storeSales"]["total"]
-            L += [f"- 같은 기간 실제 결제 {won(ss)} — {media} 화면의 광고 전환매출은 실제 결제의 {pct(shown / ss)}"
+            L += [f"- 같은 기간 실제 결제 {won(ss)}, {media} 화면의 광고 전환매출은 실제 결제의 {pct(shown / ss)}"
                   + (" (광고 전환매출이 실제 전체 결제보다 큼 → 허수 확실)" if shown > ss else ""), ""]
     if a.get("hiddenLoss"):
         L += [f"## {media} 화면에선 남는 것 같지만 실제로는 손해", "",
@@ -699,7 +699,7 @@ def to_markdown(a: dict) -> str:
               + (" (매출 성장 목표라 여유 없이 손익분기선)." if a["settings"].get("goal") == "growth" else "."), "",
               "| 캠페인 | 광고비 | 지금 화면 ROAS | 실제 매출 비율 | **넣을 목표 ROAS** | 판단 |", "|---|---:|---:|---:|---:|---|"]
         L += [f"| {x['campaign']} | {won(x['cost'])} | {pct(x['shownRoas'])} | {pct(x['realShare'])} | **{pct(x['targetRoas'])}** | "
-              f"{'⚠️ 지금 화면 ROAS 가 목표보다 낮음 — 목표를 올리면 광고비가 줄고 이익이 남음' if x['below'] else '목표 이상 — 유지'} |"
+              f"{'⚠️ 지금 화면 ROAS 가 목표보다 낮음, 목표를 올리면 광고비가 줄고 이익이 남음' if x['below'] else '목표 이상, 유지'} |"
               for x in a["targetRoas"]] + [""]
     if a.get("firstActions"):
         L += ["## 가장 먼저 할 일", ""] + [f"{n}. **{t}**" for n, t in enumerate(a["firstActions"], 1)] + [""]
@@ -720,7 +720,7 @@ def to_markdown(a: dict) -> str:
         tl = a["tail"]
         L += ["## 자잘하게 새는 돈", "",
               f"- 클릭은 조금씩 나는데 매출이 한 번도 없는 키워드 **{tl['count']}개**가 합쳐서 {won(tl['cost'])} "
-              f"(전체 광고비의 {pct(tl['share'])})를 쓰고 있습니다. 하나씩은 작아 보여도 묶으면 큽니다 — 정리 대상입니다.", ""]
+              f"(전체 광고비의 {pct(tl['share'])})를 쓰고 있습니다. 하나씩은 작아 보여도 묶으면 큽니다, 정리 대상입니다.", ""]
     bv = a["byVerdict"]
     if len(a.get("types") or []) > 1:
         L += ["## 광고 유형별 성적", "", "| 유형 | 광고비 | 화면 매출 | 실제 ROAS | 실제 이익 |", "|---|---:|---:|---:|---:|"]
@@ -734,7 +734,7 @@ def to_markdown(a: dict) -> str:
                        "AI 학습에 1주 이상 걸리므로 그 안에 자주 바꾸면 오히려 나빠집니다.",
             "GFA": "GFA는 연령·성별·관심사·게재 위치를 광고그룹에서 고릅니다. 아래 '연령·성별·게재 위치' 분석에서 나쁜 구간을 빼세요."}
     have = [x["type"] for x in a.get("types") or []]
-    tip_lines = [f"- **{k}** — {v}" for k, v in tips.items() if k in have]
+    tip_lines = [f"- **{k}**, {v}" for k, v in tips.items() if k in have]
     if tip_lines:
         L += ["## 유형별 운영 포인트", ""] + tip_lines + [""]
     L += ["## 판정 요약", "", f"| 판정 | {unit} 수 | 광고비 | 실제 이익 |", "|---|---:|---:|---:|"]
@@ -751,9 +751,9 @@ def to_markdown(a: dict) -> str:
                   "|---|---|---:|---:|---:|---:|---:|---|"])
         for i in rows[:cols]:
             L.append(f"| {i['name']} | {i['campaign']} / {i['adgroup']} | {won(i['cost'])} | {i['clk']:,} | {won(i['sales'])} | "
-                     f"{pct(i.get('rawRoas', i['realRoas']))} | {won(i['profit'])} | {i['action']}{' — ' + i['note'] if i['note'] else ''} |")
+                     f"{pct(i.get('rawRoas', i['realRoas']))} | {won(i['profit'])} | {i['action']}{', ' + i['note'] if i['note'] else ''} |")
         L.append("")
-    table("① 새는 돈 — 끄기 검토", [i for i in items if i["verdict"] == "중단 검토"], 15)
+    table("① 새는 돈, 끄기 검토", [i for i in items if i["verdict"] == "중단 검토"], 15)
     table(f"② {'예산·입찰을 낮출 소재' if gfa else '입찰가를 낮출 키워드'}", [i for i in items if i["verdict"] == "감액"], 15)
     table(f"③ 더 키울 {unit}", sorted([i for i in items if i["verdict"] == "증액"], key=lambda i: -i["profit"]), 10)
     if a.get("rankPremium"):
@@ -768,15 +768,15 @@ def to_markdown(a: dict) -> str:
               "| 키워드 | 그룹 | 노출 | 클릭률 | 평균 순위 |", "|---|---|---:|---:|---:|"]
         L += [f"| {x['name']} | {x['group']} | {x['imp']:,} | {x['ctr'] * 100:.2f}% | {x['rank'] or '-'} |" for x in a["lowCtr"]] + [""]
     if a["insights"]:
-        L += [f"## 요일·{'노출 지면' if cp else '연령·성별·게재 위치' if gfa else '기기·매체·시간대'}", ""] + [f"- **{x['title']}** — {x['detail']}" for x in a["insights"]] + [""]
+        L += [f"## 요일·{'노출 지면' if cp else '연령·성별·게재 위치' if gfa else '기기·매체·시간대'}", ""] + [f"- **{x['title']}**, {x['detail']}" for x in a["insights"]] + [""]
     if a["negatives"]:
         L += ["## 제외 키워드 후보 (실제 검색어)", "", "| 검색어 | 클릭 | 광고비 | 이유 |", "|---|---:|---:|---|"]
         L += [f"| {n['term']} | {n['clk']:,} | {won(n['cost'])} | {n['reason']} |" for n in a["negatives"][:20]] + [""]
     L += ["## 30일 개선 계획", "",
-          "1. **1주차** — '끄기 검토' 키워드 정리, 제외 키워드 등록 (바로 새는 돈 차단)",
-          "2. **2주차** — '입찰가를 낮출 키워드'를 적정 클릭 단가 쪽으로 한 번에 20~30%씩 조정",
-          f"3. **3주차** — 아낀 예산을 '더 키울 키워드'로 옮기고, {'요일별 예산·노출 지면' if cp else '요일·기기 가중치'} 조정",
-          "4. **4주차** — 바꾼 키워드의 전후 비교로 효과 확인, 다음 달 기준 정리", ""]
+          "1. **1주차**, '끄기 검토' 키워드 정리, 제외 키워드 등록 (바로 새는 돈 차단)",
+          "2. **2주차**, '입찰가를 낮출 키워드'를 적정 클릭 단가 쪽으로 한 번에 20~30%씩 조정",
+          f"3. **3주차**, 아낀 예산을 '더 키울 키워드'로 옮기고, {'요일별 예산·노출 지면' if cp else '요일·기기 가중치'} 조정",
+          "4. **4주차**, 바꾼 키워드의 전후 비교로 효과 확인, 다음 달 기준 정리", ""]
     L += ["## 이 진단의 전제와 한계", "",
           f"- 순마진 {a['settings']['margin']:g}%는 받은 정보 기준입니다. 상품마다 마진이 다르면 결과가 달라집니다.",
           (f"- 인정 매출은 보고서의 '{a.get('salesBasis') or '직접 전환'}' 열 기준입니다." if a.get("hasDirect") else
@@ -852,8 +852,8 @@ def compare_markdown(c: dict) -> str:
     ch = lambda k: (a[k] - b[k]) / b[k] if b[k] else 0
     roas = lambda d: d["real"] / d["cost"] if d["cost"] else 0
     sign = lambda v: ("+" if v > 0 else "−" if v < 0 else "") + won(abs(v))
-    L = [f"## 조정 전후 비교 — {CHANNEL[c['platform']]}", "",
-         f"조정 전 {c['daysBefore']}일 vs 조정 후 {c['daysAfter']}일 — 모두 **하루 평균**으로 비교합니다.", "",
+    L = [f"## 조정 전후 비교, {CHANNEL[c['platform']]}", "",
+         f"조정 전 {c['daysBefore']}일 vs 조정 후 {c['daysAfter']}일, 모두 **하루 평균**으로 비교합니다.", "",
          "| 하루 평균 | 조정 전 | 조정 후 | 변화 |", "|---|---:|---:|---:|",
          f"| 광고비 | {won(b['cost'])} | {won(a['cost'])} | {pct(ch('cost'))} |",
          f"| 클릭 | {b['clk']:,} | {a['clk']:,} | {pct(ch('clk'))} |",
@@ -861,7 +861,7 @@ def compare_markdown(c: dict) -> str:
          f"| 실제 ROAS | {pct(roas(b))} | {pct(roas(a))} | |",
          f"| **실제 이익** | **{won(b['profit'])}** | **{won(a['profit'])}** | **{sign(c['deltaProfitPerDay'])}** |", ""]
     if c["deltaProfitPerDay"] > 0:
-        L.append(f"- 하루 실제 이익이 **{won(c['deltaProfitPerDay'])} 늘었습니다** — 30일로 치면 약 **{won(c['deltaProfit30'])}**.")
+        L.append(f"- 하루 실제 이익이 **{won(c['deltaProfitPerDay'])} 늘었습니다**, 30일로 치면 약 **{won(c['deltaProfit30'])}**.")
     elif c["deltaProfitPerDay"] < 0:
         L.append(f"- 하루 실제 이익이 {won(-c['deltaProfitPerDay'])} 줄었습니다. 아래 '나빠진 항목'부터 되돌려 보세요.")
     if c["stopped"]:
@@ -876,7 +876,7 @@ def compare_markdown(c: dict) -> str:
     if u["count"] and tc["count"]:
         L += ["### 조정 효과와 바깥 변화 가르기", "",
               f"- 조정한 항목 {tc['count']}개: 하루 이익 {sign(tc['delta'])}",
-              f"- 손대지 않은 항목 {u['count']}개: 하루 이익 {sign(u['delta'])} — 계절·행사·경쟁 같은 바깥 변화로 봅니다",
+              f"- 손대지 않은 항목 {u['count']}개: 하루 이익 {sign(u['delta'])}, 계절·행사·경쟁 같은 바깥 변화로 봅니다",
               "- 손대지 않은 항목도 크게 움직였다면, 조정한 항목의 변화 중 그만큼은 조정 효과가 아닐 수 있습니다." if
               abs(u["delta"]) > max(1000, abs(u["profitBefore"]) * 0.2) else
               "- 손대지 않은 항목은 거의 그대로라, 조정한 항목의 변화는 대부분 **조정 효과**로 볼 수 있습니다.", ""]
@@ -965,7 +965,7 @@ def md_to_html(md: str, title: str) -> str:
 def main() -> None:
     ap = argparse.ArgumentParser(description="네이버 광고 보고서로 무료 컨설팅 보고서 만들기")
     ap.add_argument("--report", required=True, nargs="+",
-                    help="광고 보고서 xlsx/csv 여러 개 가능 — 네이버 검색광고(파워링크·쇼핑검색)·GFA/ADVoost·쿠팡을 자동 구분")
+                    help="광고 보고서 xlsx/csv 여러 개 가능, 네이버 검색광고(파워링크·쇼핑검색)·GFA/ADVoost·쿠팡을 자동 구분")
     ap.add_argument("--margin", type=float, required=True, help="순마진율 % (판매가에서 원가·수수료·배송비를 뺀 비율)")
     ap.add_argument("--organic", type=float, default=0, help="광고 없이도 샀을 구매 비율 %")
     ap.add_argument("--name", default="", help="업체명")

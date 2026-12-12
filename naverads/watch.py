@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
-"""1시간마다 이상 감지 — 아침 리포트까지 기다리면 늦는 일만 봅니다.
+"""1시간마다 이상 감지, 아침 리포트까지 기다리면 늦는 일만 봅니다.
 
   - 오늘 지금까지 광고비가 평소 이 시간까지의 2배 이상 (2만 원 이상일 때)
   - 평소 이 시간이면 클릭이 20번 넘게 났는데 오늘은 0 (광고 멈춤·검수 보류·잔액 소진)
+    네이버 성과는 한 시간쯤 늦게 쌓이므로 '한 시간 전까지'의 평소 클릭과 비교 (새벽 1시엔 비교하지 않음),
+    시간대(0~23시)를 3개 넘게 못 읽으면 '평소 이 시간'을 알 수 없으므로 급증 · 클릭 0 점검은 건너뜀
   - 비즈머니 잔액이 평소 반나절치 광고비보다 적음
 
 같은 고객·같은 종류의 알림은 하루 한 번만 (WATCH_STATE 파일에 기록, 워크플로가 캐시로 보관).
@@ -24,25 +26,52 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from analyze import won                                      # noqa: E402
 from mailer import Mailer, message                           # noqa: E402
 from naver_api import NaverAds, NaverAdsError, to_num         # noqa: E402
-from run import KST, Dashboard, env, log                     # noqa: E402
+from run import KST, Dashboard, env, is_managed, log         # noqa: E402
 from accounts import dashboard_accounts, load_accounts, nothing_enabled       # noqa: E402
+
+
+
+def _base(dash) -> str:
+    """고객에게 보이는 링크 주소 (REPORT_LINK_BASE 가 있으면 그것, run.link_base 와 같은 규칙)."""
+    import os
+    v = (os.environ.get("REPORT_LINK_BASE") or "").strip().rstrip("/")
+    return v if v.startswith("https://") else dash.url
 
 SPIKE_RATIO, SPIKE_MIN = 2.0, 20_000
 STOP_MIN_CLICKS = 20
+STATS_DELAY_HOURS = 1        # 네이버 성과가 쌓이는 데 걸리는 시간, 이만큼 전까지만 '평소 클릭'과 비교
+MIN_HOURS_READ = 3           # 시간대를 이만큼은 읽어야 '평소 이 시간'을 믿음 (insights 의 시간대 규칙과 같음)
+
+
+def hour_of(key) -> int | None:
+    """시간대 구분값 → 0~23시. 숫자가 아니거나 범위 밖이면 None.
+    예전엔 못 읽은 값을 0시로 봐서, 하루 전체 클릭이 '0시 클릭'으로 모여
+    새벽 1시마다 '평소 이 시간이면 클릭이 73번'이라는 틀린 긴급 알림이 같은 곳들에 매일 갔음."""
+    s = str(key).strip()
+    if s.endswith("시"):
+        s = s[:-1].strip()
+    return int(s) if s.isdigit() and 0 <= int(s) <= 23 else None
+
+
+def hours_read(hourly: dict[str, dict]) -> int:
+    return len({h for h in map(hour_of, hourly) if h is not None})
 
 
 def typical_until(hourly: dict[str, dict], hour: int, days: int) -> tuple[float, float]:
-    """지난 며칠 동안 '0시 ~ hour시 전'까지의 하루 평균 광고비·클릭."""
+    """지난 며칠 동안 '0시 ~ hour시 전'까지의 하루 평균 광고비·클릭 (시간대를 못 읽은 줄은 셈하지 않음)."""
     cost = clk = 0.0
     for h, v in hourly.items():
-        if int(to_num(h)) < hour:
+        hh = hour_of(h)
+        if hh is not None and hh < hour:
             cost += to_num(v.get("salesAmt"))
             clk += to_num(v.get("clkCnt"))
     return cost / days, clk / days
 
 
 def check_client(api: NaverAds, cid: str, now: dt.datetime) -> list[dict]:
-    camps = [c["nccCampaignId"] for c in api.campaigns(cid) if str(c.get("status", "")).upper() != "DELETED"]
+    # 고객이 직접 멈춘 캠페인(PAUSED · userLock)은 빼고 봄, 예전엔 일부러 멈춘 고객에게 '클릭 0' 긴급 메일이 매일 감
+    camps = [c["nccCampaignId"] for c in api.campaigns(cid)
+             if str(c.get("status", "")).upper() not in ("DELETED", "PAUSED") and not c.get("userLock")]
     if not camps:
         return []
     today = now.date()
@@ -50,24 +79,83 @@ def check_client(api: NaverAds, cid: str, now: dt.datetime) -> list[dict]:
     week_since = (today - dt.timedelta(days=7)).isoformat()
     week_until = (today - dt.timedelta(days=1)).isoformat()
     hourly = api.stats_breakdown(cid, camps, week_since, week_until, "hh24")
-    avg_cost, avg_clk = typical_until(hourly, hour, 7)
+    by_hour = hours_read(hourly) >= MIN_HOURS_READ
+    avg_cost, _ = typical_until(hourly, hour, 7)
+    # 클릭 0 은 성과가 늦게 쌓이는 것을 감안해 '한 시간 전까지'의 평소 클릭과 비교 (밤에 광고를 끄는 곳은 그 시간 평소 클릭이 0이라 자연히 빠짐)
+    _, avg_clk = typical_until(hourly, hour - STATS_DELAY_HOURS, 7)
     st = api.stats(cid, camps, today.isoformat(), today.isoformat())
     cost = sum(to_num(v.get("salesAmt")) for v in st.values())
     clk = sum(to_num(v.get("clkCnt")) for v in st.values())
     out = []
-    if avg_cost > 0 and cost >= SPIKE_MIN and cost >= avg_cost * SPIKE_RATIO:
+    if by_hour and avg_cost > 0 and cost >= SPIKE_MIN and cost >= avg_cost * SPIKE_RATIO:
         out.append({"type": "spike", "level": "높음", "title": f"오늘 {hour}시까지 광고비가 평소의 {cost / avg_cost:.1f}배",
                     "detail": f"오늘 지금까지 {won(cost)} (평소 이 시간까지 {won(avg_cost)}). 입찰가·예산 변경을 확인하세요."})
-    if avg_clk >= STOP_MIN_CLICKS and clk == 0:
+    if by_hour and avg_clk >= STOP_MIN_CLICKS and clk == 0:
         out.append({"type": "stopped", "level": "높음", "title": f"오늘 {hour}시까지 클릭 0",
-                    "detail": f"평소 이 시간이면 클릭이 {round(avg_clk)}번 나는데 오늘은 없습니다. "
+                    "detail": f"평소 {hour - STATS_DELAY_HOURS}시까지 클릭이 {round(avg_clk)}번 나는데 오늘은 없습니다. "
                               "비즈머니 소진·검수 보류·캠페인 중지를 확인하세요."})
     biz = api.bizmoney(cid)
     full_day = sum(to_num(v.get("salesAmt")) for v in hourly.values()) / 7
     if biz is not None and full_day > 0 and biz < full_day * 0.5:
-        out.append({"type": "balance", "level": "높음", "title": f"비즈머니 {won(biz)} — 오늘 안에 바닥날 수 있음",
+        out.append({"type": "balance", "level": "높음", "title": f"비즈머니 {won(biz)}, 오늘 안에 바닥날 수 있음",
                     "detail": f"평소 하루 광고비 {won(full_day)}의 절반도 안 남았습니다. 바로 충전이 필요합니다."})
     return out
+
+
+def runaway_candidates(watch: list[dict], stats: dict[str, dict]) -> list[dict]:
+    """오늘 키워드별 광고비 · 전환, 홈페이지가 '평소 하루치의 3배 넘게 쓰고 전환 0'인지 다시 확인하고 낮춤."""
+    out = []
+    for w in watch:
+        st = stats.get(w["id"]) or {}
+        cost, conv = to_num(st.get("salesAmt")), to_num(st.get("ccnt"))
+        if cost > 0:
+            out.append({"id": w["id"], "today": round(cost), "conv": conv})
+    return out
+
+
+def stop_runaway(dash, api: NaverAds, cid: str, now: dt.datetime) -> dict | None:
+    """자동 운영 고객: 오늘 돈 새는 키워드(평소 하루치 3배 넘게 · 전환 0)를 그날만 입찰가 20% 낮춤, 다음 날 아침 원래대로."""
+    watch = (dash.call("GET", f"/ads/api/clients/{cid}/watch-items") or {}).get("items") or []
+    if not watch:
+        return None
+    today = now.date().isoformat()
+    cands = runaway_candidates(watch, api.stats(cid, [w["id"] for w in watch], today, today))
+    if not cands:
+        return None
+    r = dash.call("POST", f"/ads/api/autopilot/{cid}/runaway", {"items": cands}) or {}
+    done = r.get("done") or []
+    if not done:
+        return None
+    saved = sum(max(0, int(d.get("today", 0)) - int(d.get("avg", 0))) for d in done)
+    return {"type": "runaway", "level": "주의", "title": f"돈 새는 키워드 {len(done)}개 입찰가를 20% 낮춤 (오늘만)",
+            "detail": f"오늘 {now:%H}시까지 평소 하루치의 3배 넘게 썼는데 전환이 0인 키워드입니다 (평소보다 더 쓴 돈 약 {won(saved)}). "
+                      "내일 아침 자동 운영이 원래 입찰가로 되돌린 뒤 평소대로 판단합니다."}
+
+
+def site_down(note: str) -> bool:
+    """홈페이지가 5xx 또는 연결 실패, 연동 키 문제(401)와 구분."""
+    import re
+    m = re.search(r"\(HTTP (\d{3})\)", note or "")
+    if m:
+        return m.group(1).startswith("5")
+    return any(f"({k}" in (note or "") for k in ("URLError", "TimeoutError", "ConnectionError", "RemoteDisconnected"))
+
+
+def alert_site_down(note: str, now) -> None:
+    to = os.environ.get("REPORT_TO", "").strip()
+    if not to or not os.environ.get("SMTP_USER"):
+        log("홈페이지 오류 알림을 보낼 메일 설정이 없음")
+        return
+    body = (f"{now:%m/%d %H:%M} 광고 점검이 홈페이지(엔진)에 접속하지 못했습니다.\n{note}\n\n"
+            "홈페이지 · 광고 콘솔 · 아침 광고 분석이 함께 멈췄을 수 있습니다. "
+            "Cloudflare 의 D1 하루 한도(한국 09시에 풀림)나 최근 배포를 확인해 주세요.")
+    try:
+        mailer = Mailer(env("SMTP_USER"), env("SMTP_PASS"))
+        mailer.send(message(to, f"[긴급] 홈페이지 오류, {now:%m/%d %H}시 광고 점검 실패", f"<pre>{html.escape(body)}</pre>", body), [to])
+        mailer.close()
+        log("운영사에게 홈페이지 오류 알림 보냄")
+    except Exception as e:  # noqa: BLE001, 받는 주소가 공개 로그에 찍히지 않게 종류만
+        log(f"홈페이지 오류 알림 메일 실패 {type(e).__name__}")
 
 
 def main() -> None:
@@ -84,53 +172,111 @@ def main() -> None:
     web, note = dashboard_accounts()
     if note:
         log(note)
+    if site_down(note):
+        # 홈페이지(엔진) 자체가 오류, 2026-12-06 밤 D1 한도가 바닥나 7시간 넘게 멈췄는데 아무도 몰랐음.
+        # 운영사에게 하루 한 번 알리고, '키가 없다'는 엉뚱한 말 대신 원인을 남기고 끝냄.
+        if "site_down" not in sent_today:
+            alert_site_down(note, now)
+            sent_today.add("site_down")
+            state_path.write_text(json.dumps({today: sorted(sent_today)}))
+        sys.exit("홈페이지가 오류를 내고 있어 이번 점검은 건너뜀 (운영사에게 알림)")
     if nothing_enabled(os.environ, web, note):
-        log("발송 켜진 광고 계정이 아직 없어 점검할 곳이 없습니다")
+        log("AI 관리가 켜진 광고 계정이 없어 점검할 곳이 없습니다")
         return
     try:
         accounts = load_accounts(make=NaverAds, extra=web)
-        configs = (dash.sync_clients([{k: c[k] for k in ("id", "name", "loginId")} for c in accounts.clients])
-                   or {}).get("clients", {})
+        configs = (dash.sync_clients([{k: c[k] for k in ("id", "name", "loginId")} for c in accounts.clients],
+                                     agency=accounts.agency) or {}).get("clients", {})
     except (NaverAdsError, RuntimeError) as e:
         sys.exit(f"고객 목록을 못 가져옴: {type(e).__name__}")
-    targets = {cid: c for cid, c in configs.items() if c.get("enabled")}
-    log(f"{now:%H}시 점검 — 대상 {len(targets)}곳")
+    # 'AI 관리'가 켜진 모든 고객 (예전엔 메일 발송이 켜진 고객만 봐서, 발송을 아무도 안 켜면 아무도 안 봤음)
+    targets = {cid: c for cid, c in configs.items() if is_managed(c)}
+    log(f"{now:%H}시 점검, 대상 {len(targets)}곳")
 
     found: list[tuple[str, dict, dict]] = []
+    failed = 0
     for n, (cid, conf) in enumerate(targets.items(), 1):
+        if conf.get("autopilot"):
+            try:                         # 돈 새는 키워드 막기가 실패해도 이 시간의 다른 점검(급증 · 클릭 0 · 잔액)은 계속
+                a = stop_runaway(dash, accounts.api_for(cid), cid, now)
+                if a:
+                    found.append((cid, conf, a))
+            except Exception as e:  # noqa: BLE001
+                log(f"{n}번째: 돈 새는 키워드 점검 실패 {type(e).__name__}")
         try:
             for a in check_client(accounts.api_for(cid), cid, now):
-                key = f"{cid}:{a['type']}"
-                if key not in sent_today:
+                if f"{cid}:{a['type']}" not in sent_today:
                     found.append((cid, conf, a))
-                    sent_today.add(key)
         except Exception as e:  # noqa: BLE001
+            failed += 1
             log(f"{n}번째: 점검 실패 {type(e).__name__}")
-    log(f"새 알림 {len(found)}건")
+    # 종류별 개수도 남김 (업체 이름 · 금액은 남기지 않음), 밤마다 같은 종류가 반복되면 거짓 경보인지 바로 보이게
+    kinds: dict[str, int] = {}
+    for _, _, a in found:
+        kinds[a.get("type", "기타")] = kinds.get(a.get("type", "기타"), 0) + 1
+    KIND = {"spike": "급증", "stopped": "클릭 0", "balance": "잔액", "runaway": "돈 새는 키워드"}
+    log(f"새 알림 {len(found)}건" + (" (" + " · ".join(f"{KIND.get(k, k)} {n}" for k, n in sorted(kinds.items())) + ")" if kinds else ""))
 
-    if found:
-        mailer = Mailer(env("SMTP_USER"), env("SMTP_PASS"))
-        report_to = env("REPORT_TO", required=False)
-        if report_to:
-            body = "\n\n".join(f"[{c.get('name') or cid}] {a['title']}\n{a['detail']}\n{dash.url}/ads/r/{c.get('token', '')}"
-                               for cid, c, a in found)
-            mailer.send(message(report_to, f"[광고 긴급 알림] {now:%m/%d %H}시 — {len(found)}건",
-                                f"<pre>{html.escape(body)}</pre>", body), [report_to])
-        for cid, c, a in found:
-            emails = [e.strip() for e in str(c.get("email", "")).replace(";", ",").split(",") if e.strip()]
-            if a["level"] == "높음" and emails:
-                text = f"{a['title']}\n\n{a['detail']}\n\n대시보드: <{dash.url}/ads/r/{c.get('token', '')}>"
-                try:
-                    mailer.send(message(", ".join(emails), f"[광고 확인 필요] {c.get('name', '')} 님 · {a['title']}",
-                                        f"<p>{html.escape(a['title'])}</p><p>{html.escape(a['detail'])}</p>"
-                                        f"<p><a href=\"{html.escape(dash.url)}/ads/r/{html.escape(c.get('token', ''))}\">대시보드 보기</a></p>",
-                                        text), emails)
-                except Exception as e:  # noqa: BLE001
-                    log(f"고객 알림 메일 실패 {type(e).__name__}")
-        mailer.close()
+    mail_failed = send_alerts(found, sent_today, dash, now) if found else False
 
     state = {today: sorted(sent_today)}          # 오늘 것만 보관
     state_path.write_text(json.dumps(state))
+
+    problems = []
+    if mail_failed:
+        problems.append("긴급 알림 메일을 못 보냄 (다음 시간에 다시 보냄)")
+    if targets and failed * 2 >= len(targets):   # 절반 넘게 못 봄 = 네이버 연결 · 열쇠 문제일 가능성, 조용히 '성공'으로 끝내지 않음
+        problems.append(f"{len(targets)}곳 중 {failed}곳을 점검하지 못함")
+    if problems:
+        step_note(problems)
+        sys.exit("이번 점검에 문제가 있었습니다: " + " / ".join(problems))
+
+
+def step_note(lines: list[str]) -> None:
+    """GitHub 실행 화면 요약 칸에 남김 (하루 상태 점검 · 사람이 볼 때)."""
+    if os.environ.get("GITHUB_STEP_SUMMARY"):
+        with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as f:
+            f.write("".join(f"- {x}\n" for x in lines))
+
+
+def send_alerts(found: list[tuple[str, dict, dict]], sent_today: set, dash, now) -> bool:
+    """대표님께 한 통 + '높음'은 발송 켜진 고객에게. 보낸 것만 '오늘 보냄'(sent_today)에 적음.
+    예전엔 보내기 전에 적어서, 메일 서버가 거절하면(2026-12-08 ~ 09) 그 알림이 그날 다시 오지 않고 사라졌음.
+    이제 대표님 메일이 실패하면 적지 않아 다음 시간 점검이 다시 보냄. 실패했으면 True."""
+    mailer = Mailer(env("SMTP_USER"), env("SMTP_PASS"))
+    report_to = env("REPORT_TO", required=False)
+    failed = False
+    owner_ok = not report_to
+    if report_to:
+        body = "\n\n".join(f"[{c.get('name') or cid}] {a['title']}\n{a['detail']}\n{_base(dash)}/ads/r/{c.get('token', '')}"
+                           for cid, c, a in found)
+        try:
+            mailer.send(message(report_to, f"[광고 긴급 알림] {now:%m/%d %H}시, {len(found)}건",
+                                f"<pre>{html.escape(body)}</pre>", body), [report_to])
+            owner_ok = True
+        except Exception as e:  # noqa: BLE001, 공개 로그에 받는 주소가 찍히는 오류 내용을 남기지 않게 (종류만)
+            failed = True
+            log(f"운영사 알림 메일 실패 {type(e).__name__}")
+    for cid, c, a in found:
+        if a["type"] == "runaway":                # 이미 한 조치를 알리는 것, 다시 찾아지지 않으므로 기록 대상 아님
+            continue
+        key = f"{cid}:{a['type']}"
+        emails = [e.strip() for e in str(c.get("email", "")).replace(";", ",").split(",") if e.strip()]
+        if a["level"] == "높음" and emails and c.get("enabled") and f"{key}:client" not in sent_today:
+            text = f"{a['title']}\n\n{a['detail']}\n\n대시보드: <{_base(dash)}/ads/r/{c.get('token', '')}>"
+            try:                                  # 고객 메일은 '리포트 · 메일 발송'을 켠 고객에게만, 하루 한 번
+                mailer.send(message(", ".join(emails), f"[광고 확인 필요] {c.get('name', '')} 님 · {a['title']}",
+                                    f"<p>{html.escape(a['title'])}</p><p>{html.escape(a['detail'])}</p>"
+                                    f"<p><a href=\"{html.escape(_base(dash))}/ads/r/{html.escape(c.get('token', ''))}\">대시보드 보기</a></p>",
+                                    text), emails)
+                sent_today.add(f"{key}:client")
+            except Exception as e:  # noqa: BLE001
+                failed = True
+                log(f"고객 알림 메일 실패 {type(e).__name__}")
+        if owner_ok:
+            sent_today.add(key)
+    mailer.close()
+    return failed
 
 
 if __name__ == "__main__":

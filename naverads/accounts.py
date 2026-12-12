@@ -1,13 +1,13 @@
 """어떤 네이버 광고 계정을 볼지와, 계정마다 어떤 API 키로 부를지.
 
 두 가지 방식을 함께 쓸 수 있습니다.
-  1) 대행사(관리) 키 하나 — NAVER_API_KEY · NAVER_SECRET_KEY · NAVER_CUSTOMER_ID
+  1) 대행사(관리) 키 하나, NAVER_API_KEY · NAVER_SECRET_KEY · NAVER_CUSTOMER_ID
      네이버가 '관리 중인 광고주' 목록을 주면 그 계정들을 모두 봅니다.
      목록이 비어 있으면(요즘 네이버는 광고 계정마다 키를 주는 구조라 흔함) 그 키의 계정 하나를 봅니다.
-  2) 광고 계정마다 키 — NAVER_ACCOUNTS (GitHub Secret 하나에 여러 개, JSON)
+  2) 광고 계정마다 키, NAVER_ACCOUNTS (GitHub Secret 하나에 여러 개, JSON)
      [{"name": "업체명", "customerId": "1234567", "apiKey": "...", "secret": "..."}, ...]
      각 광고 계정의 '도구 → SA API 사용 관리'에서 받은 값.
-  3) 홈페이지 고객 설정에 저장한 광고 계정 전용 키 — 운영사 콘솔에서 넣으면 자동 실행이 연동 API 로 받아 감
+  3) 홈페이지 고객 설정에 저장한 광고 계정 전용 키, 운영사 콘솔에서 넣으면 자동 실행이 연동 API 로 받아 감
      (GitHub 에 JSON 을 넣지 않아도 됨, 가장 쉬운 방법)
      운영사 콘솔 '설정 · 보안 → 열쇠 칸'에 넣은 대행사 키도 같은 길로 받아 감 (GitHub 의 1) 이 비어 있을 때)
 같은 계정이 여러 곳에 있으면 3) → 2) → 1) 순서로 씁니다.
@@ -30,6 +30,7 @@ class Accounts:
         self._apis = apis
         self._default = default
         self.notes = notes
+        self.agency: dict = {}      # 대행사 키의 주인 계정 {customerId, loginId}, 콘솔 표시용
 
     @property
     def has_default(self) -> bool:
@@ -68,30 +69,30 @@ def parse_accounts(raw: str) -> tuple[list[dict], list[str]]:
 
 
 def dashboard_accounts(env=os.environ, everyone: bool = False) -> tuple[list[dict], str]:
-    """홈페이지에 저장한 광고 계정별 키 [{customerId, name, apiKey, secret}]. 실패하면 ([], 이유) — 키 값은 남기지 않음."""
+    """홈페이지에 저장한 광고 계정별 키 [{customerId, name, apiKey, secret}]. 실패하면 ([], 이유), 키 값은 남기지 않음."""
     url, token = env.get("DASHBOARD_URL", "").strip().rstrip("/"), env.get("DASHBOARD_TOKEN", "").strip()
     if not (url and token):
         # 연동 설정이 빠졌으면 '할 일 없음'이 아니라 문제로 남김 (지워진 Secret 이 조용히 모든 발송을 멈추지 않게)
         return [], "홈페이지 연동 설정(DASHBOARD_URL · DASHBOARD_TOKEN)이 없습니다"
     try:
-        # everyone: 시험 실행 — 발송을 아직 안 켠 계정의 키도 받음 (메일은 운영사에게만 가고 광고는 안 바꿈)
+        # everyone: 시험 실행, 발송을 아직 안 켠 계정의 키도 받음 (메일은 운영사에게만 가고 광고는 안 바꿈)
         req = urllib.request.Request(url + "/ads/api/credentials" + ("?all=1" if everyone else ""), headers={"Authorization": f"Bearer {token}",
                                                                              "User-Agent": "ads-report-bot"})
         with urllib.request.urlopen(req, timeout=30) as r:
             data = json.loads(r.read().decode() or "{}")
         out = [a for a in data.get("accounts", []) if isinstance(a, dict)]
         dl = data.get("datalab")
-        if isinstance(dl, dict) and dl.get("clientId") and dl.get("clientSecret"):     # 수요 예측(데이터랩)용 — 이 실행 안에서만
+        if isinstance(dl, dict) and dl.get("clientId") and dl.get("clientSecret"):     # 수요 예측(데이터랩)용, 이 실행 안에서만
             os.environ.setdefault("NAVER_DATALAB_ID", str(dl["clientId"]))
             os.environ.setdefault("NAVER_DATALAB_SECRET", str(dl["clientSecret"]))
         ag = data.get("agency")
         if isinstance(ag, dict) and ag.get("apiKey") and ag.get("secret") and ag.get("customerId"):
-            out.append({**ag, "agency": True})   # 콘솔 '열쇠 칸'의 대행사 키 — GitHub 에 네이버 키를 안 넣어도 되게
+            out.append({**ag, "agency": True})   # 콘솔 '열쇠 칸'의 대행사 키, GitHub 에 네이버 키를 안 넣어도 되게
         return out, ""
     except urllib.error.HTTPError as e:     # 상태 번호만 (응답 본문은 공개 로그에 남기지 않음)
-        hint = " — 연동 키(DASHBOARD_TOKEN)가 지금 발급된 키와 다릅니다. 광고 화면에서 새로 발급해 GitHub 에 넣어 주세요" if e.code == 401 else ""
+        hint = ", 연동 키(DASHBOARD_TOKEN)가 지금 발급된 키와 다릅니다. 광고 화면에서 새로 발급해 GitHub 에 넣어 주세요" if e.code == 401 else ""
         return [], f"홈페이지에 저장한 계정 키를 못 가져옴 (HTTP {e.code}){hint}"
-    except Exception as e:  # noqa: BLE001 — 홈페이지에 없어도 GitHub 키로는 돌 수 있게
+    except Exception as e:  # noqa: BLE001, 홈페이지에 없어도 GitHub 키로는 돌 수 있게
         return [], f"홈페이지에 저장한 계정 키를 못 가져옴 ({type(e).__name__})"
 
 
@@ -106,6 +107,7 @@ def load_accounts(env=os.environ, make=NaverAds, extra: list[dict] | None = None
     clients: list[dict] = []
     apis: dict[str, NaverAds] = {}
     default = None
+    agency_info: dict = {}
 
     key, sec, mid = (env.get("NAVER_API_KEY", "").strip(), env.get("NAVER_SECRET_KEY", "").strip(),
                      env.get("NAVER_CUSTOMER_ID", "").strip())
@@ -118,11 +120,15 @@ def load_accounts(env=os.environ, make=NaverAds, extra: list[dict] | None = None
         try:
             linked = default.clients()
         except NaverAdsError as e:
-            # 대행사 키가 막혀도 고객별 키가 있는 곳은 계속 돌게 — 고객별 키도 없으면 아래에서 그대로 멈춤
+            # 대행사 키가 막혀도 고객별 키가 있는 곳은 계속 돌게, 고객별 키도 없으면 아래에서 그대로 멈춤
             if not (extra or env.get("NAVER_ACCOUNTS", "").strip()):
                 raise
-            notes.append(f"대행사 키로 광고주 목록을 못 받음 (HTTP {e.status}) — 고객별 키가 있는 곳만 진행")
+            notes.append(f"대행사 키로 광고주 목록을 못 받음 (HTTP {e.status}), 고객별 키가 있는 곳만 진행")
             default, linked = None, None
+        if default is not None:
+            m = getattr(default, "manager", None) or {}
+            agency_info = {"customerId": m.get("customerId") or "".join(ch for ch in mid if ch.isdigit()),
+                           "loginId": m.get("loginId", ""), "keys": m.get("keys", [])}
         if linked:
             clients += linked
         elif default is not None:
@@ -151,4 +157,6 @@ def load_accounts(env=os.environ, make=NaverAds, extra: list[dict] | None = None
     if default is None and not apis:
         raise SystemExit("네이버 API 키가 없습니다. 홈페이지 운영사 콘솔 → 광고 → 고객 설정의 '네이버 API 키' 칸에 넣거나, "
                          "GitHub Secrets 에 NAVER_API_KEY·NAVER_SECRET_KEY·NAVER_CUSTOMER_ID 또는 NAVER_ACCOUNTS 를 넣어주세요.")
-    return Accounts(clients, apis, default, notes)
+    acc = Accounts(clients, apis, default, notes)
+    acc.agency = agency_info
+    return acc

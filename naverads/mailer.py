@@ -1,4 +1,4 @@
-"""고객사별 아침 리포트 메일 (다음 메일 서버, 제휴 메일과 같은 계정)."""
+"""고객사별 아침 리포트 메일 (구글 워크스페이스 메일 서버 jiwon@ur-team.com, 제휴 메일과 같은 계정)."""
 
 from __future__ import annotations
 
@@ -12,9 +12,20 @@ from email.utils import format_datetime, make_msgid
 
 from analyze import pct, won
 
+
+def _no_margin(report: dict) -> bool:
+    """이익 기준 계정인데 마진율을 고객에게 아직 받지 않음, 임시 마진(기본 25%)으로 낸 이익 · 손해 금액은 내세우지 않음."""
+    return report.get("mode") == "profit" and (report.get("settings") or {}).get("marginConfirmed") is False
+
+
+def _sales_line(report: dict) -> str:
+    t = report["totals"]
+    x = t["sales"] / t["cost"] if t.get("cost") else 0
+    return f"구매 매출 {won(t['sales'])} (광고비의 {x:.1f}배)"
+
 FROM_ADDR = "jiwon@ur-team.com"
 FROM_NAME = "유어팀 광고리포트"
-SMTP_HOST, SMTP_PORT = "smtp.daum.net", 465
+SMTP_HOST, SMTP_PORT = "smtp.gmail.com", 465
 
 COLORS = {"증액": "#166534", "유지": "#075985", "감액": "#92400e", "중단 검토": "#991b1b", "판단 보류": "#475569"}
 BG = {"증액": "#dcfce7", "유지": "#e0f2fe", "감액": "#fef3c7", "중단 검토": "#fee2e2", "판단 보류": "#f1f5f9"}
@@ -25,109 +36,152 @@ def _e(s) -> str:
 
 
 def _kpi(title: str, value: str, sub: str, color: str = "#0f172a") -> str:
-    return (f'<td style="padding:12px;background:#f8fafc;border-radius:10px;width:50%">'
-            f'<div style="font-size:12px;color:#94a3b8">{title}</div>'
-            f'<div style="font-size:20px;font-weight:700;color:{color};margin-top:2px">{value}</div>'
-            f'<div style="font-size:12px;color:#64748b;margin-top:2px">{sub}</div></td>')
+    return (f'<td style="padding:14px 16px;background:#ffffff;border:1px solid #dfe3e8;border-radius:4px;width:50%">'
+            f'<div style="font-size:12px;color:#646b75">{title}</div>'
+            f'<div style="font-size:20px;font-weight:600;letter-spacing:-0.02em;color:{color};margin-top:4px">{value}</div>'
+            f'<div style="font-size:12px;color:#646b75;margin-top:4px">{sub}</div></td>')
 
 
 def _delta(now: float, before: float, good_up: bool = True) -> str:
     if not before:
-        return '<span style="color:#94a3b8">-</span>'
+        return '<span style="color:#646b75">-</span>'
     r = (now - before) / abs(before)
+    if round(abs(r) * 100) == 0:
+        return '<span style="color:#646b75">같음</span>'
     up = r >= 0
-    color = "#059669" if up == good_up else "#dc2626"
-    return f'<span style="color:{color};font-weight:700">{"▲" if up else "▼"} {abs(r) * 100:.0f}%</span>'
+    color = "#0b7a3b" if up == good_up else "#c0262d"
+    return f'<span style="color:{color};font-weight:600">{"▲" if up else "▼"} {abs(r) * 100:.0f}%</span>'
 
 
-def compare_table(this: dict, prev: dict, this_label: str, prev_label: str, efficiency: bool) -> str:
+def compare_table(this: dict, prev: dict, this_label: str, prev_label: str, efficiency: bool,
+                  days: tuple[int, int] | None = None) -> str:
+    """days=(이번 일수, 지난 일수)가 다르면 하루 평균으로 견줌 (2월 28일 vs 1월 31일을 합계로 견주면 같은 하루 광고비도 '▼10%')."""
+    if days and days[0] and days[1] and days[0] != days[1]:
+        per = lambda d, n: {k: (v / n if isinstance(v, (int, float)) and v is not None else v) for k, v in d.items()}
+        this, prev = per(this, days[0]), per(prev, days[1])
+        this_label, prev_label = this_label + " 하루 평균", prev_label + " 하루 평균"
     rows = [("광고비", "cost", False, won), ("클릭", "clk", True, lambda v: f"{round(v):,}회"),
             ("전환매출", "sales", True, won)]
     if not efficiency:
         rows.append(("실제 남은 돈", "profit", True, won))
-    td = 'style="padding:7px 6px;border-top:1px solid #f1f5f9;text-align:right"'
+    td = 'style="padding:7px 6px;border-top:1px solid #dfe3e8;text-align:right"'
     body = "".join(
-        f'<tr><td style="padding:7px 6px;border-top:1px solid #f1f5f9">{name}</td>'
-        f'<td {td}>{fmt(prev.get(k, 0))}</td><td {td}><b>{fmt(this.get(k, 0))}</b></td>'
-        f'<td {td}>{_delta(this.get(k, 0), prev.get(k, 0), good)}</td></tr>'
+        f'<tr><td style="padding:7px 6px;border-top:1px solid #dfe3e8">{name}</td>'
+        f'<td {td}>{"-" if prev.get(k, 0) is None else fmt(prev.get(k, 0))}</td><td {td}><b>{fmt(this.get(k, 0))}</b></td>'
+        f'<td {td}>{_delta(this.get(k, 0), prev.get(k) or 0, good)}</td></tr>'
         for name, k, good, fmt in rows)
     return (f'<table style="width:100%;border-collapse:collapse;font-size:13px;margin-top:8px">'
-            f'<tr style="color:#94a3b8;font-size:12px"><td></td><td style="text-align:right;padding:0 6px">{prev_label}</td>'
+            f'<tr style="color:#646b75;font-size:12px"><td></td><td style="text-align:right;padding:0 6px">{prev_label}</td>'
             f'<td style="text-align:right;padding:0 6px">{this_label}</td><td style="text-align:right;padding:0 6px">변화</td></tr>'
             f'{body}</table>')
 
 
-def build_html(report: dict, link: str, comment_lines: list[str], variant: str = "daily") -> str:
+def build_html(report: dict, link: str, comment_lines: list[str], variant: str = "daily", autopilot: bool = False) -> str:
     t, y = report["totals"], report["yesterday"]
     prof_color = "#059669" if t["profit"] >= 0 else "#dc2626"
     actions = [it for it in report["items"] if it["verdict"] in ("중단 검토", "감액", "증액")][:6]
+    mode = report.get("mode")
+    # 추천 조치 줄의 숫자 칸, 이익을 모르는 계정에 '이익'을 쓰지 않음 (문의 기준은 문의 수, 효율 기준은 클릭당 비용)
+    cell = ((lambda it: f'문의 {it.get("leads", 0):,}건') if mode == "leads"
+            else (lambda it: f'클릭당 {won(it["cost"] / it["clk"] if it.get("clk") else 0)}') if mode == "efficiency"
+            else (lambda it: won(it["profit"])))
     rows = "".join(
-        f'<tr><td style="padding:8px 6px;border-top:1px solid #f1f5f9">{_e(it["name"])}'
-        f'<div style="font-size:11px;color:#94a3b8">{_e(it["campaign"])}</div></td>'
-        f'<td style="padding:8px 6px;border-top:1px solid #f1f5f9;text-align:right;white-space:nowrap">{won(it["profit"])}</td>'
-        f'<td style="padding:8px 6px;border-top:1px solid #f1f5f9;white-space:nowrap">'
-        f'<span style="font-size:11px;font-weight:700;padding:2px 6px;border-radius:4px;background:{BG[it["verdict"]]};color:{COLORS[it["verdict"]]}">{it["verdict"]}</span>'
+        f'<tr><td style="padding:8px 6px;border-top:1px solid #dfe3e8">{_e(it["name"])}'
+        f'<div style="font-size:11px;color:#646b75">{_e(it["campaign"])}</div></td>'
+        f'<td style="padding:8px 6px;border-top:1px solid #dfe3e8;text-align:right;white-space:nowrap">{cell(it)}</td>'
+        f'<td style="padding:8px 6px;border-top:1px solid #dfe3e8;white-space:nowrap">'
+        f'<span style="font-size:11px;font-weight:700;padding:2px 6px;border-radius:2px;background:{BG[it["verdict"]]};color:{COLORS[it["verdict"]]}">{it["verdict"]}</span>'
         f'<div style="font-size:11px;color:#64748b">{_e(it["action"])}</div></td></tr>'
         for it in actions)
+    plan = (report.get("plan") or [])[:5]
+    if plan:                     # 실행 계획표가 있으면 '추천 조치'를 기대 효과 큰 순 할 일로 바꿔 보여 줌
+        rows = "".join(
+            f'<tr><td style="padding:10px 6px;border-top:1px solid #dfe3e8;vertical-align:top;width:22px;color:#1747e6;font-weight:700">{i}</td>'
+            f'<td style="padding:10px 6px;border-top:1px solid #dfe3e8">'
+            f'<div style="font-weight:600">{_e(x["title"])}</div>'
+            + (f'<div style="font-size:12px;color:#646b75;margin-top:2px">{_e(x["why"])}</div>' if x.get("why") else "")
+            + f'<div style="font-size:12px;margin-top:4px">'
+            + (f'<b style="color:#059669">{_e(x["effect"])}</b> · ' if x.get("effect") else "")
+            + f'확실도 {_e(x["confidence"])} · {"자동 운영 가능" if x.get("how") == "auto" else "직접 설정"}'
+            + (f' · <span style="color:#c0262d">{x["pendingDays"]}일째 대기</span>' if (x.get("pendingDays") or 0) >= 3 else "")
+            + "</div></td></tr>"
+            for i, x in enumerate(plan, 1))
     from ai import plain_text      # 예전에 저장된 코멘트 · 다른 경로로 온 글도 기호 없이
     comment = "".join(f'<p style="margin:0 0 8px">{_e(plain_text(l))}</p>' for l in comment_lines if l.strip())
     alerts = "".join(
-        f'<div style="background:{"#fee2e2" if a["level"] == "높음" else "#fef3c7"};border-radius:10px;padding:10px 12px;margin-top:8px">'
-        f'<div style="font-weight:700;font-size:14px;color:{"#991b1b" if a["level"] == "높음" else "#92400e"}">⚠️ {_e(a["title"])}</div>'
-        f'<div style="font-size:13px;color:#475569;margin-top:2px">{_e(a["detail"])}</div></div>'
+        f'<div style="background:#ffffff;border:1px solid #dfe3e8;border-left:3px solid {"#c0262d" if a["level"] == "높음" else "#d08a00"};border-radius:4px;padding:12px 14px;margin-top:8px">'
+        f'<div style="font-weight:600;font-size:14px;color:{"#c0262d" if a["level"] == "높음" else "#9a5b00"}">⚠️ {_e(a["title"])}</div>'
+        f'<div style="font-size:13px;color:#353b44;margin-top:4px">{_e(a["detail"])}</div></div>'
         for a in report.get("alerts", []))
     efficiency = report.get("mode") in ("efficiency", "leads")
+    nm = _no_margin(report)
     li = report.get("leads") if report.get("mode") == "leads" else None
     p = report["period"]
-    return f"""<!doctype html><html><body style="margin:0;background:#f1f5f9;font-family:-apple-system,'Apple SD Gothic Neo','Malgun Gothic',sans-serif;color:#1e293b">
+    return f"""<!doctype html><html><body style="margin:0;background:#f4f5f7;font-family:-apple-system,'Apple SD Gothic Neo','Malgun Gothic',sans-serif;color:#0f1216">
 <div style="max-width:600px;margin:0 auto;padding:24px 12px">
- <div style="background:#fff;border-radius:16px;padding:24px">
-  <div style="font-size:12px;color:#10b981;font-weight:700">유어팀 {'주간 ' if variant == 'weekly' else ''}광고 리포트</div>
-  <h1 style="font-size:20px;margin:4px 0 2px">{_e(report['client']['name'])} 님 네이버 광고 현황</h1>
-  <div style="font-size:12px;color:#94a3b8">{p['since']} ~ {p['until']} ({p['days']}일) · 마진 {report['settings']['margin']:g}% 기준</div>
+ <div style="background:#ffffff;border:1px solid #dfe3e8;border-radius:4px;padding:28px 24px">
+  <div style="font-size:13px;color:#1747e6;font-weight:600">유어팀 {'주간 ' if variant == 'weekly' else ''}광고 리포트</div>
+  <h1 style="font-size:21px;font-weight:600;letter-spacing:-0.02em;margin:6px 0 4px">{_e(report['client']['name'])} 님 네이버 광고 현황</h1>
+  <div style="font-size:12px;color:#646b75">{p['since']} ~ {p['until']} ({p['days']}일) · {'마진율 입력 전' if nm else f"마진 {report['settings']['margin']:g}% 기준"}</div>
   <table style="width:100%;border-spacing:8px;margin:16px -8px 0"><tr>
    {_kpi('어제 광고비', won(y['cost']), f"클릭 {y['clk']:,}회 · 전환매출 {won(y['sales'])}")}
-   {_kpi(f"{p['days']}일 광고비", won(t['cost']), f"클릭당 {won(t['cost'] / t['clk'] if t['clk'] else 0)}") if efficiency else _kpi(f"{p['days']}일 실제 남은 돈", won(t['profit']), f"광고비 {won(t['cost'])}", prof_color)}
+   {_kpi(f"{p['days']}일 광고비", won(t['cost']), f"클릭당 {won(t['cost'] / t['clk'] if t['clk'] else 0)}") if efficiency else _kpi(f"{p['days']}일 광고로 생긴 구매 매출", won(t['sales']), f"광고비 {won(t['cost'])} · 마진율을 넣으면 이익 계산") if nm else _kpi(f"{p['days']}일 실제 남은 돈", won(t['profit']), f"광고비 {won(t['cost'])}", prof_color)}
   </tr><tr>
    {_kpi('광고로 온 문의', f"{li['matched']:,}건", f"문의 1건에 {won(li['cpl'])} (전화 · 카톡 · 신청)") if li else _kpi('전환 추적', '설정 안 됨', '이익 계산 불가 · 효율로만 판단', '#d97706') if efficiency else _kpi('네이버 표시 ROAS', pct((report.get('naverShown') or t)['roas']), f"전환매출 {won((report.get('naverShown') or t)['sales'])}")}
-   {_kpi('아낄 수 있는 돈', '약 ' + won(report['saving']), '비싼 클릭 입찰가를 낮추면') if efficiency else _kpi('손해 중인 광고비', won(report['lossCost']), f"아낄 수 있는 돈 약 {won(report['saving'])}", '#dc2626' if report['lossCost'] else '#0f172a')}
+   {_kpi('아낄 수 있는 돈', '약 ' + won(report['saving']), '비싼 클릭 입찰가를 낮추면') if efficiency or nm else _kpi('손해 중인 광고비', won(report['lossCost']), f"아낄 수 있는 돈 약 {won(report['saving'])}", '#dc2626' if report['lossCost'] else '#0f172a')}
   </tr></table>
   {f'<div style="margin-top:16px">{alerts}</div>' if alerts else ''}
-  {('<h2 style="font-size:15px;margin:20px 0 0">📊 지난주와 비교</h2>' + compare_table(report["weekly"]["this"], report["weekly"]["prev"], "이번 주(최근 7일)", "지난주", efficiency)) if variant == "weekly" and report.get("weekly") else ''}
-  <h2 style="font-size:15px;margin:20px 0 8px">💡 오늘의 코멘트</h2>
+  {(f'<div style="margin-top:16px;padding:12px 14px;border-radius:4px;background:#fffbeb;border-left:3px solid #d08a00;font-size:13px;color:#78350f">'
+    f'마진율(팔고 나서 실제로 남는 비율)을 넣어 주시면 광고로 실제 얼마가 남는지까지 계산해 드립니다. '
+    f'<a href="{_e(link)}" style="color:#78350f;font-weight:600">리포트 화면</a> 위쪽 칸에 숫자 하나만 넣으면 됩니다.</div>') if nm else ''}
+  {(f'<div style="margin-top:16px;padding:12px 14px;border-radius:4px;background:#eef2fd;font-size:13px;color:#0f36b8">'
+    f'📝 지난 30일 문의 중 <b>{report["leads"]["unmarked"]:,}건</b>이 아직 계약 여부가 표시되지 않았습니다. '
+    f'리포트의 "최근 문의"에서 <b>계약됨 / 아님</b>을 눌러 주시면, 계약이 나는 키워드에 광고비를 더 쓰도록 판단합니다.</div>')
+   if (report.get("leads") or {}).get("askMark") else ''}
+  {('<h2 style="font-size:15px;font-weight:600;margin:20px 0 0">📊 지난주와 비교</h2>' + compare_table(report["weekly"]["this"], report["weekly"]["prev"], "이번 주(최근 7일)", "지난주", efficiency or nm)) if variant == "weekly" and report.get("weekly") else ''}
+  <h2 style="font-size:15px;font-weight:600;margin:20px 0 8px">💡 오늘의 코멘트</h2>
   <div style="font-size:14px;line-height:1.7;color:#334155">{comment}</div>
-  {f'<h2 style="font-size:15px;margin:20px 0 4px">추천 조치</h2><table style="width:100%;border-collapse:collapse;font-size:13px">{rows}</table>' if rows else ''}
+  {f'<h2 style="font-size:15px;font-weight:600;margin:20px 0 4px">{"이번에 할 일 (효과 큰 순)" if plan else "추천 조치"}</h2><table style="width:100%;border-collapse:collapse;font-size:13px">{rows}</table>' if rows else ''}
   <div style="text-align:center;margin:24px 0 4px">
-   <a href="{_e(link)}" style="display:inline-block;background:#10b981;color:#fff;text-decoration:none;font-weight:700;padding:12px 24px;border-radius:10px">전체 대시보드 보기</a>
+   <a href="{_e(link)}" style="display:inline-block;background:#1747e6;color:#ffffff;text-decoration:none;font-weight:600;padding:13px 26px;border-radius:4px">전체 대시보드 보기</a>
   </div>
-  <div style="font-size:11px;color:#94a3b8;text-align:center">광고 설정은 자동으로 바뀌지 않습니다. 추천 조치는 담당자와 상의 후 반영됩니다.</div>
+  <div style="font-size:11px;color:#646b75;text-align:center">{"자동 운영이 켜져 있어 입찰가 · 끄기 · 제외 키워드 등은 정해진 한도 안에서 알아서 바뀝니다. 바뀐 것은 모두 대시보드 조치 기록에 남고 되돌릴 수 있습니다." if autopilot else "자동 운영이 꺼져 있어 광고 설정은 자동으로 바뀌지 않습니다. 추천 조치는 담당자와 상의 후 반영됩니다."}</div>
  </div>
 </div></body></html>"""
 
 
 def build_monthly_html(report: dict, link: str) -> str:
     t, pm = report["totals"], report.get("prevMonth") or {}
-    efficiency = report.get("mode") == "efficiency"
+    nm = _no_margin(report)
+    efficiency = report.get("mode") in ("efficiency", "leads") or nm   # 마진율 입력 전이면 이익 칸을 비움
+    li = report.get("leads") or {}
     this = {"cost": t["cost"], "clk": t["clk"], "sales": t["sales"], "profit": t["profit"]}
     y, m = report["month"].split("-")
     py, pmm = (pm.get("month") or "-").split("-") if pm.get("month") else ("", "")
     camps = "".join(
-        f'<tr><td style="padding:7px 6px;border-top:1px solid #f1f5f9">{_e(c["name"])}</td>'
-        f'<td style="padding:7px 6px;border-top:1px solid #f1f5f9;text-align:right">{won(c["cost"])}</td>'
-        f'<td style="padding:7px 6px;border-top:1px solid #f1f5f9;text-align:right">{"-" if efficiency else won(c["profit"])}</td></tr>'
+        f'<tr><td style="padding:7px 6px;border-top:1px solid #dfe3e8">{_e(c["name"])}</td>'
+        f'<td style="padding:7px 6px;border-top:1px solid #dfe3e8;text-align:right">{won(c["cost"])}</td>'
+        f'<td style="padding:7px 6px;border-top:1px solid #dfe3e8;text-align:right">{"-" if efficiency else won(c["profit"])}</td></tr>'
         for c in report.get("campaigns", [])[:5])
-    return f"""<!doctype html><html><body style="margin:0;background:#f1f5f9;font-family:-apple-system,'Apple SD Gothic Neo','Malgun Gothic',sans-serif;color:#1e293b">
-<div style="max-width:600px;margin:0 auto;padding:24px 12px"><div style="background:#fff;border-radius:16px;padding:24px">
- <div style="font-size:12px;color:#10b981;font-weight:700">유어팀 월간 광고 보고서</div>
- <h1 style="font-size:20px;margin:4px 0 2px">{_e(report['client']['name'])} 님 {int(y)}년 {int(m)}월 네이버 광고 결산</h1>
- <div style="font-size:12px;color:#94a3b8">{report['period']['since']} ~ {report['period']['until']} · 마진 {report['settings']['margin']:g}% 기준</div>
- {compare_table(this, pm, f"{int(m)}월", f"{int(pmm)}월" if pmm else "지난달", efficiency)}
- {'<p style="font-size:13px;color:#d97706;margin-top:12px">전환 추적이 설정되지 않아 이익은 계산하지 않았습니다.</p>' if efficiency else ''}
- {f'<h2 style="font-size:15px;margin:20px 0 0">캠페인 상위 5개</h2><table style="width:100%;border-collapse:collapse;font-size:13px"><tr style="color:#94a3b8;font-size:12px"><td></td><td style="text-align:right;padding:0 6px">광고비</td><td style="text-align:right;padding:0 6px">실제 이익</td></tr>{camps}</table>' if camps else ''}
+    return f"""<!doctype html><html><body style="margin:0;background:#f4f5f7;font-family:-apple-system,'Apple SD Gothic Neo','Malgun Gothic',sans-serif;color:#0f1216">
+<div style="max-width:600px;margin:0 auto;padding:24px 12px"><div style="background:#ffffff;border:1px solid #dfe3e8;border-radius:4px;padding:28px 24px">
+ <div style="font-size:13px;color:#1747e6;font-weight:600">유어팀 월간 광고 보고서</div>
+ <h1 style="font-size:21px;font-weight:600;letter-spacing:-0.02em;margin:6px 0 4px">{_e(report['client']['name'])} 님 {int(y)}년 {int(m)}월 네이버 광고 결산</h1>
+ <div style="font-size:12px;color:#646b75">{report['period']['since']} ~ {report['period']['until']} · {'마진율 입력 전' if nm else f"마진 {report['settings']['margin']:g}% 기준"}</div>
+ {(f'<div style="margin-top:16px;padding:14px 16px;border-radius:4px;background:#eef2fd;color:#0f36b8">'
+    f'<div style="font-weight:600;font-size:14px">유어팀 운영 전과 비교 (하루 평균)</div>'
+    + "".join(f'<div style="font-size:14px;margin-top:4px">· {_e(l)}</div>' for l in report["proof"])
+    + f'<div style="font-size:11px;color:#646b75;margin-top:6px">서비스 시작 전 30일과 견준 단순 비교입니다. 계절 · 광고비 변화가 함께 섞여 있습니다.</div></div>')
+   if report.get("proof") else ''}
+ {compare_table(this, pm, f"{int(m)}월", f"{int(pmm)}월" if pmm else "지난달", efficiency,
+                (report["period"].get("days") or 0, pm.get("days") or 0))}
+ {(f'<p style="font-size:14px;margin-top:12px">📞 광고로 온 문의 <b>{li["matched"]:,}건</b> · 문의 1건에 <b>{won(li["cpl"])}</b> (전화 · 카톡 · 상담 신청)</p>') if li.get("matched") else ''}
+ {'<p style="font-size:13px;color:#d97706;margin-top:12px">전환 추적이 설정되지 않아 이익은 계산하지 않았습니다.</p>' if report.get("mode") == "efficiency" else ''}
+ {f'<h2 style="font-size:15px;font-weight:600;margin:20px 0 0">캠페인 상위 5개</h2><table style="width:100%;border-collapse:collapse;font-size:13px"><tr style="color:#646b75;font-size:12px"><td></td><td style="text-align:right;padding:0 6px">광고비</td><td style="text-align:right;padding:0 6px">실제 이익</td></tr>{camps}</table>' if camps else ''}
  <div style="text-align:center;margin:24px 0 4px">
-  <a href="{_e(link)}" style="display:inline-block;background:#10b981;color:#fff;text-decoration:none;font-weight:700;padding:12px 24px;border-radius:10px">월간 보고서 보기 · PDF 저장</a>
+  <a href="{_e(link)}" style="display:inline-block;background:#1747e6;color:#ffffff;text-decoration:none;font-weight:600;padding:13px 26px;border-radius:4px">월간 보고서 보기 · PDF 저장</a>
  </div>
- <div style="font-size:11px;color:#94a3b8;text-align:center">보고서 화면에서 'PDF로 저장'을 누르면 파일로 보관할 수 있습니다.</div>
+ <div style="font-size:11px;color:#646b75;text-align:center">보고서 화면에서 'PDF로 저장'을 누르면 파일로 보관할 수 있습니다.</div>
 </div></div></body></html>"""
 
 
@@ -135,19 +189,20 @@ def build_monthly_text(report: dict, link: str) -> str:
     t = report["totals"]
     return (f"[유어팀 월간 광고 보고서] {report['client']['name']} 님 {report['month']}\n"
             f"광고비 {won(t['cost'])} / 전환매출 {won(t['sales'])}"
-            + ("" if report.get("mode") in ("efficiency", "leads") else f" / 실제 남은 돈 {won(t['profit'])}")
+            + ("" if report.get("mode") in ("efficiency", "leads") else f" / {_sales_line(report)}" if _no_margin(report) else f" / 실제 남은 돈 {won(t['profit'])}")
+            + (f" / 광고로 온 문의 {report['leads']['matched']:,}건" if report.get("leads") else "")
             + f"\n\n월간 보고서(PDF 저장): <{link}>\n")
 
 
 def build_text(report: dict, link: str, comment_lines: list[str]) -> str:
     from ai import plain_text
     t = report["totals"]
-    alert_lines = [f"⚠️ {a['title']} — {a['detail']}" for a in report.get("alerts", [])]
+    alert_lines = [f"⚠️ {a['title']}, {a['detail']}" for a in report.get("alerts", [])]
     return "\n".join([
         f"[유어팀 광고 리포트] {report['client']['name']} 님", *alert_lines,
         f"기간 {report['period']['since']} ~ {report['period']['until']}",
         f"광고비 {won(t['cost'])}" + (f" / 광고로 온 문의 {report['leads']['matched']:,}건" if report.get("mode") == "leads" and report.get("leads")
-                                     else "" if report.get("mode") == "efficiency" else f" / 실제 남은 돈 {won(t['profit'])}"),
+                                     else "" if report.get("mode") == "efficiency" else f" / {_sales_line(report)}" if _no_margin(report) else f" / 실제 남은 돈 {won(t['profit'])}"),
         "", *[plain_text(l) for l in comment_lines], "", f"전체 대시보드: <{link}>", "",
     ])
 
@@ -162,6 +217,18 @@ def message(to_addr: str, subject: str, html_body: str, text_body: str) -> Email
     msg.set_content(text_body)
     msg.add_alternative(html_body, subtype="html")
     return msg
+
+
+def temporary(e: BaseException) -> bool:
+    """다시 보내 볼 만한 오류: 연결 끊김 · 네트워크 오류 · 메일 서버의 4xx('잠시 뒤 다시').
+    받는 주소 거절 · 로그인 실패 · 5xx(하루 한도 초과 등)는 다시 해도 같음."""
+    if isinstance(e, smtplib.SMTPServerDisconnected):
+        return True
+    if isinstance(e, smtplib.SMTPResponseException):
+        return 400 <= (e.smtp_code or 0) < 500
+    if isinstance(e, smtplib.SMTPException):
+        return False
+    return isinstance(e, OSError)
 
 
 class Mailer:
@@ -180,12 +247,19 @@ class Mailer:
                     raise
                 time.sleep(5 * (attempt + 1))
 
-    def send(self, msg: EmailMessage, to_addrs: list[str]):
+    def send(self, msg: EmailMessage, to_addrs: list[str], retry_wait: float = 20):
+        """보내기. 연결이 끊기거나 메일 서버가 '잠시 뒤 다시'(4xx)라고 하면 다시 접속해 한 번 더.
+        2026-12-08 ~ 09 메일 서버가 거절(SMTPDataError)해 긴급 알림 · 결과 메일이 한 번에 사라졌음.
+        영구 거절(5xx, 하루 발송 한도 등)은 다시 해도 같으므로 바로 밖으로 알림 (부른 쪽이 기록 · 재시도)."""
         if not self.smtp:
             self._connect()
         try:
             self.smtp.send_message(msg, from_addr=FROM_ADDR, to_addrs=to_addrs)
-        except smtplib.SMTPServerDisconnected:
+        except OSError as e:                      # smtplib 오류도 모두 OSError
+            if not temporary(e):
+                raise
+            self.close()
+            time.sleep(retry_wait)
             self._connect()
             self.smtp.send_message(msg, from_addr=FROM_ADDR, to_addrs=to_addrs)
 
@@ -195,3 +269,4 @@ class Mailer:
                 self.smtp.quit()
             except Exception:
                 pass
+            self.smtp = None

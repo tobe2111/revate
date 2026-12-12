@@ -1,4 +1,4 @@
-"""이상 신호 찾기 — 그날 바로 알아야 하는 일.
+"""이상 신호 찾기, 그날 바로 알아야 하는 일.
 
 일별 추이(daily)와 비즈머니 잔액으로 판단합니다. 각 신호는
   {"level": "높음"|"주의", "title": 한 줄 제목, "detail": 설명}
@@ -48,7 +48,7 @@ def find_alerts(daily: list[dict], *, has_conversion: bool, bizmoney: float | No
             spent = sum(d["cost"] for d in recent)
             alerts.append({
                 "level": "높음", "title": f"최근 {DRY_DAYS}일 전환 0건",
-                "detail": f"그동안 광고비 {won(spent)}가 나갔지만 구매가 없습니다. 홈페이지·결제 오류나 전환 추적 스크립트가 빠졌는지 확인해보세요.",
+                "detail": f"그동안 광고비 {won(spent)}이 나갔지만 구매가 없습니다. 홈페이지·결제 오류나 전환 추적 스크립트가 빠졌는지 확인해보세요.",
             })
 
     # 4) 비즈머니 잔액 부족
@@ -58,5 +58,6 @@ def find_alerts(daily: list[dict], *, has_conversion: bool, bizmoney: float | No
             "level": "높음" if days < 1 else "주의",
             "title": f"비즈머니 잔액 {won(bizmoney)} (약 {days:.1f}일치)",
             "detail": "잔액이 떨어지면 광고가 바로 멈춥니다. 충전이 필요합니다.",
+            "type": "balance", "bizmoney": round(bizmoney), "daysLeft": round(days, 2), "avgCost": round(avg_cost),
         })
     return alerts

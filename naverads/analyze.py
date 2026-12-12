@@ -23,6 +23,10 @@ TARGET_CPC_SHARE = 0.75    # 목표 클릭 단가 = 클릭당 이익의 75% (나
 GROWTH_CPC_SHARE = 0.95    # 매출 성장 목표: 클릭당 이익의 95% 까지 써서 판매량을 늘림 (손익분기 바로 아래 여유)
 GROWTH_UP_RATIO = 1.1      # 매출 성장 목표: 손익분기의 1.1배만 넘어도 증액
 VERDICT_ORDER = ["중단 검토", "감액", "증액", "유지", "판단 보류"]
+BASELINE_MIN, BASELINE_MAX = 100.0, 1500.0   # 기준선 ROAS(%) 로 쓸 수 있는 범위, 홈페이지(ads.js)와 같게
+BASELINE_KEEP = 0.6        # 기준선 모드: 기준선의 이 배수 이상이면 '유지' (기준선은 계정 평균이라 절반은 늘 아래에 있음, 평균 근처까지 줄이지 않음)
+PLACEHOLDER_ORDER_VALUE = 1000   # 전환 1건 평균 금액이 이보다 작으면 실제 매출이 아닌 자리 채우기 값으로 봄
+MIN_UP_CONV = 3            # 증액은 전환이 이만큼은 있어야 (큰 주문 한 건으로 몇 주씩 입찰가를 올리지 않게)
 
 
 @dataclass
@@ -31,23 +35,32 @@ class Settings:
     organic: float = 0.0       # 광고가 없어도 샀을 구매 비율 %
     min_clicks: int = 30       # 판단에 필요한 최소 클릭
     vat: bool = False          # 광고비에 부가세 10% 더하기
-    # 판정 기준 (실행 결과를 보고 고객사별로 자동 조정됨 — calibrate.py)
+    # 판정 기준 (실행 결과를 보고 고객사별로 자동 조정됨, calibrate.py)
     up_ratio: float = 1.3      # 실제 ROAS 가 손익분기의 이 배수 이상이면 증액
     down_ratio: float = 0.7    # 이 배수 미만이면 중단 검토 (그 사이 1 미만은 감액)
     step: float = 0.2          # 증액·감액 추천 폭
     refund: float = 0.0        # 반품·취소로 사라지는 매출 비율 % (스마트스토어 연결 시 자동)
-    target_roas: float = 0.0   # 고객이 원하는 목표 ROAS % (실제 ROAS 기준, 0 = 없음 — 손익분기로만 판단)
-    lead_value: float = 0.0    # 문의 1건 가치(원) — 우리 문의 추적을 쓸 때. 0 = 모름 (문의당 비용으로 키워드끼리 비교)
+    target_roas: float = 0.0   # 고객이 원하는 목표 ROAS % (실제 ROAS 기준, 0 = 없음, 손익분기로만 판단)
+    margin_confirmed: bool = True   # 고객에게 마진율을 받았는지, 아니면 이익 · 손해 금액을 앞에 내세우지 않음
+    lead_value: float = 0.0    # 문의 1건 가치(원), 우리 문의 추적을 쓸 때. 0 = 모름 (문의당 비용으로 키워드끼리 비교)
     conv_basis: str = "purchase"   # all | purchase | purchase_direct (전환 상세 보고서가 있을 때)
     product_margins: dict = field(default_factory=dict)   # 상품명 → 마진 % (마진 계산기에서 가져옴)
     prior_clicks: int = 40     # 통계 보정 세기: 클릭이 이만큼일 때 내 성과와 그룹 평균을 반반 믿음
     experiment: bool = False   # 효과 검증 실험(실험군/대조군) 켜기
     goal: str = "profit"       # profit = 이익 최대 / growth = 매출 성장 (손익분기까지는 키움)
+    # 마진율을 모르는 고객: 서비스 시작 전 실제 ROAS(%)를 기준선으로, 그 효율을 '손익분기'처럼 삼아 더 나은 키워드는 키우고 못한 키워드는 줄임.
+    # margin 은 기준선에서 거꾸로 낸 값(1/ROAS)이 들어가고, margin_confirmed 는 거짓이라 조금이라도 팔리는 키워드는 끄지 않음
+    baseline_roas: float = 0.0
+    # 운영사가 직접 적은 업체명 키워드 (None = 상호로 판단, [] = 업체명 보호 안 함)
+    brand_terms: list | None = None
 
     def margin_for(self, item: "Item") -> float:
         if item.level == "product" and self.product_margins:
             name = item.name.replace(" ", "")
-            for k, v in self.product_margins.items():
+            # 이름이 정확히 같은 것 먼저, 그다음 긴 이름부터, '텀블러'(50%)가 '텀블러 세트'(20%) 상품에 붙지 않게
+            ordered = sorted(self.product_margins.items(),
+                             key=lambda kv: (str(kv[0]).replace(" ", "") != name, -len(str(kv[0]).replace(" ", ""))))
+            for k, v in ordered:
                 key = str(k).replace(" ", "")
                 if key and (key == name or key in name or name in key):
                     try:
@@ -79,7 +92,10 @@ class Settings:
             except (TypeError, ValueError):
                 return default
         t = d.get("tuning") if isinstance(d.get("tuning"), dict) else {}
-        return cls(
+        base = f("baselineRoas", 0.0, float, 0, 5000) if d.get("marginUnknown") and d.get("marginConfirmed") is False else 0.0
+        if base and not (BASELINE_MIN <= base <= BASELINE_MAX):   # 너무 낮거나(전환이 거의 없던 계정) 너무 높으면(큰 주문 한 건) 기준으로 삼지 않음
+            base = 0.0
+        out = cls(
             margin=f("margin", 25.0, float, 1, 100),
             organic=f("organic", 0.0, float, 0, 90),
             min_clicks=f("minClicks", 30, int, 1, 100000),
@@ -94,7 +110,15 @@ class Settings:
             goal="growth" if d.get("goal") == "growth" else "profit",
             target_roas=f("targetRoas", 0.0, float, 0, 5000),
             lead_value=f("leadValue", 0.0, float, 0, 100_000_000),
+            margin_confirmed=d.get("marginConfirmed", True) is not False,
         )
+        bt = d.get("brandTerms")
+        if isinstance(bt, list):
+            out.brand_terms = [str(x).replace(" ", "").lower() for x in bt if len(str(x).replace(" ", "")) >= 2][:20]
+        if base:
+            out.baseline_roas = base
+            out.margin = max(1.0, min(100.0, round(10000 / base, 2)))   # ROAS 300% → 손익분기처럼 볼 효율 = 마진 33.3%
+        return out
 
     @property
     def growth(self) -> bool:
@@ -151,7 +175,7 @@ class Item:
             "rank": round(self.rank, 1), "bid": round(self.bid),
             "campaignId": self.campaign_id, "adgroupId": self.adgroup_id, "useGroupBid": self.use_group_bid,
             "suggestedBid": round(self.suggested_bid),
-            **{k: self.extra[k] for k in ("rawRoas", "qi", "maxCpc", "experiment", "intent", "leads", "cpl") if self.extra.get(k) is not None},
+            **{k: self.extra[k] for k in ("rawRoas", "qi", "maxCpc", "experiment", "intent", "leads", "cpl", "untracked", "brand", "reach") if self.extra.get(k) is not None},
             "verdict": self.verdict, "action": self.action, "note": self.note,
         }
 
@@ -204,15 +228,20 @@ def judge(item: Item, s: Settings) -> str:
         return "판단 보류"
     target = s.target_roas / 100 if s.target_roas else 0
     if ratio >= s.up_line and item.real_roas >= target:
-        return "증액"
+        # 클릭이 판단 기준보다 적거나 구매가 한두 건뿐이면 큰 주문 한 건으로도 ROAS 가 치솟음, 올리지 않고 지켜봄
+        few = 0 < item.conv < MIN_UP_CONV
+        return "증액" if enough and not few else "유지"
     if ratio >= 1.0:
-        # 이익은 나지만 고객이 정한 목표 ROAS 에 못 미치면 조금 낮춰 효율을 목표 쪽으로 (끄지는 않음 — 이익이 나는 키워드)
+        # 이익은 나지만 고객이 정한 목표 ROAS 에 못 미치면 조금 낮춰 효율을 목표 쪽으로 (끄지는 않음, 이익이 나는 키워드)
         if target and item.real_roas < target * 0.9 and enough:
             return "감액"
         return "유지"
+    if s.baseline_roas and ratio >= BASELINE_KEEP:
+        return "유지"
     if ratio >= s.down_ratio:
         return "감액"
-    return "중단 검토" if enough else "감액"
+    # 매출은 나는데 손익분기 아래, 손익분기는 마진율로 정해지므로, 마진율을 고객에게 받기 전에는 끄라고 하지 않음
+    return "중단 검토" if enough and s.margin_confirmed else "감액"
 
 
 @dataclass
@@ -249,6 +278,15 @@ def has_conversion_data(items: list[Item]) -> bool:
     return any(it.conv > 0 or it.sales > 0 for it in items)
 
 
+# 효율 모드에서도 '클릭 효율 좋은 키워드'는 증액, 홈페이지가 이번 주 줄인 만큼만 늘림(총액 그대로).
+# 시뮬레이션(전환 추적 없는 시장 · 120개 · 8주 이익): 증액 없음 245.7만 · −321.0만 → 줄인 만큼만 증액 243.5만 · −245.5만(합계 +73만).
+# 한도 없이 늘리면 오히려 나빠짐(235.6만 · −325.5만), 그래서 '줄인 만큼만'
+EFF_UP = True
+EFF_UP_CTR = 2.0
+EFF_DOWN_CPC = 1.5    # 클릭당 비용이 그룹 평균의 이 배수 넘고 클릭률은 평균 아래 → 감액
+EFF_TOP_RANK = 1.5    # 평균 순위가 이보다 위(숫자 작음)인데 클릭당 비용이 평균 넘으면 → 감액      # 시뮬레이션(전환 추적 없는 시장 · 120개): 1.5배보다 2배가 두 시장 모두 조금 나음
+
+
 def judge_efficiency(items: list[Item], s: Settings) -> None:
     """전환 추적이 없는 계정용. 이익을 알 수 없으므로 '증액·중단'은 내지 않고
     클릭당 비용·클릭률·순위만으로 비싸게 사는 클릭을 찾아 감액을 권합니다."""
@@ -278,12 +316,17 @@ def judge_efficiency(items: list[Item], s: Settings) -> None:
         notes = []
         if it.cost <= 0 or it.clk < s.min_clicks:
             it.verdict = "판단 보류"
-        elif avg_cpc and cpc > avg_cpc * 1.5 and ctr < avg_ctr:
+        elif avg_cpc and cpc > avg_cpc * EFF_DOWN_CPC and ctr < avg_ctr:
             it.verdict = "감액"
             notes.append(f"클릭당 {round(cpc):,}원 ({'같은 그룹' if it.adgroup_id in base else '계정'} 평균 {round(avg_cpc):,}원)인데 클릭률은 평균보다 낮음")
-        elif it.level == "keyword" and it.rank and it.rank <= 1.5 and avg_cpc and cpc > avg_cpc:
+        elif it.level == "keyword" and it.rank and it.rank <= EFF_TOP_RANK and avg_cpc and cpc > avg_cpc:
             it.verdict = "감액"
             notes.append(f"평균 {it.rank:.1f}위 유지 비용이 큼 → 2~3위로 낮춰도 됨")
+        elif EFF_UP and it.level == "keyword" and avg_ctr and ctr >= avg_ctr * EFF_UP_CTR and cpc <= avg_cpc \
+                and (not it.rank or it.rank > 2):
+            # 클릭률이 평균의 1.5배 넘고 클릭당 비용은 평균 이하 · 아직 1~2위가 아님 → 더 위로 (홈페이지는 같은 날 줄인 만큼만 늘림)
+            it.verdict = "증액"
+            notes.append(f"클릭률이 평균의 {ctr / avg_ctr:.1f}배인데 클릭당 비용은 평균 이하, 더 위에 보이면 같은 돈으로 클릭이 늘어날 키워드")
         else:
             it.verdict = "유지"
             if avg_ctr and ctr >= avg_ctr * 1.5 and cpc <= avg_cpc:
@@ -293,7 +336,7 @@ def judge_efficiency(items: list[Item], s: Settings) -> None:
         it.action = s.action_text(it.verdict)
 
 
-NO_RAISE_ON_LOSS = False  # 실험: 이번 기간 손해면 보정값이 좋아도 증액 안 함 — 새 시장에서 이익 −4%/−12% 라 끔 (SIMULATION.md)
+NO_RAISE_ON_LOSS = True   # 이번 기간 실제로 손해인 키워드는 보정값이 좋아도 올리지 않음, 시뮬레이션에서 이익이 조금 줄어도(아래 기록) 실제 광고비 안전을 우선. 예전 실험: 이번 기간 손해면 보정값이 좋아도 증액 안 함, 새 시장에서 이익 −4%/−12% 라 끔 (SIMULATION.md)
 HISTORY_WEIGHT = 0.5        # 앞 기간 자료를 이만큼만 믿음 (오래된 자료라)
 ZERO_SALES_EVIDENCE = 3.0   # 매출 0 으로 '끄기'를 말하려면 평소 구매율로 기대 구매가 이만큼은 돼야 함
 
@@ -324,7 +367,7 @@ def shrink_and_judge(items: list[Item], s: Settings) -> None:
         else:
             prior = acct_real / acct_clk if acct_clk else 0
             prior_cvr = acct_conv / acct_clk if acct_clk and acct_conv > 0 else None
-        # 바로 앞 기간의 클릭·매출도 반쯤 보탬 (collect.soft_history) — 클릭당 매출은 입찰가와 거의 무관
+        # 바로 앞 기간의 클릭·매출도 반쯤 보탬 (collect.soft_history), 클릭당 매출은 입찰가와 거의 무관
         h_clk = it.extra.get("histClk", 0) * HISTORY_WEIGHT
         h_real = it.extra.get("histSales", 0) * (1 - s.organic / 100) * (1 - s.refund / 100) * HISTORY_WEIGHT
         v_hat = (it.real + h_real + k * prior) / (it.clk + h_clk + k)
@@ -340,24 +383,27 @@ def shrink_and_judge(items: list[Item], s: Settings) -> None:
             ratio = it.real_roas / it.be if it.be else 0
             verdict = "유지" if ratio >= 1 else "감액" if ratio >= s.down_ratio else "중단 검토"
             if ratio >= 1:
-                rescue_note = "이번 기간 매출 0 — 앞 기간엔 팔렸으니 품절 · 랜딩 페이지 · 전환 추적을 먼저 확인"
+                rescue_note = "이번 기간 매출 0, 앞 기간엔 팔렸으니 품절 · 랜딩 페이지 · 전환 추적을 먼저 확인"
         extra = [rescue_note] if rescue_note else []
         # 클릭 1번이 벌어오는 이익(보정값). 이게 최소 입찰가로도 남는 수준이면 '끄기'보다 '입찰가 낮추기'가 낫다.
         vpc = v_hat * s.margin_for(it) / 100
         it.extra["vpc"] = vpc
         # 매출 0 이 '우연'일 수 있는지: 평소 구매율이면 지금 클릭 수에서 구매가 몇 건 났어야 하나.
-        # 판정은 바꾸지 않음 — 시뮬레이션(시장 2종 × 30개)에서 이런 키워드를 '감액'으로 돌리면 이익이 약 1.8% 줄었음
+        # 판정은 바꾸지 않음, 시뮬레이션(시장 2종 × 30개)에서 이런 키워드를 '감액'으로 돌리면 이익이 약 1.8% 줄었음
         # (매출 0 키워드를 일찍 끄는 쪽이 평균적으로 이득). 대신 근거가 약하다는 걸 정직하게 적음.
         expected = it.clk * prior_cvr if prior_cvr is not None else None
         if verdict == "중단 검토" and it.real <= 0 and expected is not None and expected < ZERO_SALES_EVIDENCE:
-            extra.append(f"평소 구매율이면 클릭 {round(it.clk):,}번에 {expected:.1f}건이 나는 정도라 구매 0 이 우연일 수도 있음 "
-                         "— 끄기 전 1주 더 지켜보거나 입찰가를 먼저 낮춰도 됨")
+            extra.append(f"평소 구매율이면 클릭 {round(it.clk):,}번에 {expected:.1f}건이 나는 정도라 구매 0 이 우연일 수도 있음"
+                         ", 끄기 전 1주 더 지켜보거나 입찰가를 먼저 낮춰도 됨")
         if verdict == "중단 검토" and it.level == "keyword" and vpc >= MIN_WORKABLE_CPC:
             verdict = "감액"
             extra.append(f"끄기보다 입찰가를 낮추는 게 나음 (클릭당 남길 수 있는 돈 약 {round(vpc):,}원)")
+        if verdict == "중단 검토" and not s.margin_confirmed and (it.real > 0 or h_real > 0):
+            verdict = "감액"
+            extra.append("마진율 확인 전이라 끄지 않고 입찰가만 낮춤 (팔리는 키워드)")
         if NO_RAISE_ON_LOSS and verdict == "증액" and it.profit < 0:
             verdict = "유지"
-            extra.append("보정하면 좋아 보이지만 이번 기간 실제로는 손해 — 올리지 않고 지켜봄")
+            extra.append("보정하면 좋아 보이지만 이번 기간 실제로는 손해, 올리지 않고 지켜봄")
         if before != verdict and abs(it.real_roas - raw) > 0.05:
             extra.append(f"표본 보정 (실측 {pct(raw)} → 보정 {pct(it.real_roas)})")
         set_verdict(it, verdict, s, *extra)
@@ -382,7 +428,16 @@ def analyze(items: list[Item], s: Settings) -> dict:
     """여러 줄을 판정하고 합계·판정별 요약을 만듭니다.
     계정에 전환 기록이 전혀 없으면 '효율 모드'(mode=efficiency)로 판단합니다."""
     tot = Totals()
-    mode = "profit" if has_conversion_data(items) or not items else "efficiency"
+    # 이익으로 판단하려면 '매출 금액'이 있어야 함. 전환 건수만 있고 금액이 0이면(금액 없는 전환 스크립트 · 네이버가 금액 칸을 안 줌)
+    # 모든 키워드의 매출이 0 → 클릭 30번 넘는 키워드가 전부 '중단 검토'가 되어 자동 운영이 계정을 통째로 끌 수 있었음 → 효율 기준으로
+    mode = "profit" if any(it.sales > 0 for it in items) else "efficiency"     # 항목이 없으면(광고 데이터 없음) 이익을 말할 근거도 없음
+    # 전환 금액이 '자리 채우기' 값(1원 · 1,000원)으로 잡히는 계정, 병원 · 상담형에서 흔함. 이걸로 이익을 계산하면
+    # 거의 모든 키워드가 손익분기 아래가 되어 '중단 검토'가 쏟아짐 → 효율 기준으로
+    t_sales, t_conv = sum(it.sales for it in items), sum(it.conv for it in items)
+    if mode == "profit" and t_conv >= 3 and t_sales / t_conv < PLACEHOLDER_ORDER_VALUE:
+        mode = "efficiency"
+        for it in items:
+            it.extra["placeholderValue"] = True
     for it in items:
         evaluate(it, s)
     if mode == "efficiency":
@@ -401,12 +456,15 @@ def analyze(items: list[Item], s: Settings) -> dict:
     }
 
 
+MAX_STEP = 0.3      # 입찰가를 한 번에 바꾸는 최대 폭 (홈페이지 자동 운영의 ±30% 와 같게)
+
+
 def bid_in_range(bid: float, factor: float) -> float:
     """지금 입찰가 × factor 를 10원 단위로. 반올림해도 ±30% 와 최소 70원을 넘지 않음
     (예: 90원 × 1.3 = 117 → 120 은 +33% 라 110 으로)."""
     import math
-    lo = max(70, math.ceil(bid * 0.7 / 10) * 10)
-    hi = max(lo, math.floor(bid * 1.3 / 10) * 10)
+    lo = max(70, math.ceil(bid * (1 - MAX_STEP) / 10) * 10)
+    hi = max(lo, math.floor(bid * (1 + MAX_STEP) / 10) * 10)
     return float(min(hi, max(lo, round(bid * factor / 10) * 10)))
 
 
@@ -439,10 +497,18 @@ def rule_summary(result: dict, s: Settings, label: str = "항목") -> list[str]:
                  f"구매로 인정한 매출 {won(t['sales'])} (ROAS {pct(t['roas'])})."]
     else:
         lines = [f"광고비 {won(t['cost'])}, 네이버 표시 전환매출 {won(t['sales'])} (ROAS {pct(t['roas'])})."]
-    lines.append(
-        f"마진 {s.margin:g}% 기준 광고로 실제 {'남은' if t['profit'] >= 0 else '손해 본'} 돈은 "
-        f"{won(abs(t['profit']))}입니다. (손익분기 ROAS {pct(result['breakEvenRoas'])})"
-    )
+    if s.margin_confirmed:
+        lines.append(
+            f"마진 {s.margin:g}% 기준 광고로 실제 {'남은' if t['profit'] >= 0 else '손해 본'} 돈은 "
+            f"{won(abs(t['profit']))}입니다. (손익분기 ROAS {pct(result['breakEvenRoas'])})"
+        )
+    elif s.baseline_roas:
+        now = t["real"] / t["cost"] * 100 if t.get("cost") else 0
+        lines.append(f"마진율 대신 서비스 시작 전 성과(실제 ROAS {s.baseline_roas:,.0f}%)를 기준선으로 판단합니다. "
+                     f"지금 실제 ROAS {now:,.0f}%, 기준선보다 {'높습니다' if now >= s.baseline_roas else '낮습니다'}. "
+                     "마진율을 알려 주시면 실제로 남는 돈까지 계산합니다.")
+    else:
+        lines.append("마진율을 아직 받지 않아 실제 이익은 계산 전입니다. 마진율을 넣으면 키워드별 이익까지 계산합니다.")
     for v, msg in (("중단 검토", "끄기를 검토할"), ("감액", "입찰가를 낮출"), ("증액", "광고비를 늘릴")):
         group = [it for it in items if it.verdict == v]
         if group:
@@ -453,6 +519,7 @@ def rule_summary(result: dict, s: Settings, label: str = "항목") -> list[str]:
 
 
 INTENT_LOW, INTENT_HIGH = 30, 80
+INTENT_HIGH_KEEP = 0.5    # 의도가 강한 키워드의 감액은 원래 줄이려던 폭의 이 비율만 (0 이면 감액 취소)
 
 
 def apply_intent(items: list[Item], scores: dict[str, int], s: Settings) -> dict:
@@ -473,10 +540,20 @@ def apply_intent(items: list[Item], scores: dict[str, int], s: Settings) -> dict
         if sc < INTENT_LOW:
             low_cost += it.cost
         cpc = it.cost / it.clk if it.clk else 0
-        # 의도가 약해도 싸게 사는 클릭이면 그대로 — 계정 평균의 80% 이상 값을 치를 때만 감액
+        # 의도가 약해도 싸게 사는 클릭이면 그대로, 계정 평균의 80% 이상 값을 치를 때만 감액
         if it.verdict == "유지" and sc < INTENT_LOW and it.clk >= s.min_clicks and it.cost > 0 and avg_cpc and cpc >= avg_cpc * 0.8:
-            set_verdict(it, "감액", s, f"검색 의도가 약함 (AI 점수 {sc}) — 손님이 될 클릭이 적음", "전환 추적이 없어 효율 · 의도로 판단")
+            set_verdict(it, "감액", s, f"검색 의도가 약함 (AI 점수 {sc}), 손님이 될 클릭이 적음", "전환 추적이 없어 효율 · 의도로 판단")
         elif it.verdict == "감액" and sc >= INTENT_HIGH:
-            set_verdict(it, "유지", s, f"구매 · 방문 의도가 강함 (AI 점수 {sc}) — 비싸도 지킴", "전환 추적이 없어 효율 · 의도로 판단")
+            # 예전엔 '유지'로 되돌렸는데, 시뮬레이션(전환 추적 없는 계정 · 2개 시장 × 100개)에서 돈 새는 계정이 그대로 새서 나빠짐.
+            # 줄이는 폭을 절반만 남기면 돈 새는 계정 · 잘 관리되던 계정 4곳 모두 지금보다 나음 (AI 점수가 많이 틀려도)
+            if it.bid > 0:
+                tgt = it.suggested_bid if it.suggested_bid and it.suggested_bid < it.bid else it.bid * 0.8
+                nb = max(70, round((it.bid - (it.bid - tgt) * INTENT_HIGH_KEEP) / 10) * 10)
+                if nb < it.bid:
+                    set_verdict(it, "감액", s, f"구매 · 방문 의도가 강함 (AI 점수 {sc}), 줄이는 폭을 절반으로", "전환 추적이 없어 효율 · 의도로 판단")
+                    it.suggested_bid = nb
+                    it.action = f"입찰가 {round(it.bid):,}원 → {nb:,}원"
+                    continue
+            set_verdict(it, "유지", s, f"구매 · 방문 의도가 강함 (AI 점수 {sc}), 비싸도 지킴", "전환 추적이 없어 효율 · 의도로 판단")
     return {"scored": sum(1 for it in kw if "intent" in it.extra), "lowShare": round(low_cost / total, 3) if total else 0,
             "lowCost": round(low_cost)}
