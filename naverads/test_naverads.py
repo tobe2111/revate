@@ -4660,3 +4660,34 @@ class CreativeAiOnlyForPlusTest(unittest.TestCase):
             self.assertIn("kw", called)                     # 켜진 업체는 그대로 부름
         finally:
             collect.suggest_ad_copy, collect.ai_keywords = orig
+
+
+class NoShadowedConstantsTest(unittest.TestCase):
+    def test_search_term_classifier_uses_its_own_prompt(self):
+        # 12-01 ~ 12-12: 검색 의도 점수의 설정이 같은 이름으로 검색어 분류 설정을 덮어써, 분류가 늘 빈 결과였음
+        import ai
+        self.assertIn("buy", ai.INTENT_SYSTEM)
+        self.assertIn("terms", ai.INTENT_SCHEMA["properties"])
+        self.assertIn("items", ai.SCORE_SCHEMA["properties"])
+
+    def test_no_module_level_name_assigned_twice(self):
+        # 같은 이름을 모듈 맨 위에서 두 번 정하면 앞의 것이 조용히 사라짐 (위 사고), 모든 파일에서 막음
+        import ast, glob
+        here = os.path.dirname(os.path.abspath(__file__))
+        for path in glob.glob(os.path.join(here, "*.py")):
+            if os.path.basename(path).startswith("test_"):
+                continue
+            tree = ast.parse(open(path, encoding="utf-8").read())
+            seen: dict[str, int] = {}
+            for node in tree.body:
+                names = []
+                if isinstance(node, ast.Assign):
+                    names = [t.id for t in node.targets if isinstance(t, ast.Name)]
+                elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name) and node.value is not None:
+                    names = [node.target.id]
+                elif isinstance(node, (ast.FunctionDef, ast.ClassDef)):
+                    names = [node.name]
+                for n in names:
+                    if n.isupper() or isinstance(node, (ast.FunctionDef, ast.ClassDef)):
+                        self.assertNotIn(n, seen, f"{os.path.basename(path)}: '{n}' 를 {seen.get(n)}줄과 {node.lineno}줄에서 두 번 정함")
+                        seen[n] = node.lineno
