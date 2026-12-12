@@ -4641,3 +4641,22 @@ def _footer_follows_autopilot(self):
 
 
 ReportTest.test_footer_follows_autopilot = _footer_follows_autopilot
+
+
+class CreativeAiOnlyForPlusTest(unittest.TestCase):
+    def test_no_copy_keyword_ext_ai_without_plus(self):
+        # 확장 운영이 꺼진 업체는 AI 새 문구 · 새 키워드 찾기 · 홍보 문구를 부르지 않음 (AI 비용)
+        import collect
+        called = []
+        orig = (collect.suggest_ad_copy, collect.ai_keywords)
+        collect.suggest_ad_copy = lambda *a, **k: called.append("copy") or {}
+        collect.ai_keywords = lambda *a, **k: called.append("kw") or []
+        try:
+            with mock.patch.dict(os.environ, {"ANTHROPIC_API_KEY": ""}):
+                build_report(FakeAPI(), {"id": "111", "name": "샵1"}, Settings(margin=25), dt.date(2026, 11, 30), creative_ai=False)
+            self.assertEqual(called, [])
+            with mock.patch.dict(os.environ, {"ANTHROPIC_API_KEY": ""}):
+                build_report(FakeAPI(), {"id": "111", "name": "샵1"}, Settings(margin=25), dt.date(2026, 11, 30), creative_ai=True)
+            self.assertIn("kw", called)                     # 켜진 업체는 그대로 부름
+        finally:
+            collect.suggest_ad_copy, collect.ai_keywords = orig

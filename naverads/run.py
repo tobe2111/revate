@@ -384,7 +384,9 @@ def main() -> None:
             lead_fetch = ((lambda a, b, _c=client["id"]: dash.leads(_c, a, b)) if dash and conf.get("track") else None)
             report = build_report(api, client, s, today, use_ai=mode != "dry-run",
                                   backtest_today=today.weekday() == 0 or os.environ.get("BACKTEST") in ("1", "true"),
-                                  leads=lead_fetch)
+                                  leads=lead_fetch,
+                                  # AI 새 문구 · 홍보 문구 · 새 키워드 찾기는 확장 운영이 켜진 업체만 (시험 실행은 그대로 보여 줌)
+                                  creative_ai=mode == "test" or bool(conf.get("autopilot") and conf.get("autopilotPlus")))
             report.setdefault("diagnostics", []).extend(pre_diags)
             # 네이버 설정 '모양'(키 이름만, 값 없음)은 한 번만 실행 기록에, 시간대 가중치 · 확장소재 자동 적용을 만들 때 필요.
             # 고객 이름 · 번호 · 금액은 들어가지 않음 (collect.shape_probe 가 키 이름과 형식만 남김)

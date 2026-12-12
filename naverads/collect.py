@@ -339,7 +339,8 @@ def _extras(api, cid, s, result, daily, camp_name, group_names, product_items, t
             since: str, until: str, until_date: dt.date, use_ai: bool, diagnostics: list[str],
             campaigns: list[dict] | None = None, conv=None, camp_items=None, do_backtest: bool = False,
             today: dt.date | None = None, lag_info: dict | None = None, brand: str = "",
-            blocked: list[dict] | None = None, silent: list[Item] | None = None, exp_groups: set[str] | None = None) -> dict:
+            blocked: list[dict] | None = None, silent: list[Item] | None = None, exp_groups: set[str] | None = None,
+            creative_ai: bool = True) -> dict:
     """요일·시간대·기기 / 쇼핑 상품 / 광고 문구 / 제외 키워드. 하나가 실패해도 나머지는 계속."""
     profit_mode = result["mode"] == "profit"
     insights: list[dict] = []
@@ -483,7 +484,8 @@ def _extras(api, cid, s, result, daily, camp_name, group_names, product_items, t
                 top = sorted(kws.get(c.get("adgroupId", ""), []), key=lambda i: -i.clk)[:3]
                 c["keywords"] = [i.name for i in top]
             winners = winning_ads(text_ads)
-            sugg = suggest_ad_copy(cands, winners) if use_ai else {}
+            # AI 새 문구는 확장 운영이 켜진 업체만 (직접 운영하지 않는 업체는 아무도 쓰지 않아 AI 비용만 나감, 사용자 결정 12-12)
+            sugg = suggest_ad_copy(cands, winners) if use_ai and creative_ai else {}
             per_group: dict[str, int] = {}
             for a in text_ads:
                 per_group[a.get("adgroupId", "")] = per_group.get(a.get("adgroupId", ""), 0) + 1
@@ -560,7 +562,7 @@ def _extras(api, cid, s, result, daily, camp_name, group_names, product_items, t
                                    + ", 입찰가(순위)나 예산에 막혀 손님을 놓치고 있습니다."})
     # AI 새 키워드 발굴, 잘 되는 광고그룹마다 AI 가 제안 → 네이버 키워드 도구로 월간 검색수 확인된 것만 → 새 키워드 후보 뒤에 붙임
     # (자동 운영은 기존 규칙대로 3주 시험 · 안 팔리면 끔 · 동시에 15개까지)
-    if use_ai:
+    if use_ai and creative_ai:            # 새 키워드는 확장 운영만 등록하므로, 켜진 업체만 AI 로 찾음
         ai_kw = soft("AI 키워드 발굴", lambda: ai_keywords(api, cid, result["items"], text_ads, brand, ai_flag)) or []
         if ai_kw:
             out["aiKeywords"] = ai_kw
@@ -654,7 +656,7 @@ def _extras(api, cid, s, result, daily, camp_name, group_names, product_items, t
     ext_groups = [g for x in struct for g in x.get("groups", [])][:EXT_IDEA_GROUPS]
     for x in struct:
         x.pop("groups", None)
-    if use_ai and ext_groups:
+    if use_ai and creative_ai and ext_groups:   # 홍보 문구(확장소재)도 확장 운영이 켜진 업체만
         def ext():
             brief = []
             for name in ext_groups:
@@ -1124,7 +1126,7 @@ def soft_history(api, cid, items, since: dt.date, conv, diagnostics: list[str]) 
 
 def build_report(api: NaverAds, client: dict, s: Settings, today: dt.date, *,
                  since: dt.date | None = None, until: dt.date | None = None, kind: str = "daily",
-                 use_ai: bool = True, backtest_today: bool = False, leads=None) -> dict:
+                 use_ai: bool = True, backtest_today: bool = False, leads=None, creative_ai: bool = True) -> dict:
     """kind=daily: 어제까지 14일 (매일 리포트) / kind=monthly: since~until 기간 (월말 보고서)."""
     cid = client["id"]
     # 전환은 클릭 뒤 며칠 늦게 잡히므로, 매일 리포트의 '판정'은 최근 LAG_DAYS 일을 빼고 봅니다.
@@ -1388,7 +1390,8 @@ def build_report(api: NaverAds, client: dict, s: Settings, today: dt.date, *,
         extra = _extras(api, cid, s, result, daily, camp_name, group_names, product_items, text_ads,
                         d(since), d(until), last_day, use_ai, diagnostics, campaigns=campaigns, conv=conv,
                         camp_items=camp_items, do_backtest=backtest_today, today=today, lag_info=lag_info,
-                        brand=brand_name(client.get("name", "")), blocked=blocked, silent=silent, exp_groups=exp_groups)
+                        brand=brand_name(client.get("name", "")), blocked=blocked, silent=silent, exp_groups=exp_groups,
+                        creative_ai=creative_ai)
         try:
             extra["tracking"] = assess(*landing_order(landing_urls, landing_group, result["items"]), result["mode"] == "profit")
         except Exception as e:  # noqa: BLE001
