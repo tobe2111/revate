@@ -837,6 +837,10 @@ def run_autopilot(dash, cid: str) -> str:
                 log("  자동 운영: 자동 브레이크 (광고비 급증)")
                 return "⛔ " + str(r["skipped"])
             n += len(r.get("done") or [])
+            if task == "bids" and isinstance(r.get("planned"), dict) and "bids_plan" not in why:
+                # 판정 개수는 키워드 이름 · 금액이 아니라 공개 로그에 남겨도 됨 ('왜 오늘 아무것도 안 바꿨나'를 바로 보게)
+                pl = r["planned"]
+                why["bids_plan"] = f"판정 올림 {int(pl.get('up') or 0)}개 · 내림 {int(pl.get('down') or 0)}개"
             held_names |= {str(x.get("name")) for x in r.get("skipped") or [] if isinstance(x, dict) and x.get("guard")}
             drift_names |= {str(x.get("name")) for x in r.get("skipped") or [] if isinstance(x, dict)
                             and (x.get("drift") or "다시 읽어 보니" in str(x.get("reason", "")))}
