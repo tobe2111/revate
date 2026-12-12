@@ -465,6 +465,12 @@ def main() -> None:
                 fail = any(isinstance(d, str) and d.startswith("검색 의도 점수 실패") for d in report.get("diagnostics") or [])
                 n_sc = int(it.get("scored") or 0)
                 log("  검색 의도: 실패" if fail else f"  검색 의도: {n_sc}개 점수")
+            if conf.get("autopilot"):     # 자동 운영 업체: 판정 분포(개수만), '왜 바꿀 게 없나'를 숫자로 보려고
+                vc: dict[str, int] = {}
+                for x in _items(report):
+                    if str(x.get("id", "")).startswith("nkw-"):
+                        vc[x.get("verdict") or "없음"] = vc.get(x.get("verdict") or "없음", 0) + 1
+                log("  키워드 판정: " + " · ".join(f"{k} {v}" for k, v in sorted(vc.items(), key=lambda kv: -kv[1])))
 
             if mode == "dry-run":
                 results.append(f"{n}번째: 미리보기 OK, 항목 {report['itemCount']}개")
