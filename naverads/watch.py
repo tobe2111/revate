@@ -194,6 +194,7 @@ def main() -> None:
     log(f"{now:%H}시 점검, 대상 {len(targets)}곳")
 
     found: list[tuple[str, dict, dict]] = []
+    failed = 0
     for n, (cid, conf) in enumerate(targets.items(), 1):
         if conf.get("autopilot"):
             try:                         # 돈 새는 키워드 막기가 실패해도 이 시간의 다른 점검(급증 · 클릭 0 · 잔액)은 계속
@@ -204,40 +205,73 @@ def main() -> None:
                 log(f"{n}번째: 돈 새는 키워드 점검 실패 {type(e).__name__}")
         try:
             for a in check_client(accounts.api_for(cid), cid, now):
-                key = f"{cid}:{a['type']}"
-                if key not in sent_today:
+                if f"{cid}:{a['type']}" not in sent_today:
                     found.append((cid, conf, a))
-                    sent_today.add(key)
         except Exception as e:  # noqa: BLE001
+            failed += 1
             log(f"{n}번째: 점검 실패 {type(e).__name__}")
     log(f"새 알림 {len(found)}건")
 
-    if found:
-        mailer = Mailer(env("SMTP_USER"), env("SMTP_PASS"))
-        report_to = env("REPORT_TO", required=False)
-        if report_to:
-            body = "\n\n".join(f"[{c.get('name') or cid}] {a['title']}\n{a['detail']}\n{_base(dash)}/ads/r/{c.get('token', '')}"
-                               for cid, c, a in found)
-            try:
-                mailer.send(message(report_to, f"[광고 긴급 알림] {now:%m/%d %H}시, {len(found)}건",
-                                    f"<pre>{html.escape(body)}</pre>", body), [report_to])
-            except Exception as e:  # noqa: BLE001, 공개 로그에 받는 주소가 찍히는 오류 내용을 남기지 않게 (종류만)
-                log(f"운영사 알림 메일 실패 {type(e).__name__}")
-        for cid, c, a in found:
-            emails = [e.strip() for e in str(c.get("email", "")).replace(";", ",").split(",") if e.strip()]
-            if a["level"] == "높음" and emails and c.get("enabled"):      # 고객 메일은 '리포트 · 메일 발송'을 켠 고객에게만
-                text = f"{a['title']}\n\n{a['detail']}\n\n대시보드: <{_base(dash)}/ads/r/{c.get('token', '')}>"
-                try:
-                    mailer.send(message(", ".join(emails), f"[광고 확인 필요] {c.get('name', '')} 님 · {a['title']}",
-                                        f"<p>{html.escape(a['title'])}</p><p>{html.escape(a['detail'])}</p>"
-                                        f"<p><a href=\"{html.escape(_base(dash))}/ads/r/{html.escape(c.get('token', ''))}\">대시보드 보기</a></p>",
-                                        text), emails)
-                except Exception as e:  # noqa: BLE001
-                    log(f"고객 알림 메일 실패 {type(e).__name__}")
-        mailer.close()
+    mail_failed = send_alerts(found, sent_today, dash, now) if found else False
 
     state = {today: sorted(sent_today)}          # 오늘 것만 보관
     state_path.write_text(json.dumps(state))
+
+    problems = []
+    if mail_failed:
+        problems.append("긴급 알림 메일을 못 보냄 (다음 시간에 다시 보냄)")
+    if targets and failed * 2 >= len(targets):   # 절반 넘게 못 봄 = 네이버 연결 · 열쇠 문제일 가능성, 조용히 '성공'으로 끝내지 않음
+        problems.append(f"{len(targets)}곳 중 {failed}곳을 점검하지 못함")
+    if problems:
+        step_note(problems)
+        sys.exit("이번 점검에 문제가 있었습니다: " + " / ".join(problems))
+
+
+def step_note(lines: list[str]) -> None:
+    """GitHub 실행 화면 요약 칸에 남김 (하루 상태 점검 · 사람이 볼 때)."""
+    if os.environ.get("GITHUB_STEP_SUMMARY"):
+        with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as f:
+            f.write("".join(f"- {x}\n" for x in lines))
+
+
+def send_alerts(found: list[tuple[str, dict, dict]], sent_today: set, dash, now) -> bool:
+    """대표님께 한 통 + '높음'은 발송 켜진 고객에게. 보낸 것만 '오늘 보냄'(sent_today)에 적음.
+    예전엔 보내기 전에 적어서, 메일 서버가 거절하면(2026-12-08 ~ 09) 그 알림이 그날 다시 오지 않고 사라졌음.
+    이제 대표님 메일이 실패하면 적지 않아 다음 시간 점검이 다시 보냄. 실패했으면 True."""
+    mailer = Mailer(env("SMTP_USER"), env("SMTP_PASS"))
+    report_to = env("REPORT_TO", required=False)
+    failed = False
+    owner_ok = not report_to
+    if report_to:
+        body = "\n\n".join(f"[{c.get('name') or cid}] {a['title']}\n{a['detail']}\n{_base(dash)}/ads/r/{c.get('token', '')}"
+                           for cid, c, a in found)
+        try:
+            mailer.send(message(report_to, f"[광고 긴급 알림] {now:%m/%d %H}시, {len(found)}건",
+                                f"<pre>{html.escape(body)}</pre>", body), [report_to])
+            owner_ok = True
+        except Exception as e:  # noqa: BLE001, 공개 로그에 받는 주소가 찍히는 오류 내용을 남기지 않게 (종류만)
+            failed = True
+            log(f"운영사 알림 메일 실패 {type(e).__name__}")
+    for cid, c, a in found:
+        if a["type"] == "runaway":                # 이미 한 조치를 알리는 것, 다시 찾아지지 않으므로 기록 대상 아님
+            continue
+        key = f"{cid}:{a['type']}"
+        emails = [e.strip() for e in str(c.get("email", "")).replace(";", ",").split(",") if e.strip()]
+        if a["level"] == "높음" and emails and c.get("enabled") and f"{key}:client" not in sent_today:
+            text = f"{a['title']}\n\n{a['detail']}\n\n대시보드: <{_base(dash)}/ads/r/{c.get('token', '')}>"
+            try:                                  # 고객 메일은 '리포트 · 메일 발송'을 켠 고객에게만, 하루 한 번
+                mailer.send(message(", ".join(emails), f"[광고 확인 필요] {c.get('name', '')} 님 · {a['title']}",
+                                    f"<p>{html.escape(a['title'])}</p><p>{html.escape(a['detail'])}</p>"
+                                    f"<p><a href=\"{html.escape(_base(dash))}/ads/r/{html.escape(c.get('token', ''))}\">대시보드 보기</a></p>",
+                                    text), emails)
+                sent_today.add(f"{key}:client")
+            except Exception as e:  # noqa: BLE001
+                failed = True
+                log(f"고객 알림 메일 실패 {type(e).__name__}")
+        if owner_ok:
+            sent_today.add(key)
+    mailer.close()
+    return failed
 
 
 if __name__ == "__main__":
