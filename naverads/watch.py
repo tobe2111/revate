@@ -68,7 +68,19 @@ def typical_until(hourly: dict[str, dict], hour: int, days: int) -> tuple[float,
     return cost / days, clk / days
 
 
-def check_client(api: NaverAds, cid: str, now: dt.datetime) -> list[dict]:
+def load_profiles(pattern: str = "hourly-profile-*.json") -> dict[str, dict]:
+    """아침 리포트가 넘겨준 업체별 '평소 시간대별 광고비 · 클릭'(상세 보고서 14일 합)."""
+    import glob
+    out: dict[str, dict] = {}
+    for path in glob.glob(pattern):
+        try:
+            out.update(json.loads(Path(path).read_text()))
+        except (OSError, ValueError):
+            pass
+    return out
+
+
+def check_client(api: NaverAds, cid: str, now: dt.datetime, profile: dict | None = None) -> list[dict]:
     # 고객이 직접 멈춘 캠페인(PAUSED · userLock)은 빼고 봄, 예전엔 일부러 멈춘 고객에게 '클릭 0' 긴급 메일이 매일 감
     camps = [c["nccCampaignId"] for c in api.campaigns(cid)
              if str(c.get("status", "")).upper() not in ("DELETED", "PAUSED") and not c.get("userLock")]
@@ -78,11 +90,20 @@ def check_client(api: NaverAds, cid: str, now: dt.datetime) -> list[dict]:
     hour = now.hour
     week_since = (today - dt.timedelta(days=7)).isoformat()
     week_until = (today - dt.timedelta(days=1)).isoformat()
-    hourly = api.stats_breakdown(cid, camps, week_since, week_until, "hh24")
+    try:
+        hourly = api.stats_breakdown(cid, camps, week_since, week_until, "hh24")
+    except NaverAdsError:
+        hourly = {}
+    days = 7
+    # 네이버 /stats 시간대 나눔이 비거나 거절되면(12월 실측: 모든 계정) 아침 리포트가 상세 보고서로 만든 평소 값을 씀.
+    # 예전엔 여기서 빈 값을 받아 '광고비 급증' · '클릭 0' 경보가 조용히 꺼져 있었음
+    if hours_read(hourly) < MIN_HOURS_READ and profile and profile.get("hour") \
+            and str(profile.get("until", "")) >= (today - dt.timedelta(days=4)).isoformat():
+        hourly, days = profile["hour"], int(profile.get("days") or 14)
     by_hour = hours_read(hourly) >= MIN_HOURS_READ
-    avg_cost, _ = typical_until(hourly, hour, 7)
+    avg_cost, _ = typical_until(hourly, hour, days)
     # 클릭 0 은 성과가 늦게 쌓이는 것을 감안해 '한 시간 전까지'의 평소 클릭과 비교 (밤에 광고를 끄는 곳은 그 시간 평소 클릭이 0이라 자연히 빠짐)
-    _, avg_clk = typical_until(hourly, hour - STATS_DELAY_HOURS, 7)
+    _, avg_clk = typical_until(hourly, hour - STATS_DELAY_HOURS, days)
     st = api.stats(cid, camps, today.isoformat(), today.isoformat())
     cost = sum(to_num(v.get("salesAmt")) for v in st.values())
     clk = sum(to_num(v.get("clkCnt")) for v in st.values())
@@ -195,6 +216,8 @@ def main() -> None:
 
     found: list[tuple[str, dict, dict]] = []
     failed = 0
+    profiles = load_profiles()
+    log(f"평소 시간대 값 (아침 리포트): {sum(1 for c in targets if c in profiles)}곳")
     for n, (cid, conf) in enumerate(targets.items(), 1):
         if conf.get("autopilot"):
             try:                         # 돈 새는 키워드 막기가 실패해도 이 시간의 다른 점검(급증 · 클릭 0 · 잔액)은 계속
@@ -204,7 +227,7 @@ def main() -> None:
             except Exception as e:  # noqa: BLE001
                 log(f"{n}번째: 돈 새는 키워드 점검 실패 {type(e).__name__}")
         try:
-            for a in check_client(accounts.api_for(cid), cid, now):
+            for a in check_client(accounts.api_for(cid), cid, now, profiles.get(str(cid))):
                 if f"{cid}:{a['type']}" not in sent_today:
                     found.append((cid, conf, a))
         except Exception as e:  # noqa: BLE001

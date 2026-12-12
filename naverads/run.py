@@ -388,6 +388,7 @@ def main() -> None:
                                   # AI 새 문구 · 홍보 문구 · 새 키워드 찾기는 확장 운영이 켜진 업체만 (시험 실행은 그대로 보여 줌)
                                   creative_ai=mode == "test" or bool(conf.get("autopilot") and conf.get("autopilotPlus")))
             report.setdefault("diagnostics", []).extend(pre_diags)
+            save_hourly(client["id"], report.pop("hourlyRaw", None))
             # 네이버 설정 '모양'(키 이름만, 값 없음)은 한 번만 실행 기록에, 시간대 가중치 · 확장소재 자동 적용을 만들 때 필요.
             # 고객 이름 · 번호 · 금액은 들어가지 않음 (collect.shape_probe 가 키 이름과 형식만 남김)
             for d in report.get("diagnostics") or []:
@@ -812,6 +813,22 @@ AUTOPILOT_TASKS = (("undo", "역효과 난 조치 되돌림"), ("bids", "입찰�
 
 
 BIDS_ROUNDS = 6           # 입찰가 조정을 하루에 몇 번까지 이어서 부를지 (15개 × 6 = 90개)
+
+
+def save_hourly(cid: str, prof: dict | None) -> None:
+    """1시간 감지에 넘길 '평소 시간대별 광고비 · 클릭'(상세 보고서 14일 합)을 파일로 (GitHub 캐시로 넘어감, 공개 로그엔 안 남음)."""
+    path = os.environ.get("HOURLY_PROFILE_FILE", "")
+    if not path or not prof:
+        return
+    try:
+        cur = json.loads(Path(path).read_text()) if Path(path).exists() else {}
+    except (OSError, ValueError):
+        cur = {}
+    cur[str(cid)] = prof
+    try:
+        Path(path).write_text(json.dumps(cur))
+    except OSError:
+        pass
 
 
 def run_autopilot(dash, cid: str) -> str:

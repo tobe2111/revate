@@ -54,6 +54,38 @@ jobs:
           key: naver-ads-watch-${{ steps.check.outputs.date }}-${{ github.run_id }}
           restore-keys: naver-ads-watch-${{ steps.check.outputs.date }}-
 
+      - name: 평소 시간대 값 받기 (아침 리포트 묶음 1)
+        if: steps.check.outputs.ready == 'true'
+        uses: actions/cache/restore@v4
+        with:
+          path: hourly-profile-0.json
+          key: naver-ads-hourly-shard0-none
+          restore-keys: naver-ads-hourly-shard0-
+
+      - name: 평소 시간대 값 받기 (아침 리포트 묶음 2)
+        if: steps.check.outputs.ready == 'true'
+        uses: actions/cache/restore@v4
+        with:
+          path: hourly-profile-1.json
+          key: naver-ads-hourly-shard1-none
+          restore-keys: naver-ads-hourly-shard1-
+
+      - name: 평소 시간대 값 받기 (아침 리포트 묶음 3)
+        if: steps.check.outputs.ready == 'true'
+        uses: actions/cache/restore@v4
+        with:
+          path: hourly-profile-2.json
+          key: naver-ads-hourly-shard2-none
+          restore-keys: naver-ads-hourly-shard2-
+
+      - name: 평소 시간대 값 받기 (아침 리포트 묶음 4)
+        if: steps.check.outputs.ready == 'true'
+        uses: actions/cache/restore@v4
+        with:
+          path: hourly-profile-3.json
+          key: naver-ads-hourly-shard3-none
+          restore-keys: naver-ads-hourly-shard3-
+
       - name: 점검
         if: steps.check.outputs.ready == 'true'
         env:

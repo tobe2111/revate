@@ -215,6 +215,21 @@ class NaverAds:
     BISECT_CODES = ("11001",)
     BISECT_MAX_CALLS = 40
 
+    # 네이버가 /stats 의 시간대(hh24) · 기기(pcMblTp) 나눔을 받지 않는 날이 있음 (12-13 실측: 캠페인이 있는 모든 계정에서 400).
+    # 한 계정에서 거절되면 이번 실행의 나머지 계정은 묻지 않고 바로 상세 보고서로 감 (계정마다 나눠 묻기 최대 40번 × 3가지를 아낌).
+    # 클래스에 두어 계정끼리 공유, 실행이 새로 시작되면 다시 한 번 물어봄 (네이버가 고치면 저절로 돌아옴)
+    unsupported_breakdowns: set[str] = set()
+
+    def _breakdown_call(self, breakdown: str, fn):
+        if breakdown in NaverAds.unsupported_breakdowns:
+            return {}
+        try:
+            return fn()
+        except NaverAdsError as e:
+            if e.status == 400:
+                NaverAds.unsupported_breakdowns.add(breakdown)
+            raise
+
     def _skip(self, ids: list[str], breakdown: str = "") -> list[str]:
         return [i for i in ids if (breakdown, i) not in self.bad_stat_ids]
 
@@ -295,12 +310,15 @@ class NaverAds:
 
         fields = self._fields(fields)
         ids = self._skip(ids, breakdown)
-        for i in range(0, len(ids), chunk):
-            for row in self._stats_rows(cid, ids[i:i + chunk], fields=fields, timeRange={"since": since, "until": until},
-                                        timeIncrement="allDays", breakdown=breakdown):
-                for key, sub in _split_rows(row, breakdown):
-                    add(key, sub)
-        return out
+
+        def run():
+            for i in range(0, len(ids), chunk):
+                for row in self._stats_rows(cid, ids[i:i + chunk], fields=fields, timeRange={"since": since, "until": until},
+                                            timeIncrement="allDays", breakdown=breakdown):
+                    for key, sub in _split_rows(row, breakdown):
+                        add(key, sub)
+            return out
+        return self._breakdown_call(breakdown, run)
 
     def breakdown_shape(self, cid: str, ids: list[str], since: str, until: str, breakdown: str) -> list[dict]:
         """시간대 · 기기 나눔 응답의 첫 줄을 그대로 (모양 확인용, 부르는 쪽이 키 이름만 남김)."""
@@ -386,6 +404,8 @@ class NaverAds:
         out: dict[str, dict[str, dict]] = {}
         fields = self._fields(fields)
         ids = self._skip(ids, breakdown)
+        if breakdown in NaverAds.unsupported_breakdowns:
+            return {}
         for i in range(0, len(ids), 100):
             for row in self._stats_rows(cid, ids[i:i + 100], fields=fields, timeRange={"since": since, "until": until},
                                         timeIncrement="allDays", breakdown=breakdown):
