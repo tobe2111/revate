@@ -210,7 +210,12 @@ def main() -> None:
         except Exception as e:  # noqa: BLE001
             failed += 1
             log(f"{n}번째: 점검 실패 {type(e).__name__}")
-    log(f"새 알림 {len(found)}건")
+    # 종류별 개수도 남김 (업체 이름 · 금액은 남기지 않음), 밤마다 같은 종류가 반복되면 거짓 경보인지 바로 보이게
+    kinds: dict[str, int] = {}
+    for _, _, a in found:
+        kinds[a.get("type", "기타")] = kinds.get(a.get("type", "기타"), 0) + 1
+    KIND = {"spike": "급증", "stopped": "클릭 0", "balance": "잔액", "runaway": "돈 새는 키워드"}
+    log(f"새 알림 {len(found)}건" + (" (" + " · ".join(f"{KIND.get(k, k)} {n}" for k, n in sorted(kinds.items())) + ")" if kinds else ""))
 
     mail_failed = send_alerts(found, sent_today, dash, now) if found else False
 
