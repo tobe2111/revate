@@ -155,10 +155,20 @@ jobs:
         if: steps.done.outputs.cache-hit != 'true'
         run: python -m unittest naverads/test_naverads.py
 
+      # AI 답 보관함 (키워드 · 검색어 뜻은 날마다 안 바뀜, 30일 보관해 같은 질문을 매일 다시 묻지 않음)
+      - name: AI 답 보관함 꺼내기
+        if: steps.done.outputs.cache-hit != 'true'
+        uses: actions/cache/restore@v4
+        with:
+          path: .ai-cache.json
+          key: naver-ads-ai-cache-shard${{ matrix.shard }}-${{ github.run_id }}
+          restore-keys: naver-ads-ai-cache-shard${{ matrix.shard }}-
+
       - name: 리포트 만들기·보내기
         id: run
         if: steps.done.outputs.cache-hit != 'true'
         env:
+          AI_CACHE_FILE: .ai-cache.json
           ONLY: ${{ inputs.only }}
           # 'resend' 를 켠 손 실행만 오늘 이미 보낸 고객에게도 다시 보냄 (기본은 못 받은 고객에게만)
           FORCE_RESEND: ${{ github.event_name == 'workflow_dispatch' && inputs.resend && '1' || '' }}
@@ -190,6 +200,13 @@ jobs:
           SMTP_PASS: ${{ secrets.SMTP_PASS }}
           REPORT_TO: ${{ secrets.REPORT_TO }}
         run: python naverads/run.py
+
+      - name: AI 답 보관함 저장
+        if: always() && steps.run.outcome != 'skipped' && hashFiles('.ai-cache.json') != ''
+        uses: actions/cache/save@v4
+        with:
+          path: .ai-cache.json
+          key: naver-ads-ai-cache-shard${{ matrix.shard }}-${{ github.run_id }}
 
       - name: 결과 남기기 (마지막에 한 통으로 모음)
         if: always()

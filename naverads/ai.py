@@ -9,8 +9,10 @@ AI 연결은 두 가지 중 하나로 합니다 (둘 다 있으면 키가 우선
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
+import time
 import urllib.request
 
 from numcheck import unknown_numbers
@@ -366,12 +368,65 @@ INTENT_SCHEMA = {
 INTENT_MAX_TERMS = 60
 
 
+# ───────── AI 답 보관 (같은 질문을 매일 다시 묻지 않음) ─────────
+# 키워드 · 검색어의 '뜻'은 날마다 바뀌지 않음. 매일 17곳 × 수백 개를 다시 묻던 것을 30일 보관해 비용을 줄임.
+# AI_CACHE_FILE 이 있을 때만 (매일 실행이 GitHub 캐시로 이어 붙임). 업체 · 검색어는 해시로만 남김.
+CACHE_DAYS = 30
+_cache: dict | None = None
+
+
+def _cache_load() -> dict:
+    global _cache
+    if _cache is None:
+        _cache = {}
+        path = os.environ.get("AI_CACHE_FILE", "")
+        if path:
+            import atexit
+            atexit.register(cache_save)          # 실행이 어떻게 끝나든(중간 실패 포함) 모은 답은 남김
+            try:
+                raw = json.loads(open(path, encoding="utf-8").read())
+                cut = time.time() - CACHE_DAYS * 86400
+                _cache = {k: v for k, v in raw.items() if isinstance(v, list) and len(v) == 2 and v[0] >= cut}
+            except (OSError, ValueError):
+                _cache = {}
+    return _cache
+
+
+def _cache_key(kind: str, business: str, text: str) -> str:
+    return hashlib.sha256(f"{kind}|{business}|{text}".encode()).hexdigest()[:24]
+
+
+def cache_get(kind: str, business: str, text: str):
+    v = _cache_load().get(_cache_key(kind, business, text))
+    return v[1] if v else None
+
+
+def cache_put(kind: str, business: str, values: dict) -> None:
+    c = _cache_load()
+    now = int(time.time())
+    for text, val in values.items():
+        c[_cache_key(kind, business, text)] = [now, val]
+
+
+def cache_save() -> None:
+    path = os.environ.get("AI_CACHE_FILE", "")
+    if path and _cache is not None:
+        try:
+            with open(path, "w", encoding="utf-8") as f:
+                json.dump(_cache, f)
+        except OSError:
+            pass
+
+
 def classify_search_terms(terms: list[str], keywords: list[str], business: str = "") -> dict[str, dict]:
     """{검색어: {intent, why}}, info · unrelated 만 돌려줌 (사람이 보고 제외 키워드로 막을지 정하는 후보).
     키가 없거나 실패하면 {}. 받은 목록에 없는 검색어는 버림."""
     terms = [t for t in dict.fromkeys(terms) if t][:INTENT_MAX_TERMS]
+    known = {t: cache_get("term", business, t) for t in terms}
+    out = {t: v for t, v in known.items() if isinstance(v, dict)}
+    terms = [t for t, v in known.items() if v is None]   # 전에 물어본 검색어는 다시 묻지 않음
     if not terms or not ai_ready():
-        return {}
+        return out
     try:
         import anthropic  # noqa: F401  (설치 안 돼 있으면 AI 없이)
     except ImportError:
@@ -391,8 +446,12 @@ def classify_search_terms(terms: list[str], keywords: list[str], business: str =
         print(f"  검색어 분류 실패: {_why(e)}", flush=True)
         return {}
     allowed = set(terms)
-    return {x["term"]: {"intent": x["intent"], "why": str(x.get("why", ""))[:30]}
-            for x in data.get("terms", []) if x.get("term") in allowed and x.get("intent") in ("info", "unrelated")}
+    got = {x["term"]: x for x in data.get("terms", []) if x.get("term") in allowed}
+    # 사려는 검색어(buy)도 '문제 없음(0)'으로 보관해 다음 날 다시 묻지 않음
+    cache_put("term", business, {t: ({"intent": x["intent"], "why": str(x.get("why", ""))[:30]}
+                                     if x.get("intent") in ("info", "unrelated") else 0) for t, x in got.items()})
+    return out | {t: {"intent": x["intent"], "why": str(x.get("why", ""))[:30]}
+                  for t, x in got.items() if x.get("intent") in ("info", "unrelated")}
 
 
 # ───────── AI 마케팅 운영: 공통 ─────────
@@ -541,7 +600,14 @@ def intent_scores(keywords: list[str], business: str = "") -> dict[str, int]:
     """{키워드: 0~100}. 실패하면 {} (판단은 그대로)."""
     if not keywords:
         return {}
+    have = {k: cache_get("score", business, k) for k in keywords}
+    done = {k: v for k, v in have.items() if isinstance(v, int)}
+    keywords = [k for k in keywords if k not in done]    # 전에 매긴 키워드는 다시 묻지 않음
+    if not keywords:
+        return done
     data = _ask_json(SCORE_SYSTEM, "광고주: " + business + "\n키워드: " + json.dumps(keywords, ensure_ascii=False), SCORE_SCHEMA)
     want = set(keywords)
-    return {str(x["keyword"]): max(0, min(100, int(x["score"]))) for x in (data or {}).get("items", [])
-            if str(x.get("keyword")) in want and isinstance(x.get("score"), int)}
+    got = {str(x["keyword"]): max(0, min(100, int(x["score"]))) for x in (data or {}).get("items", [])
+           if str(x.get("keyword")) in want and isinstance(x.get("score"), int)}
+    cache_put("score", business, got)
+    return done | got
