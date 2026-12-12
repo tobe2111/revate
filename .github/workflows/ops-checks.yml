@@ -12,6 +12,8 @@ on:
   push:
     branches: [main]
     paths: [ops/**, .github/workflows/ops-checks.yml]
+  pull_request:
+    paths: [ops/**, outreach/send.py, .github/workflows/ops-checks.yml]
   workflow_dispatch:
     inputs:
       check:
@@ -30,6 +32,18 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  test:
+    if: github.event_name == 'pull_request' || github.event_name == 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: 점검 프로그램 시험 (GitHub · 메일 접속 없음)
+        run: python -m unittest ops/test_ops.py
+
   seo:
     if: github.repository == 'tobe2111/revate' && (github.event.schedule == '5 0 * * *' || github.event_name == 'push' || inputs.check == 'all' || inputs.check == 'seo')
     runs-on: ubuntu-latest
