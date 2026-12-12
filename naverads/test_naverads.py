@@ -4691,3 +4691,50 @@ class NoShadowedConstantsTest(unittest.TestCase):
                     if n.isupper() or isinstance(node, (ast.FunctionDef, ast.ClassDef)):
                         self.assertNotIn(n, seen, f"{os.path.basename(path)}: '{n}' 를 {seen.get(n)}줄과 {node.lineno}줄에서 두 번 정함")
                         seen[n] = node.lineno
+
+
+class AiCacheTest(unittest.TestCase):
+    def test_scores_and_terms_not_asked_twice(self):
+        import ai, tempfile
+        path = os.path.join(tempfile.mkdtemp(), "c.json")
+        asked = []
+
+        def fake_json(system, user, schema, effort="low"):
+            kws = json.loads(user.split("키워드: ", 1)[1])
+            asked.append(list(kws))
+            return {"items": [{"keyword": k, "score": 80} for k in kws]}
+        with mock.patch.dict(os.environ, {"AI_CACHE_FILE": path}), mock.patch.object(ai, "_ask_json", fake_json), \
+                mock.patch.object(ai, "_cache", None):
+            self.assertEqual(ai.intent_scores(["침대", "매트리스"], "샵"), {"침대": 80, "매트리스": 80})
+            self.assertEqual(ai.intent_scores(["침대", "소파"], "샵"), {"침대": 80, "소파": 80})
+            self.assertEqual(asked, [["침대", "매트리스"], ["소파"]])      # 침대는 다시 묻지 않음
+            ai.cache_save()
+            ai._cache = None                                               # 다음 날 실행처럼 파일에서 다시 읽음
+            self.assertEqual(ai.intent_scores(["매트리스"], "샵"), {"매트리스": 80})
+            self.assertEqual(len(asked), 2)
+            self.assertEqual(ai.intent_scores(["침대"], "다른샵"), {"침대": 80})   # 업체가 다르면 따로 물음
+            self.assertEqual(len(asked), 3)
+
+    def test_search_terms_cached_including_buy(self):
+        import ai, tempfile
+        path = os.path.join(tempfile.mkdtemp(), "c.json")
+        calls = []
+
+        class Resp:
+            def __init__(self, terms):
+                self.stop_reason = "end_turn"
+                self.content = [type("B", (), {"type": "text", "text": json.dumps({"terms": [
+                    {"term": t, "intent": "info" if "단점" in t else "buy", "why": "정보"} for t in terms]})})()]
+
+        class Msgs:
+            def create(self, **kw):
+                terms = json.loads(kw["messages"][0]["content"].split("\n", 1)[1])["검색어"]
+                calls.append(terms)
+                return Resp(terms)
+        fake = type("C", (), {"beta": type("B", (), {"messages": Msgs()})()})()
+        with mock.patch.dict(os.environ, {"AI_CACHE_FILE": path}), mock.patch.object(ai, "_cache", None), \
+                mock.patch.object(ai, "ai_ready", lambda: True), mock.patch.object(ai, "client", lambda: fake), \
+                mock.patch.dict(sys.modules, {"anthropic": types.ModuleType("anthropic")}):
+            self.assertEqual(set(ai.classify_search_terms(["침대 단점", "침대 가격"], ["침대"], "샵")), {"침대 단점"})
+            self.assertEqual(set(ai.classify_search_terms(["침대 단점", "침대 가격", "침대 추천"], ["침대"], "샵")), {"침대 단점"})
+            self.assertEqual(calls, [["침대 단점", "침대 가격"], ["침대 추천"]])   # 사려는 검색어(가격)도 다시 묻지 않음
