@@ -400,6 +400,10 @@ def _extras(api, cid, s, result, daily, camp_name, group_names, product_items, t
                 diagnostics.append(f"모양 상세 보고서 클릭 맞춤 {ratio:.2f}")
                 if not 0.8 <= ratio <= 1.25:      # 칸을 잘못 읽은 것, 틀린 숫자로 판단하지 않게 버림
                     h, dv = {}, {}
+            if h:
+                # 1시간 감지가 '평소 이 시간까지 광고비 · 클릭'을 재는 데 씀 (그쪽의 /stats 시간대 나눔도 비어서, 아침 리포트가 넘겨줌)
+                out["hourlyRaw"] = {"days": DETAIL_DAYS, "until": until_date.isoformat(),
+                                    "hour": {k: {"salesAmt": round(v.get("salesAmt", 0)), "clkCnt": round(v.get("clkCnt", 0))} for k, v in h.items()}}
             if h and not breakdown.get("hour"):
                 breakdown["hour"] = breakdown_rows(scaled(h), s, "hour")
             if dv and not breakdown.get("device"):

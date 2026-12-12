@@ -1434,6 +1434,29 @@ class WatchTest(unittest.TestCase):
                 return biz
         return Api()
 
+    def test_empty_hourly_falls_back_to_morning_profile(self):
+        # 네이버 /stats 시간대 나눔이 비면(12월 모든 계정) 급증 · 클릭 0 경보가 조용히 꺼져 있었음 → 아침 리포트 값으로
+        import watch
+        prof = {"days": 14, "until": "2026-11-29", "hour": {str(h): {"salesAmt": 14000, "clkCnt": 14} for h in range(24)}}
+        api = self.hourly_api({})
+        api.stats = lambda cid, ids, since, until, fields=None, chunk=100: {"cmp-1": {"salesAmt": 40000, "clkCnt": 10}}
+        self.assertEqual(watch.check_client(api, "1", self.now(15)), [])                       # 평소 값이 없으면 판단 안 함
+        self.assertEqual([x["type"] for x in watch.check_client(api, "1", self.now(15), prof)], ["spike"])
+        old = dict(prof, until="2026-11-20")                                                     # 오래된 값은 쓰지 않음
+        self.assertEqual(watch.check_client(api, "1", self.now(15), old), [])
+        stopped = self.hourly_api({})
+        self.assertEqual([x["type"] for x in watch.check_client(stopped, "1", self.now(22), prof)], ["stopped"])
+
+    def test_profiles_file_roundtrip(self):
+        import watch, run, tempfile
+        d = tempfile.mkdtemp()
+        with mock.patch.dict(os.environ, {"HOURLY_PROFILE_FILE": os.path.join(d, "hourly-profile-0.json")}):
+            run.save_hourly("1", {"days": 14, "until": "2026-11-29", "hour": {"9": {"salesAmt": 1, "clkCnt": 1}}})
+            run.save_hourly("2", {"days": 14, "until": "2026-11-29", "hour": {}})
+            run.save_hourly("3", None)
+        got = watch.load_profiles(os.path.join(d, "hourly-profile-*.json"))
+        self.assertEqual(sorted(got), ["1", "2"])
+
     def test_unreadable_hours_do_not_raise_stopped(self):
         # 시간대를 못 읽으면 하루 전체 클릭이 0시로 모여 새벽 1시마다 '클릭 0' 알림이 같은 곳에 매일 가던 것
         import watch
@@ -4786,3 +4809,32 @@ class AiSchemaContractTest(unittest.TestCase):
             for name, call in cases.items():
                 with self.subTest(name):
                     self.assertTrue(call(), f"{name}: 형식대로 온 답을 읽지 못함 (형식과 읽는 칸 이름이 어긋남)")
+
+
+class BreakdownUnsupportedTest(unittest.TestCase):
+    def test_rejected_breakdown_not_asked_again_this_run(self):
+        # 한 계정에서 네이버가 시간대 나눔을 거절하면, 이번 실행의 나머지 계정은 묻지 않고 상세 보고서로 (나눠 묻기 최대 40번 × 3 절약)
+        from naver_api import NaverAds, NaverAdsError
+        calls = []
+
+        class Api(NaverAds):
+            def __init__(self):
+                pass
+
+            def _stats_rows(self, cid, part, **params):
+                calls.append(cid)
+                raise NaverAdsError(400, "11001", "지원 안 함")
+        saved = set(NaverAds.unsupported_breakdowns)
+        NaverAds.unsupported_breakdowns.clear()
+        try:
+            api = Api()
+            api.bad_stat_ids = set()
+            api.no_conv_amt = False
+            with self.assertRaises(NaverAdsError):
+                api.stats_breakdown("1", ["cmp-1"], "2026-11-01", "2026-11-28", "hh24")
+            self.assertEqual(api.stats_breakdown("2", ["cmp-2"], "2026-11-01", "2026-11-28", "hh24"), {})
+            self.assertEqual(api.stats_breakdown_by_id("2", ["nkw-1"], "2026-11-01", "2026-11-28", "hh24"), {})
+            self.assertEqual(calls, ["1"])
+        finally:
+            NaverAds.unsupported_breakdowns.clear()
+            NaverAds.unsupported_breakdowns.update(saved)

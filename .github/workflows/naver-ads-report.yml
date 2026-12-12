@@ -169,6 +169,7 @@ jobs:
         if: steps.done.outputs.cache-hit != 'true'
         env:
           AI_CACHE_FILE: .ai-cache.json
+          HOURLY_PROFILE_FILE: hourly-profile-${{ matrix.shard }}.json
           ONLY: ${{ inputs.only }}
           # 'resend' 를 켠 손 실행만 오늘 이미 보낸 고객에게도 다시 보냄 (기본은 못 받은 고객에게만)
           FORCE_RESEND: ${{ github.event_name == 'workflow_dispatch' && inputs.resend && '1' || '' }}
@@ -207,6 +208,14 @@ jobs:
         with:
           path: .ai-cache.json
           key: naver-ads-ai-cache-shard${{ matrix.shard }}-${{ github.run_id }}
+
+      # 1시간 감지에 '평소 시간대별 광고비 · 클릭'을 넘김 (네이버 /stats 시간대 나눔이 비어서, 상세 보고서로 만든 값)
+      - name: 평소 시간대 값 넘기기
+        if: always() && steps.run.outcome != 'skipped' && hashFiles(format('hourly-profile-{0}.json', matrix.shard)) != ''
+        uses: actions/cache/save@v4
+        with:
+          path: hourly-profile-${{ matrix.shard }}.json
+          key: naver-ads-hourly-shard${{ matrix.shard }}-${{ github.run_id }}
 
       - name: 결과 남기기 (마지막에 한 통으로 모음)
         if: always()
