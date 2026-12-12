@@ -3,6 +3,8 @@
 
   - 오늘 지금까지 광고비가 평소 이 시간까지의 2배 이상 (2만 원 이상일 때)
   - 평소 이 시간이면 클릭이 20번 넘게 났는데 오늘은 0 (광고 멈춤·검수 보류·잔액 소진)
+    네이버 성과는 한 시간쯤 늦게 쌓이므로 '한 시간 전까지'의 평소 클릭과 비교 (새벽 1시엔 비교하지 않음),
+    시간대(0~23시)를 3개 넘게 못 읽으면 '평소 이 시간'을 알 수 없으므로 급증 · 클릭 0 점검은 건너뜀
   - 비즈머니 잔액이 평소 반나절치 광고비보다 적음
 
 같은 고객·같은 종류의 알림은 하루 한 번만 (WATCH_STATE 파일에 기록, 워크플로가 캐시로 보관).
@@ -37,13 +39,30 @@ def _base(dash) -> str:
 
 SPIKE_RATIO, SPIKE_MIN = 2.0, 20_000
 STOP_MIN_CLICKS = 20
+STATS_DELAY_HOURS = 1        # 네이버 성과가 쌓이는 데 걸리는 시간, 이만큼 전까지만 '평소 클릭'과 비교
+MIN_HOURS_READ = 3           # 시간대를 이만큼은 읽어야 '평소 이 시간'을 믿음 (insights 의 시간대 규칙과 같음)
+
+
+def hour_of(key) -> int | None:
+    """시간대 구분값 → 0~23시. 숫자가 아니거나 범위 밖이면 None.
+    예전엔 못 읽은 값을 0시로 봐서, 하루 전체 클릭이 '0시 클릭'으로 모여
+    새벽 1시마다 '평소 이 시간이면 클릭이 73번'이라는 틀린 긴급 알림이 같은 곳들에 매일 갔음."""
+    s = str(key).strip()
+    if s.endswith("시"):
+        s = s[:-1].strip()
+    return int(s) if s.isdigit() and 0 <= int(s) <= 23 else None
+
+
+def hours_read(hourly: dict[str, dict]) -> int:
+    return len({h for h in map(hour_of, hourly) if h is not None})
 
 
 def typical_until(hourly: dict[str, dict], hour: int, days: int) -> tuple[float, float]:
-    """지난 며칠 동안 '0시 ~ hour시 전'까지의 하루 평균 광고비·클릭."""
+    """지난 며칠 동안 '0시 ~ hour시 전'까지의 하루 평균 광고비·클릭 (시간대를 못 읽은 줄은 셈하지 않음)."""
     cost = clk = 0.0
     for h, v in hourly.items():
-        if int(to_num(h)) < hour:
+        hh = hour_of(h)
+        if hh is not None and hh < hour:
             cost += to_num(v.get("salesAmt"))
             clk += to_num(v.get("clkCnt"))
     return cost / days, clk / days
@@ -60,17 +79,20 @@ def check_client(api: NaverAds, cid: str, now: dt.datetime) -> list[dict]:
     week_since = (today - dt.timedelta(days=7)).isoformat()
     week_until = (today - dt.timedelta(days=1)).isoformat()
     hourly = api.stats_breakdown(cid, camps, week_since, week_until, "hh24")
-    avg_cost, avg_clk = typical_until(hourly, hour, 7)
+    by_hour = hours_read(hourly) >= MIN_HOURS_READ
+    avg_cost, _ = typical_until(hourly, hour, 7)
+    # 클릭 0 은 성과가 늦게 쌓이는 것을 감안해 '한 시간 전까지'의 평소 클릭과 비교 (밤에 광고를 끄는 곳은 그 시간 평소 클릭이 0이라 자연히 빠짐)
+    _, avg_clk = typical_until(hourly, hour - STATS_DELAY_HOURS, 7)
     st = api.stats(cid, camps, today.isoformat(), today.isoformat())
     cost = sum(to_num(v.get("salesAmt")) for v in st.values())
     clk = sum(to_num(v.get("clkCnt")) for v in st.values())
     out = []
-    if avg_cost > 0 and cost >= SPIKE_MIN and cost >= avg_cost * SPIKE_RATIO:
+    if by_hour and avg_cost > 0 and cost >= SPIKE_MIN and cost >= avg_cost * SPIKE_RATIO:
         out.append({"type": "spike", "level": "높음", "title": f"오늘 {hour}시까지 광고비가 평소의 {cost / avg_cost:.1f}배",
                     "detail": f"오늘 지금까지 {won(cost)} (평소 이 시간까지 {won(avg_cost)}). 입찰가·예산 변경을 확인하세요."})
-    if avg_clk >= STOP_MIN_CLICKS and clk == 0:
+    if by_hour and avg_clk >= STOP_MIN_CLICKS and clk == 0:
         out.append({"type": "stopped", "level": "높음", "title": f"오늘 {hour}시까지 클릭 0",
-                    "detail": f"평소 이 시간이면 클릭이 {round(avg_clk)}번 나는데 오늘은 없습니다. "
+                    "detail": f"평소 {hour - STATS_DELAY_HOURS}시까지 클릭이 {round(avg_clk)}번 나는데 오늘은 없습니다. "
                               "비즈머니 소진·검수 보류·캠페인 중지를 확인하세요."})
     biz = api.bizmoney(cid)
     full_day = sum(to_num(v.get("salesAmt")) for v in hourly.values()) / 7

@@ -1420,6 +1420,55 @@ class WatchTest(unittest.TestCase):
         self.assertEqual([x["type"] for x in a], ["balance"])                 # 하루 24,000원의 절반 미만
         self.assertEqual(watch.check_client(self.api(5000, 5), "1", self.now(10)), [])
 
+    def hourly_api(self, hourly, today_clk=0, biz=1_000_000):
+        class Api(FakeAPI):
+            def stats_breakdown(self, cid, ids, since, until, breakdown, fields=None):
+                return hourly
+
+            def stats(self, cid, ids, since, until, fields=None, chunk=100):
+                if since == until == "2026-11-30":
+                    return {"cmp-1": {"salesAmt": 0, "clkCnt": today_clk}}
+                return super().stats(cid, ids, since, until)
+
+            def bizmoney(self, cid):
+                return biz
+        return Api()
+
+    def test_unreadable_hours_do_not_raise_stopped(self):
+        # 시간대를 못 읽으면 하루 전체 클릭이 0시로 모여 새벽 1시마다 '클릭 0' 알림이 같은 곳에 매일 가던 것
+        import watch
+        for keys in (["합계"], [""], ["0", "합계"]):
+            hourly = {k: {"salesAmt": 70000, "clkCnt": 500} for k in keys}
+            for h in (1, 3, 15):
+                a = watch.check_client(self.hourly_api(hourly), "1", self.now(h))
+                self.assertNotIn("stopped", [x["type"] for x in a], (keys, h))
+                self.assertNotIn("spike", [x["type"] for x in a], (keys, h))
+        a = watch.check_client(self.hourly_api({"합계": {"salesAmt": 70000, "clkCnt": 500}}, biz=1000), "1", self.now(15))
+        self.assertEqual([x["type"] for x in a], ["balance"])             # 잔액 점검은 시간대와 상관없이 그대로
+
+    def test_one_am_is_too_early_for_stopped(self):
+        # 0시에 평소 클릭이 많아도 1시엔 성과가 아직 안 쌓였을 수 있음 → 비교하지 않음, 2시부터 0시 몫과 비교
+        import watch
+        hourly = {f"{h:02d}": {"salesAmt": 70000, "clkCnt": 210} for h in range(24)}   # 시간당 평균 30클릭
+        self.assertEqual(watch.check_client(self.hourly_api(hourly), "1", self.now(1)), [])
+        a = watch.check_client(self.hourly_api(hourly), "1", self.now(2))
+        self.assertEqual([x["type"] for x in a], ["stopped"])
+        self.assertIn("평소 1시까지 클릭이 30번", a[0]["detail"])
+
+    def test_night_off_schedule_is_not_stopped(self):
+        # 밤(22시 ~ 다음 날 9시)에 광고를 꺼 두는 곳: 새벽엔 평소 클릭도 0이라 알림 없음, 낮에 0이면 알림
+        import watch
+        hourly = {str(h): {"salesAmt": 70000, "clkCnt": 210 if 9 <= h < 22 else 0} for h in range(24)}
+        for h in (1, 3, 7, 9):
+            self.assertEqual(watch.check_client(self.hourly_api(hourly), "1", self.now(h)), [], h)
+        a = watch.check_client(self.hourly_api(hourly), "1", self.now(11))
+        self.assertEqual([x["type"] for x in a], ["stopped"])
+
+    def test_hour_of(self):
+        import watch
+        self.assertEqual([watch.hour_of(k) for k in ("00", "7", " 13 ", "23시", "24", "합계", "", "-1", "1.5")],
+                         [0, 7, 13, 23, None, None, None, None, None])
+
     def test_dedupe_same_day(self):
         import tempfile
         from unittest import mock
