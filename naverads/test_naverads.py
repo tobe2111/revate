@@ -4738,3 +4738,51 @@ class AiCacheTest(unittest.TestCase):
             self.assertEqual(set(ai.classify_search_terms(["침대 단점", "침대 가격"], ["침대"], "샵")), {"침대 단점"})
             self.assertEqual(set(ai.classify_search_terms(["침대 단점", "침대 가격", "침대 추천"], ["침대"], "샵")), {"침대 단점"})
             self.assertEqual(calls, [["침대 단점", "침대 가격"], ["침대 추천"]])   # 사려는 검색어(가격)도 다시 묻지 않음
+
+
+class AiSchemaContractTest(unittest.TestCase):
+    """AI 에 보낸 '답 형식'(schema)대로 답이 오면, 읽는 쪽이 그것을 실제로 읽어 내는지 기능마다 확인.
+    12-01~12-12 검색어 분류가 '형식'과 '읽는 칸 이름'이 어긋나 매일 빈손이던 사고를 모든 AI 기능에서 막음."""
+    VALUES = {"adId": "nad-1", "adgroupId": "grp-1", "adgroup": "그룹", "term": "침대 단점", "keyword": "침대추천",
+              "headline": "침대 할인", "description": "튼튼한 원목 침대", "intent": "info", "why": "정보", "score": 80}
+
+    @classmethod
+    def sample(cls, schema, name=""):
+        t = schema.get("type")
+        if t == "object":
+            return {k: cls.sample(v, k) for k, v in schema.get("properties", {}).items()}
+        if t == "array":
+            items = schema.get("items", {})
+            if items.get("type") == "string":
+                return ["짧은문구"]
+            return [cls.sample(items, name)]
+        if "enum" in schema:
+            return cls.VALUES.get(name) if cls.VALUES.get(name) in schema["enum"] else schema["enum"][0]
+        return cls.VALUES.get(name, 1 if t == "integer" else "짧은")
+
+    def fake_client(self):
+        test = self
+
+        class Msgs:
+            def create(self, **kw):
+                schema = kw["output_config"]["format"]["schema"]
+                body = json.dumps(test.sample(schema), ensure_ascii=False)
+                return type("R", (), {"stop_reason": "end_turn", "content": [type("B", (), {"type": "text", "text": body})()]})()
+        return type("C", (), {"beta": type("B", (), {"messages": Msgs()})()})()
+
+    def test_every_json_ai_function_reads_its_own_schema(self):
+        import ai
+        cases = {
+            "광고 문구": lambda: ai.suggest_ad_copy([{"adId": "nad-1", "campaign": "c", "adgroup": "그룹", "headline": "h",
+                                                     "description": "d", "ctr": 0.01, "groupCtr": 0.02}]),
+            "검색어 분류": lambda: ai.classify_search_terms(["침대 단점"], ["침대"], "샵"),
+            "새 키워드": lambda: ai.suggest_keywords([{"adgroupId": "grp-1", "adgroup": "그룹"}], set(), "샵"),
+            "홍보 문구": lambda: ai.extension_ideas([{"adgroup": "그룹"}]),
+            "검색 의도 점수": lambda: ai.intent_scores(["침대추천"], "샵"),
+        }
+        with mock.patch.object(ai, "ai_ready", lambda: True), mock.patch.object(ai, "client", self.fake_client), \
+                mock.patch.object(ai, "_cache", {}), mock.patch.dict(os.environ, {"AI_CACHE_FILE": ""}), \
+                mock.patch.dict(sys.modules, {"anthropic": types.ModuleType("anthropic")}):
+            for name, call in cases.items():
+                with self.subTest(name):
+                    self.assertTrue(call(), f"{name}: 형식대로 온 답을 읽지 못함 (형식과 읽는 칸 이름이 어긋남)")
