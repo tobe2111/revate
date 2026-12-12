@@ -1,0 +1,91 @@
+name: Ops checks (no AI)
+
+# AI 없이 도는 점검. 문제가 있을 때만 대표님(REPORT_TO, 내부 주소)께 메일, 괜찮으면 조용히 끝남.
+#  - 검색 노출 점수: ur-team.com 홈페이지를 만들어 SEO · AI 검색 점수를 매김, 100 이 아니면 고칠 것 목록 메일 (매일 09:05)
+#  - 제휴 메일 주간 건강: 지난 7일 제휴 메일 발송 기록으로 좋음/주의/위험 판정, 주의 · 위험만 메일 (월 10:17)
+# 고객에게는 아무것도 보내지 않고, 사이트 · 시트 · 메일함을 바꾸지 않음.
+# 공개 저장소라 실행 기록에는 판정 한 줄만 남김. 메일까지 못 보내면 실패로 끝나 GitHub 실패 메일이 감.
+on:
+  schedule:
+    - cron: "5 0 * * *"    # 한국시간 매일 09:05 검색 노출 점수
+    - cron: "17 1 * * 1"   # 한국시간 월요일 10:17 제휴 메일 주간 건강
+  push:
+    branches: [main]
+    paths: [ops/**, .github/workflows/ops-checks.yml]
+  workflow_dispatch:
+    inputs:
+      check:
+        description: "돌릴 점검"
+        required: true
+        default: all
+        type: choice
+        options: [all, seo, outreach]
+
+permissions:
+  contents: read
+  actions: write   # 실행 기록 읽기 + 60일 무활동 시 예약 꺼짐 방지
+
+concurrency:
+  group: ops-checks-${{ github.event.schedule || github.event_name }}
+  cancel-in-progress: false
+
+jobs:
+  seo:
+    if: github.repository == 'tobe2111/revate' && (github.event.schedule == '5 0 * * *' || github.event_name == 'push' || inputs.check == 'all' || inputs.check == 'seo')
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: ops
+      - name: 홈페이지 받기 (website 저장소, ur-team.com 갈래)
+        uses: actions/checkout@v4
+        with:
+          repository: tobe2111/website
+          ref: claude/awesome-faraday-oj6c93
+          path: site
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: 홈페이지 만들고 점수 매기기
+        id: audit
+        working-directory: site
+        run: node ur-team-site/build.mjs > /dev/null && node ur-team-site/tools/seo-audit.mjs > /dev/null
+      - name: 점수 확인 · 알림
+        if: success() || failure()
+        env:
+          SEO_REPORT: site/ur-team-site/tools/seo-report.json
+          SMTP_USER: ${{ secrets.SMTP_USER }}
+          SMTP_PASS: ${{ secrets.SMTP_PASS }}
+          REPORT_TO: ${{ secrets.REPORT_TO }}
+        run: |
+          if [ "${{ steps.audit.outcome }}" != "success" ]; then rm -f "$SEO_REPORT"; fi
+          python ops/seo_score.py
+
+  outreach:
+    if: github.repository == 'tobe2111/revate' && (github.event.schedule == '17 1 * * 1' || github.event_name == 'push' || inputs.check == 'all' || inputs.check == 'outreach')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: ops
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: 제휴 메일 주간 건강 점검
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SMTP_USER: ${{ secrets.SMTP_USER }}
+          SMTP_PASS: ${{ secrets.SMTP_PASS }}
+          REPORT_TO: ${{ secrets.REPORT_TO }}
+        run: python ops/outreach_health.py
+      - name: 예약 유지 (60일 무활동 꺼짐 방지)
+        if: always() && github.event_name == 'schedule'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh api -X PUT "repos/${{ github.repository }}/actions/workflows/ops-checks.yml/enable" || true
