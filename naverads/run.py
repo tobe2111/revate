@@ -394,6 +394,12 @@ def main() -> None:
                 if isinstance(d, str) and d.startswith("모양 ") and d not in shapes_logged:
                     shapes_logged.add(d)
                     log(d[:300])
+            # 부가 분석이 실패하면 리포트 안에만 적히고 실행 기록에는 안 남아, 며칠씩 조용히 빠져도 몰랐음.
+            # 무엇이 · 어떤 오류로 실패했는지만 (업체 · 숫자는 가림)
+            fails = sorted({re.sub(r"[0-9][0-9,]*", "#", d)[:80] for d in report.get("diagnostics") or []
+                            if isinstance(d, str) and " 실패" in d and not d.startswith("모양 ")})
+            if fails:
+                log("  부가 분석 실패: " + " / ".join(fails[:5]))
             report["settings"]["refund"] = s.refund
             attach_channels(report, conf, s, store=store, store_fetched=True)   # 메타·구글·스마트스토어
             if conf.get("startedAt"):
