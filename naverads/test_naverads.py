@@ -2310,6 +2310,23 @@ class AutopilotCallTest(unittest.TestCase):
         self.assertIn("4개는 다음 실행", line)
         self.assertNotIn("되돌림", line.split("(")[0].replace("되돌릴", ""))
 
+    def test_idle_bids_logs_why(self):
+        # 아무것도 안 바꾼 날, 판정 개수 · 이유가 실행 기록에 남아 '왜 빈손인지'를 바로 앎
+        import io, contextlib
+        from run import run_autopilot
+
+        class Dash:
+            def call(self, method, path, body=None):
+                if path.endswith("/bids"):
+                    return {"ok": True, "done": [], "planned": {"up": 0, "down": 0},
+                            "skipped": [{"name": "입찰가", "reason": "증액 · 감액 판정이 난 키워드가 없음 (모두 유지 · 판단 보류)"}]}
+                return {"ok": True, "done": []}
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            run_autopilot(Dash(), "1")
+        self.assertIn("판정 올림 0개 · 내림 0개", out.getvalue())
+        self.assertIn("판정이 난 키워드가 없음", out.getvalue())
+
     def test_bids_called_again_while_work_remains(self):
         from run import run_autopilot
         left = [40]
