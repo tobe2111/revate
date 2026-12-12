@@ -23,6 +23,10 @@
 - 코드: `naverads/` (수집·분석·메일). 고객사 대시보드·관리 화면은 유어팀 홈페이지(`tobe2111/website`)의 `/ads`·`/super/ads`
 - 설정 방법: [`naverads/README.md`](naverads/README.md)
 
+## 메타 광고 AI 리포트 (준비 단계)
+인스타그램·페이스북 광고를 같은 기준(실제 이익)으로 분석합니다. '보기만 하고 산' 구매 빼기, 지친 소재 찾기, 광고세트 예산 옮기기 제안이 메타 전용으로 들어 있습니다. 아직 업체가 없어 메타 연습용 계정과 가상 데이터로 준비해 둔 상태입니다.
+- 코드와 설정 방법: [`metaads/README.md`](metaads/README.md)
+
 ## URLs
 - **샌드박스**: https://3000-if25wspaah39tuxdzmtsf-de59bda9.sandbox.novita.ai
 - **GitHub**: (배포 후 업데이트 예정)
