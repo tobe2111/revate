@@ -466,11 +466,7 @@ def main() -> None:
                 n_sc = int(it.get("scored") or 0)
                 log("  검색 의도: 실패" if fail else f"  검색 의도: {n_sc}개 점수")
             if conf.get("autopilot"):     # 자동 운영 업체: 판정 분포(개수만), '왜 바꿀 게 없나'를 숫자로 보려고
-                vc: dict[str, int] = {}
-                for x in _items(report):
-                    if str(x.get("id", "")).startswith("nkw-"):
-                        vc[x.get("verdict") or "없음"] = vc.get(x.get("verdict") or "없음", 0) + 1
-                log("  키워드 판정: " + " · ".join(f"{k} {v}" for k, v in sorted(vc.items(), key=lambda kv: -kv[1])))
+                log("  키워드 판정: " + verdict_counts(report))
 
             if mode == "dry-run":
                 results.append(f"{n}번째: 미리보기 OK, 항목 {report['itemCount']}개")
@@ -918,6 +914,20 @@ def send_alimtalk(dash, cid: str, conf: dict, mode: str, kind: str, title: str, 
     if res.get("ok"):
         return " · 알림톡"
     return f" · 알림톡 안 보냄({res.get('reason', '알 수 없음')})"
+
+
+def verdict_counts(report: dict) -> str:
+    """키워드 판정 분포 한 줄 (개수만). 기록용이라 어떤 모양이 와도 리포트를 멈추지 않음
+    (12-14: 객체를 dict 처럼 읽어 투모로우 리포트가 통째로 실패했던 것)."""
+    try:
+        vc: dict[str, int] = {}
+        for x in report.get("items") or []:
+            if isinstance(x, dict) and str(x.get("id", "")).startswith("nkw-"):
+                v = x.get("verdict") or "없음"
+                vc[v] = vc.get(v, 0) + 1
+        return " · ".join(f"{k} {v}" for k, v in sorted(vc.items(), key=lambda kv: -kv[1])) or "키워드 없음"
+    except Exception as e:  # noqa: BLE001
+        return f"셈 실패 {type(e).__name__}"
 
 
 def _items(report: dict):

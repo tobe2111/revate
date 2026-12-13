@@ -4838,3 +4838,19 @@ class BreakdownUnsupportedTest(unittest.TestCase):
         finally:
             NaverAds.unsupported_breakdowns.clear()
             NaverAds.unsupported_breakdowns.update(saved)
+
+
+class VerdictCountsTest(unittest.TestCase):
+    def test_counts_and_never_raises(self):
+        from run import verdict_counts
+        rep = {"items": [{"id": "nkw-1", "verdict": "유지"}, {"id": "nkw-2", "verdict": "유지"},
+                         {"id": "nkw-3", "verdict": "판단 보류"}, {"id": "grp-1", "verdict": "감액"}]}
+        self.assertEqual(verdict_counts(rep), "유지 2 · 판단 보류 1")
+        self.assertEqual(verdict_counts({"items": [object(), None]}), "키워드 없음")   # 12-14 사고: 모양이 달라도 멈추지 않음
+        self.assertEqual(verdict_counts({}), "키워드 없음")
+
+    def test_real_report_shape(self):
+        # 실제 build_report 결과로도 돌려 봄 (테스트가 진짜 모양을 쓰지 않아 12-14 사고를 못 잡았음)
+        from run import verdict_counts
+        rep = build_report(FakeAPI(), {"id": "111", "name": "샵1"}, Settings(margin=25), dt.date(2026, 11, 30), use_ai=False)
+        self.assertNotIn("실패", verdict_counts(rep))
