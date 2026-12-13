@@ -1,0 +1,77 @@
+name: 구글 광고 AI 리포트
+
+# 매일 아침 7시 40분(한국 시간)에 홈페이지에 등록된 구글 광고 계정을 분석해 '승인 대기' 제안을 올립니다.
+# 광고는 바꾸지 않습니다. 운영사가 홈페이지 /super/gads 에서 미리보기 → 적용을 눌러야 바뀝니다.
+# 구글 열쇠가 아직 없거나 등록된 계정이 없으면 조용히 건너뜁니다.
+on:
+  schedule:
+    - cron: "40 22 * * *"
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "sync = 등록된 계정 분석해 올리기 / check = 구글 연결 점검 / demo = 가상 리포트 미리보기 / demo-push = 가상 리포트를 홈페이지에 올려 승인 화면 연습"
+        required: true
+        default: check
+        type: choice
+        options: [sync, check, demo, demo-push]
+      account:
+        description: "check · demo-push 에 쓸 구글 고객 ID (예: 123-456-7890, 선택)"
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+  id-token: write  # AI 연결(ID 페더레이션), 키 보관 없이 실행마다 몇 분짜리 출입증
+
+concurrency:
+  group: google-ads
+  cancel-in-progress: false
+
+jobs:
+  run:
+    if: github.repository == 'tobe2111/revate'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: |
+            googleads
+            naverads
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install --quiet -r naverads/requirements.txt
+      - name: 테스트
+        run: python -m unittest googleads/test_googleads.py
+      - name: 실행
+        env:
+          # 구글 열쇠는 GitHub Secret 이 없으면 홈페이지 운영사 콘솔 '열쇠 칸'의 값을 받아 씁니다
+          GOOGLE_ADS_DEVELOPER_TOKEN: ${{ secrets.GOOGLE_ADS_DEVELOPER_TOKEN }}
+          GOOGLE_ADS_CLIENT_ID: ${{ secrets.GOOGLE_ADS_CLIENT_ID }}
+          GOOGLE_ADS_CLIENT_SECRET: ${{ secrets.GOOGLE_ADS_CLIENT_SECRET }}
+          GOOGLE_ADS_REFRESH_TOKEN: ${{ secrets.GOOGLE_ADS_REFRESH_TOKEN }}
+          GOOGLE_ADS_LOGIN_CUSTOMER_ID: ${{ secrets.GOOGLE_ADS_LOGIN_CUSTOMER_ID }}
+          GOOGLE_ADS_API_VERSION: ${{ vars.GOOGLE_ADS_API_VERSION }}
+          DASHBOARD_URL: ${{ secrets.DASHBOARD_URL }}
+          DASHBOARD_TOKEN: ${{ secrets.DASHBOARD_TOKEN }}
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          ANTHROPIC_FEDERATION_RULE_ID: ${{ vars.ANTHROPIC_FEDERATION_RULE_ID || 'fdrl_01M8GoKiQyGzXw3ux1quLbMd' }}
+          ANTHROPIC_ORGANIZATION_ID: ${{ vars.ANTHROPIC_ORGANIZATION_ID || '3f407877-f315-4c21-8d5e-ad2db8c7f624' }}
+          ANTHROPIC_WORKSPACE_ID: ${{ vars.ANTHROPIC_WORKSPACE_ID || 'wrkspc_01MUuPjkwunNH86fARK6xZDZ' }}
+          AI_MODEL: ${{ vars.AI_MODEL }}
+          MODE: ${{ inputs.mode || 'sync' }}
+          ACCOUNT: ${{ inputs.account }}
+        run: |
+          case "$MODE" in
+            demo-push) python googleads/run.py demo --push --account "$ACCOUNT" --out googleads-out ;;
+            *) python googleads/run.py "$MODE" ${ACCOUNT:+--account "$ACCOUNT"} --out googleads-out ;;
+          esac
+      # 가상 데이터 리포트만 내려받을 수 있게 올림 (실제 계정 결과는 공개 저장소라 올리지 않음)
+      - name: 가상 리포트 올리기
+        if: inputs.mode == 'demo' || inputs.mode == 'demo-push'
+        uses: actions/upload-artifact@v4
+        with:
+          name: google-demo-report
+          path: googleads-out/
+          retention-days: 7

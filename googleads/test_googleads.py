@@ -1,0 +1,193 @@
+"""구글 광고 리포트 테스트 (실제 구글 접속 없이 가짜 응답으로).
+
+실행:  python -m unittest googleads/test_googleads.py   (저장소 최상위에서)
+"""
+
+from __future__ import annotations
+
+import datetime as dt
+import importlib.util
+import io
+import json
+import os
+import sys
+import tempfile
+import unittest
+import urllib.error
+from pathlib import Path
+
+for _k in [k for k in os.environ if k.startswith(("GOOGLE_ADS_", "ANTHROPIC_", "ACTIONS_ID_TOKEN_", "GITHUB_", "DASHBOARD_"))]:
+    os.environ.pop(_k, None)
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+sys.path.insert(0, str(HERE.parent / "naverads"))
+
+
+def _load(name: str, file: str):
+    """metaads · naverads 에도 run.py · demo.py · report.py 가 있어 이름이 겹침, 파일 경로로 불러옴."""
+    spec = importlib.util.spec_from_file_location(name, HERE / file)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+gapi = _load("g_api", "google_api.py")
+ga = _load("g_analyze", "analyze_google.py")
+gdemo = _load("g_demo", "demo.py")
+sys.modules["analyze_google"] = ga
+greport = _load("g_report", "report.py")
+from analyze import Settings  # noqa: E402
+
+
+class FakeResp(io.BytesIO):
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+
+def demo_report(margin=35, **kw):
+    g = gdemo.generate(until=dt.date(2026, 12, 12))
+    return ga.analyze(g["campaigns"], g["keywords"], g["terms"], g["daily"], Settings.from_dict({"margin": margin, **kw}),
+                      since=g["since"], until=g["until"], days=g["days"], account=g["account"], purchase=g["purchase"])
+
+
+class AnalyzeTest(unittest.TestCase):
+    def test_demo_has_every_kind_of_proposal(self):
+        rep = demo_report()
+        ops = {p["op"] for p in rep["proposals"]}
+        for op in ("pause", "negative", "bid_down", "bid_up", "budget_up", "troas_up"):
+            self.assertIn(op, ops)
+        self.assertEqual(rep["settings"]["basis"], "purchase")
+        self.assertTrue(any(i["type"] == "conv" for i in rep["insights"]), "회원가입 전환을 뺐다고 알림")
+
+    def test_bids_and_budgets_move_at_most_30_percent(self):
+        for p in demo_report()["proposals"]:
+            if p["unit"] == "won":
+                self.assertLessEqual(abs(p["after"] / p["before"] - 1), 0.3 + 1e-9, p)
+            if p["unit"] == "roas":
+                self.assertLessEqual(abs(p["after"] / p["before"] - 1), 0.15 + 1e-6, p)
+
+    def test_smart_bidding_keywords_get_no_bid_change(self):
+        rep = demo_report()
+        smart = {c["name"] for c in rep["campaigns"] if c["bidding"] not in ga.MANUAL}
+        for p in rep["proposals"]:
+            if p["op"] in ("bid_up", "bid_down"):
+                self.assertNotIn(p["campaign"], smart, "자동 입찰 캠페인 키워드는 입찰가를 바꾸지 않음")
+
+    def test_negative_never_blocks_own_keyword_or_brand(self):
+        rep = demo_report(brandTerms=None)
+        negs = {p["name"] for p in rep["proposals"] if p["op"] == "negative"}
+        self.assertIn("중고 텀블러", negs)
+        self.assertNotIn("유어몰", negs)          # 등록 키워드와 같은 검색어
+        self.assertNotIn("머그컵", negs)
+        g = gdemo.generate(until=dt.date(2026, 12, 12))
+        rep2 = ga.analyze(g["campaigns"], g["keywords"], g["terms"], g["daily"], Settings.from_dict({"margin": 35}),
+                          days=28, purchase=g["purchase"], brand_terms=["텀블러"])
+        self.assertFalse([p for p in rep2["proposals"] if p["op"] == "negative" and "텀블러" in p["name"]])
+
+    def test_no_conversion_tracking_means_no_pause_or_negatives(self):
+        g = gdemo.generate(until=dt.date(2026, 12, 12))
+        for rows in (g["campaigns"], g["keywords"], g["terms"]):
+            for r in rows:
+                r["conv"] = r["sales"] = 0
+        rep = ga.analyze(g["campaigns"], g["keywords"], g["terms"], g["daily"], Settings.from_dict({"margin": 35}), days=28)
+        self.assertEqual(rep["mode"], "efficiency")
+        self.assertFalse([p for p in rep["proposals"] if p["op"] in ("pause", "negative", "bid_up", "budget_up")])
+        self.assertTrue(any(i["type"] == "tracking" for i in rep["insights"]))
+
+    def test_shared_budget_and_portfolio_are_left_alone(self):
+        g = gdemo.generate(until=dt.date(2026, 12, 12))
+        for c in g["campaigns"]:
+            c["sharedBudget"] = True
+            c["portfolio"] = True
+        rep = ga.analyze(g["campaigns"], g["keywords"], g["terms"], g["daily"], Settings.from_dict({"margin": 35}),
+                         days=28, purchase=g["purchase"])
+        self.assertFalse([p for p in rep["proposals"] if p["op"].startswith(("budget", "troas"))])
+        self.assertTrue(any(i["type"] == "portfolio" for i in rep["insights"]))
+
+    def test_report_html_and_rule_comment(self):
+        rep = demo_report()
+        lines = greport.rule_comment(rep)
+        self.assertTrue(lines)
+        page = greport.build_html(rep, lines, False)
+        self.assertIn("승인 대기 제안", page)
+        self.assertIn("가상 데이터", page)
+        self.assertNotIn("—", page)
+        self.assertNotIn("—", "\n".join(lines))
+
+
+class ApiTest(unittest.TestCase):
+    def opener(self, responses, calls):
+        def _open(req, timeout=0):
+            calls.append(req)
+            r = responses.pop(0)
+            if isinstance(r, Exception):
+                raise r
+            return FakeResp(json.dumps(r).encode())
+        return _open
+
+    def test_search_pages_headers_and_normalize(self):
+        calls = []
+        responses = [{"access_token": "at", "expires_in": 3600},
+                     {"results": [{"campaign": {"id": "1", "name": "c", "status": "ENABLED", "advertisingChannelType": "SEARCH",
+                                                "biddingStrategyType": "TARGET_ROAS", "targetRoas": {"targetRoas": 3.5}},
+                                   "campaignBudget": {"resourceName": "b", "amountMicros": "50000000000"},
+                                   "metrics": {"costMicros": "1500000000", "clicks": "10", "conversionsValue": 30000.0}}],
+                      "nextPageToken": "p2"},
+                     {"results": []}]
+        api = gapi.GoogleAds("dev", "cid", "sec", "ref", "111-222-3333", opener=self.opener(responses, calls))
+        rows = api.campaigns("123-456-7890", "2026-11-01", "2026-11-28")
+        self.assertEqual(rows[0]["cost"], 1500.0)
+        self.assertEqual(rows[0]["budget"], 50000.0)
+        self.assertEqual(rows[0]["targetRoas"], 3.5)
+        self.assertIn("/customers/1234567890/googleAds:search", calls[1].full_url)
+        self.assertEqual(calls[1].get_header("Login-customer-id"), "1112223333")
+        self.assertEqual(calls[1].get_header("Developer-token"), "dev")
+        self.assertEqual(json.loads(calls[2].data)["pageToken"], "p2")
+
+    def test_error_hint(self):
+        body = json.dumps({"error": {"code": 403, "message": "x", "details": [{"errors": [{"errorCode": {"authorizationError": "DEVELOPER_TOKEN_NOT_APPROVED"}, "message": "m"}]}]}}).encode()
+        err = urllib.error.HTTPError("u", 403, "x", {}, io.BytesIO(body))
+        api = gapi.GoogleAds("dev", "cid", "sec", "ref", opener=self.opener([{"access_token": "at"}, err], []))
+        with self.assertRaises(gapi.GoogleAdsError) as cm:
+            api.accessible()
+        self.assertEqual(cm.exception.code, "DEVELOPER_TOKEN_NOT_APPROVED")
+        self.assertIn("테스트", cm.exception.hint)
+
+    def test_expired_refresh_token(self):
+        body = json.dumps({"error": "invalid_grant", "error_description": "expired"}).encode()
+        err = urllib.error.HTTPError("u", 400, "x", {}, io.BytesIO(body))
+        api = gapi.GoogleAds("dev", "cid", "sec", "ref", opener=self.opener([err], []))
+        with self.assertRaises(gapi.GoogleAdsError) as cm:
+            api.access_token()
+        self.assertIn("7일", cm.exception.hint)
+
+
+class RunTest(unittest.TestCase):
+    def test_demo_writes_files(self):
+        run = _load("g_run", "run.py")
+        with tempfile.TemporaryDirectory() as d:
+            self.assertEqual(run.main(["demo", "--out", d]), 0)
+            rep = json.loads((Path(d) / "report.json").read_text(encoding="utf-8"))
+            self.assertEqual(rep["channel"], "google")
+            self.assertTrue(rep["generatedAt"])
+            self.assertTrue((Path(d) / "report.html").exists())
+
+    def test_sync_without_keys_skips_quietly(self):
+        run = _load("g_run2", "run.py")
+
+        class Dash:
+            def accounts(self):
+                return [{"customerId": "123-456-7890", "settings": {"margin": 30}}]
+
+            def credentials(self):
+                return {}
+        run.Dashboard.from_env = classmethod(lambda cls: Dash())
+        self.assertEqual(run.main(["sync"]), 0)
+
+
+if __name__ == "__main__":
+    unittest.main()
