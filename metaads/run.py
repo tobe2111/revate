@@ -3,6 +3,10 @@
   python metaads/run.py demo                  가상 데이터로 리포트 만들기 (메타 연결 없이)
   python metaads/run.py check                 토큰 · 광고 계정 연결 점검 (아무것도 바꾸지 않음)
   python metaads/run.py report --account 123  실제 광고 계정 리포트
+  python metaads/run.py plan --account 123    리포트 + '적용하면 바뀔 것' 목록 (아무것도 안 바꿈)
+  python metaads/run.py apply --account 123 --yes   제안을 실제로 적용 (안전장치: apply.py)
+  python metaads/run.py undo --log 파일         적용한 것을 그대로 되돌리기
+  python metaads/run.py sandbox-test --account 샌드박스번호   연습용 계정에서 적용 · 되돌리기 시험
 
 공통 옵션: --margin 30 (순마진 %) --lead-value 0 (상담 신청 1건 가치, 원) --organic 0 (광고 없이도 샀을 구매 %) --no-vat --basis click|all --out 폴더
 환경 변수: META_ACCESS_TOKEN, META_AD_ACCOUNT_ID(=--account), META_APP_SECRET(선택)
@@ -25,6 +29,7 @@ sys.path.insert(0, str(HERE.parent / "naverads"))
 
 from analyze import Settings                       # noqa: E402
 from analyze_meta import analyze                   # noqa: E402
+import apply as applier                            # noqa: E402
 from meta_api import MetaAds, MetaAdsError         # noqa: E402
 import demo as demo_data                           # noqa: E402
 from report import ai_comment, build_html, rule_comment   # noqa: E402
@@ -125,27 +130,162 @@ def cmd_check(args) -> int:
     return 0 if ok else 1
 
 
-def cmd_report(args) -> int:
+def _account_id(args) -> str:
     acct_id = args.account or os.environ.get("META_AD_ACCOUNT_ID", "").strip()
     if not acct_id:
         summary("❌ 광고 계정 번호가 없습니다. --account 또는 META_AD_ACCOUNT_ID 를 넣어 주세요.")
-        return 1
-    api = MetaAds.from_env()
+    return acct_id
+
+
+def fetch_report(api: MetaAds, acct_id: str, args):
+    """(리포트, 계정 정보). 성과가 없으면 (None, 정보). 실패하면 MetaAdsError."""
     p = periods(dt.date.today())
-    try:
-        info = api.account(acct_id)
-        daily = api.daily_ad_rows(acct_id, p["since"].isoformat(), p["until"].isoformat())
-        recent = api.window_ad_rows(acct_id, *(d.isoformat() for d in p["recent"]))
-        prior = api.window_ad_rows(acct_id, *(d.isoformat() for d in p["prior"]))
-    except MetaAdsError as e:
-        summary(f"❌ 메타 성과 조회 실패 (코드 {e.code}) → {e.hint}")
-        return 1
+    info = api.account(acct_id)
+    daily = api.daily_ad_rows(acct_id, p["since"].isoformat(), p["until"].isoformat())
     if not daily:
-        summary("⚠️ 최근 28일 성과가 없습니다. 샌드박스(연습용) 계정이면 정상입니다. 리포트 모양은 `demo` 로 확인하세요.")
-        return 0
+        return None, info
+    recent = api.window_ad_rows(acct_id, *(d.isoformat() for d in p["recent"]))
+    prior = api.window_ad_rows(acct_id, *(d.isoformat() for d in p["prior"]))
     rep = analyze(daily, recent, prior, settings(args), basis=args.basis,
                   since=p["since"].isoformat(), until=p["until"].isoformat(),
                   account={"id": info.get("id"), "name": info.get("name", ""), "currency": info.get("currency")})
+    return rep, info
+
+
+def make_plan(api: MetaAds, rep: dict, info: dict, args, cooldown: int | None = None) -> list[dict]:
+    ids = [a["id"] for a in rep["adsets"]] + [a["id"] for a in rep["ads"]]
+    live = api.objects(info["id"], ids, applier.LIVE_FIELDS)
+    return applier.build_plan(rep, live, currency=info.get("currency") or "KRW",
+                              min_budget=int(info.get("min_daily_budget") or 0), max_changes=args.max_changes,
+                              cooldown_days=applier.COOLDOWN_DAYS if cooldown is None else cooldown)
+
+
+def apply_mode(args) -> str:
+    m = (args.apply_mode or os.environ.get("META_APPLY_MODE", "") or "approve").strip().lower()
+    return m if m in applier.MODES else "approve"
+
+
+def plan_summary(plan: list[dict]) -> str:
+    n = sum(1 for x in plan if not x["skip"])
+    return f"바꿀 것 {n}건 (끄기 {sum(1 for x in plan if not x['skip'] and x['kind'] == 'pause')} · " \
+           f"예산 {sum(1 for x in plan if not x['skip'] and x['kind'] == 'budget')}) · 건너뜀 {len(plan) - n}건"
+
+
+def save_log(done: list[dict], out: Path) -> Path:
+    out.mkdir(parents=True, exist_ok=True)
+    path = out / f"applied-{dt.datetime.now().strftime('%Y%m%d-%H%M%S')}.json"
+    path.write_text(json.dumps(done, ensure_ascii=False, indent=1), encoding="utf-8")
+    return path
+
+
+def cmd_plan(args, do_apply: bool = False) -> int:
+    acct_id = _account_id(args)
+    if not acct_id:
+        return 1
+    mode = apply_mode(args)
+    if do_apply and mode == "off":
+        summary("⛔ 이 계정은 적용 방식이 '제안만(off)'이라 바꾸지 않습니다.")
+        return 1
+    if do_apply and not args.yes:
+        summary("⛔ 실제로 바꾸려면 --yes 를 붙이세요 (사람이 확인했다는 표시). 바뀔 목록만 보려면 plan.")
+        return 1
+    api = MetaAds.from_env()
+    try:
+        rep, info = fetch_report(api, acct_id, args)
+        if rep is None:
+            summary("⚠️ 최근 28일 성과가 없어 적용할 제안이 없습니다. 샌드박스면 `sandbox-test` 를 쓰세요.")
+            return 0
+        plan = make_plan(api, rep, info, args)
+    except MetaAdsError as e:
+        summary(f"❌ 메타 조회 실패 (코드 {e.code}) → {e.hint}")
+        return 1
+    done = applier.execute(api, plan) if do_apply else []
+    rep["plan"], rep["applyMode"], rep["applied"] = plan, mode, do_apply
+    head = f"✅ {'적용 완료' if do_apply else '적용 계획'} ({mode}): {plan_summary(plan)}"
+    if do_apply:
+        fails = sum(1 for x in plan if str(x.get("result", "")).startswith("실패"))
+        head += f" · 적용 {len(done)}건 · 실패 {fails}건"
+    summary(head)
+    if CI:     # 공개 로그 — 개수만. 되돌리기 기록도 남기지 않으니, 되돌릴 일이 생기면 메타 광고 관리자 '기록'에서 확인
+        return 0
+    for x in plan:
+        print("   " + applier.describe(x) + (f" → {x['result']}" if x.get("result") else ""))
+    page, _ = save(rep, Path(args.out))
+    if done:
+        summary(f"   되돌리기 기록: {save_log(done, Path(args.out))} (run.py undo --log 이 파일)")
+    summary(f"   리포트: {page}")
+    return 0
+
+
+def cmd_undo(args) -> int:
+    if not args.log:
+        summary("❌ --log 에 적용 기록 파일(applied-....json)을 넣어 주세요.")
+        return 1
+    log = json.loads(Path(args.log).read_text(encoding="utf-8"))
+    for line in applier.undo(MetaAds.from_env(), log):
+        summary("   " + line)
+    return 0
+
+
+def cmd_sandbox_test(args) -> int:
+    """샌드박스는 성과가 0이라, 가상 성과(demo)를 샌드박스의 같은 이름 광고세트에 붙여 적용 · 되돌리기를 시험."""
+    acct_id = _account_id(args)
+    if not acct_id:
+        return 1
+    api = MetaAds.from_env()
+    daily, recent, prior, _ = demo_data.generate(until=dt.date.today() - dt.timedelta(days=1))
+    rep = analyze(daily, recent, prior, settings(args), basis=args.basis, account={"name": "샌드박스", "demo": True})
+    try:
+        info = api.account(acct_id)
+        mine = {a["name"]: a["id"] for a in api.pages(f"act_{acct_id.removeprefix('act_')}/adsets",
+                                                       {"fields": "id,name", "limit": 200})}
+    except MetaAdsError as e:
+        summary(f"❌ 샌드박스 조회 실패 (코드 {e.code}) → {e.hint}")
+        return 1
+    rep["adsets"] = [{**a, "id": mine[a["name"]]} for a in rep["adsets"] if a["name"] in mine]
+    rep["ads"] = []
+    if not rep["adsets"]:
+        summary("⚠️ 샌드박스에 가상 데이터와 같은 이름의 광고세트가 없습니다 (예: 관심사_2030여성).")
+        return 1
+    try:
+        plan = make_plan(api, rep, info, args, cooldown=0)     # 방금 만든 시험용이라 학습 대기 없이
+        ids = [x["id"] for x in plan]
+        before = api.objects(info["id"], ids, applier.LIVE_FIELDS)
+        done = applier.execute(api, plan)
+        after = api.objects(info["id"], ids, applier.LIVE_FIELDS)
+    except MetaAdsError as e:
+        summary(f"❌ 샌드박스 적용 시험 실패 (코드 {e.code}) → {e.hint}")
+        return 1
+    summary(f"✅ 샌드박스 적용 시험: {plan_summary(plan)} · 적용 {len(done)}건")
+    for x in plan:
+        b, a = before.get(x["id"], {}), after.get(x["id"], {})
+        summary(f"   {x['name']}: 상태 {b.get('status')} → {a.get('status')} · "
+                f"하루 예산 {int(b.get('daily_budget') or 0):,} → {int(a.get('daily_budget') or 0):,}"
+                + (f" ({x['skip']})" if x["skip"] else ""))
+    rep["plan"], rep["applyMode"], rep["applied"] = plan, apply_mode(args), True
+    page, _ = save(rep, Path(args.out))
+    summary(f"   리포트: {page}")
+    if args.keep:
+        summary(f"   되돌리기 기록: {save_log(done, Path(args.out))}")
+        return 0
+    for line in applier.undo(api, done):
+        summary("   " + line)
+    return 0
+
+
+def cmd_report(args) -> int:
+    acct_id = _account_id(args)
+    if not acct_id:
+        return 1
+    api = MetaAds.from_env()
+    try:
+        rep, info = fetch_report(api, acct_id, args)
+    except MetaAdsError as e:
+        summary(f"❌ 메타 성과 조회 실패 (코드 {e.code}) → {e.hint}")
+        return 1
+    if rep is None:
+        summary("⚠️ 최근 28일 성과가 없습니다. 샌드박스(연습용) 계정이면 정상입니다. 리포트 모양은 `demo` 로 확인하세요.")
+        return 0
     if CI:     # 공개 로그 — 개수만. 결과 파일도 올리지 않음 (워크플로에서 업로드 안 함)
         summary(f"✅ 분석 완료: 소재 {len(rep['ads'])}개 · 판정 {rep['byVerdict']} · 지친 소재 {len(rep['fatigue'])}개")
         return 0
@@ -156,7 +296,7 @@ def cmd_report(args) -> int:
 
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description="메타 광고 AI 리포트")
-    ap.add_argument("mode", choices=["demo", "check", "report"])
+    ap.add_argument("mode", choices=["demo", "check", "report", "plan", "apply", "undo", "sandbox-test"])
     ap.add_argument("--account", default="")
     ap.add_argument("--margin", type=float, default=30.0)
     ap.add_argument("--organic", type=float, default=0.0)
@@ -167,8 +307,15 @@ def main(argv=None) -> int:
     ap.add_argument("--basis", choices=["click", "all"], default="click",
                     help="click = 누르고 산 구매만 인정(기본), all = 메타 화면처럼 보기만 한 구매도 포함")
     ap.add_argument("--out", default="metaads-out")
+    ap.add_argument("--yes", action="store_true", help="apply: 사람이 확인했으니 실제로 바꿈")
+    ap.add_argument("--apply-mode", default="", help="off | approve | auto (기본: META_APPLY_MODE 또는 approve)")
+    ap.add_argument("--max-changes", type=int, default=applier.MAX_CHANGES)
+    ap.add_argument("--log", default="", help="undo: 적용 기록 파일")
+    ap.add_argument("--keep", action="store_true", help="sandbox-test: 시험 뒤 되돌리지 않음")
     args = ap.parse_args(argv)
-    return {"demo": cmd_demo, "check": cmd_check, "report": cmd_report}[args.mode](args)
+    return {"demo": cmd_demo, "check": cmd_check, "report": cmd_report, "plan": cmd_plan,
+            "apply": lambda a: cmd_plan(a, do_apply=True), "undo": cmd_undo,
+            "sandbox-test": cmd_sandbox_test}[args.mode](args)
 
 
 if __name__ == "__main__":

@@ -35,6 +35,8 @@ from analyze_meta import analyze, budget_moves, fatigue       # noqa: E402
 from analyze import Item                                       # noqa: E402
 from meta_api import MetaAds, MetaAdsError, normalize, split_windows   # noqa: E402
 from report import build_html, payload, rule_comment          # noqa: E402
+import apply as applier                                        # noqa: E402
+import datetime as dt                                          # noqa: E402
 
 
 class _Resp(io.BytesIO):
@@ -259,6 +261,104 @@ class RunTest(unittest.TestCase):
         fake.window_ad_rows.return_value = []
         with mock.patch.object(run.MetaAds, "from_env", return_value=fake):
             self.assertEqual(run.main(["report", "--account", "1"]), 0)
+
+
+class ApplyTest(unittest.TestCase):
+    NOW = dt.datetime(2026, 12, 13, tzinfo=dt.timezone.utc)
+    OLD = "2026-11-01T00:00:00+0000"
+
+    def live(self, i, budget=10000, status="ACTIVE", updated=None):
+        return {"id": i, "status": status, "effective_status": status, "daily_budget": str(budget) if budget else None,
+                "updated_time": updated or self.OLD}
+
+    def rep(self, *sets, ads=()):
+        return {"adsets": [{"id": i, "name": i, "verdict": v, "realRoas": r} for i, v, r in sets],
+                "ads": [{"id": i, "name": i, "verdict": v, "adgroupId": g} for i, v, g in ads]}
+
+    def test_rules(self):
+        rep = self.rep(("up", "증액", 5), ("down", "감액", 2), ("stop", "중단 검토", 1), ("keep", "유지", 3),
+                       ads=[("a1", "중단 검토", "keep"), ("a2", "중단 검토", "stop")])
+        live = {i: self.live(i) for i in ("up", "down", "stop", "keep", "a1", "a2")}
+        plan = {x["id"]: x for x in applier.build_plan(rep, live, now=self.NOW)}
+        self.assertEqual(plan["up"]["after"]["daily_budget"], 12000)
+        self.assertEqual(plan["down"]["after"]["daily_budget"], 8000)
+        self.assertEqual(plan["stop"]["after"], {"status": "PAUSED"})
+        self.assertEqual(plan["a1"]["after"], {"status": "PAUSED"})
+        self.assertNotIn("keep", plan)
+        self.assertNotIn("a2", plan)          # 세트를 끄면 그 안의 소재는 따로 안 건드림
+
+    def test_safety_skips(self):
+        rep = self.rep(("paused", "감액", 1), ("fresh", "감액", 1), ("cbo", "감액", 1), ("tiny", "감액", 1),
+                       ("gone", "감액", 1))
+        live = {"paused": self.live("paused", status="PAUSED"),
+                "fresh": self.live("fresh", updated="2026-12-12T00:00:00+0000"),
+                "cbo": self.live("cbo", budget=0), "tiny": self.live("tiny", budget=1500)}
+        plan = {x["id"]: x for x in applier.build_plan(rep, live, now=self.NOW, min_budget=1336)}
+        self.assertTrue(all(x["skip"] for x in plan.values()))
+        self.assertIn("켜져 있지 않음", plan["paused"]["skip"])
+        self.assertIn("3일", plan["fresh"]["skip"])
+        self.assertIn("CBO", plan["cbo"]["skip"])
+        self.assertIn("최소", plan["tiny"]["skip"])
+        self.assertIn("찾을 수 없음", plan["gone"]["skip"])
+
+    def test_increase_capped_and_max_changes(self):
+        sets = [(f"u{i}", "증액", 9 - i) for i in range(6)]
+        live = {i: self.live(i, budget=100000) for i, _, _ in sets}
+        plan = applier.build_plan(self.rep(*sets), live, now=self.NOW)
+        ok = [x for x in plan if not x["skip"]]
+        # 전체 60만의 10% = 6만 → +2만짜리 3건만, 수익률 높은 순
+        self.assertEqual([x["id"] for x in ok], ["u0", "u1", "u2"])
+        plan = applier.build_plan(self.rep(*[(f"d{i}", "감액", 1) for i in range(12)]),
+                                  {f"d{i}": self.live(f"d{i}") for i in range(12)}, now=self.NOW, max_changes=10)
+        self.assertEqual(sum(1 for x in plan if not x["skip"]), 10)
+
+    def test_execute_and_undo(self):
+        live = {"up": self.live("up"), "stop": self.live("stop")}
+        plan = applier.build_plan(self.rep(("up", "증액", 5), ("stop", "중단 검토", 1)), live, now=self.NOW)
+        api = mock.MagicMock()
+        api.set_daily_budget.side_effect = [None, MetaAdsError("x", 100)]
+        log = applier.execute(api, plan)
+        self.assertEqual(len(log), 2)
+        api.set_status.assert_called_once_with("stop", "PAUSED")
+        api.set_daily_budget.assert_called_once_with("up", 12000)
+        out = applier.undo(api, log)
+        api.set_status.assert_called_with("stop", "ACTIVE")
+        self.assertEqual(out[0], "되돌림: stop")
+        self.assertIn("되돌리기 실패: up", out[-1])     # 한 건 실패해도 나머지는 되돌림
+        api.set_daily_budget.assert_called_with("up", 10000)
+
+    def test_write_calls_are_post_with_header_token(self):
+        seen = []
+
+        def op(req, timeout=0):
+            seen.append((req.get_method(), req.full_url, req.data))
+            assert req.get_header("Authorization") == "Bearer tok"
+            return _Resp(b'{"success": true}')
+        api = MetaAds("tok", opener=op)
+        api.set_daily_budget("123", 12000)
+        api.set_status("123", "PAUSED")
+        self.assertEqual(seen[0][0], "POST")
+        self.assertIn(b"daily_budget=12000", seen[0][2])
+        self.assertNotIn("tok", seen[0][1] + seen[0][2].decode())
+        with self.assertRaises(MetaAdsError):
+            api.set_status("123", "DELETED")
+
+    def test_apply_needs_yes_and_respects_off(self):
+        fake = mock.MagicMock()
+        with mock.patch.object(run.MetaAds, "from_env", return_value=fake):
+            self.assertEqual(run.main(["apply", "--account", "1"]), 1)
+            self.assertEqual(run.main(["apply", "--account", "1", "--yes", "--apply-mode", "off"]), 1)
+        fake.set_status.assert_not_called()
+        fake.set_daily_budget.assert_not_called()
+
+    def test_plan_page(self):
+        daily, recent, prior, acct = demo.generate()
+        rep = analyze(daily, recent, prior, Settings(), account=acct)
+        live = {a["id"]: self.live(a["id"]) for a in rep["adsets"] + rep["ads"]}
+        rep["plan"], rep["applyMode"] = applier.build_plan(rep, live, now=self.NOW), "approve"
+        page = build_html(rep, ["요약"], False)
+        self.assertIn("적용할 변경", page)
+        self.assertIn("확인 버튼", page)
 
 
 if __name__ == "__main__":

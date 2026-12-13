@@ -13,7 +13,7 @@
 | 권한 | 신청 | 이유 |
 |---|---|---|
 | `ads_read` (고급 액세스) | ✅ 신청 | 광고 성과(비용·노출·클릭·구매·상담 신청 수)를 읽는 데 씀. 이 도구의 핵심 |
-| `ads_management` | ❌ 지금은 안 함 | 이 도구는 광고를 **바꾸지 않고 읽기만** 함 |
+| `ads_management` (고급 액세스) | ✅ 신청 | 제안 적용: 손해 광고세트·소재 끄기, 광고세트 하루 예산 ±20% (`apply.py`). 고객사가 "승인 후 적용" 또는 "자동"을 고른 경우만 |
 | `leads_retrieval` | ❌ 지금은 안 함 | 상담 신청 **건수**는 `ads_read`로 나옴. 신청자 이름·연락처를 가져오는 기능이 생기면 그때 추가 심사 |
 | `business_management` | ❌ 지금은 안 함 | 업체 계정 연결은 비즈니스 관리자 화면에서 사람이 직접 함 |
 | `pages_show_list`, `pages_read_engagement` | ❌ 지금은 안 함 | 페이지 데이터를 쓰지 않음 |
@@ -67,10 +67,11 @@ clicks, purchases and purchase value with 7-day click / 1-day view attribution, 
 counts) for those client ad accounts only. The app turns these numbers into a daily
 performance report for the client: which ads are profitable, which ads show creative
 fatigue (rising frequency and falling CTR), and how budget could be shifted between ad
-sets. Staff review the report and make any change manually in Ads Manager.
+sets. Depending on the mode each client chooses, staff either apply changes manually in
+Ads Manager or approve them in the app (see our ads_management request).
 
-The app is read-only. It does not create, edit, or pause campaigns, and it does not read
-any personal information about people who saw or responded to ads. We need Advanced
+The app does not read any personal information about people who saw or responded to ads.
+We need Advanced
 Access because the ad accounts belong to our clients' own business portfolios, not to the
 business that owns this app.
 ```
@@ -81,15 +82,28 @@ business that owns this app.
 > 비즈니스 관리자에서 유어팀에게 광고 계정 접근(파트너 권한)을 준 경우에만 씁니다.
 > `ads_read`로 그 광고 계정의 광고별 성과(광고비·노출·도달·빈도·링크 클릭·구매 수와 금액·
 > 상담 신청 수)를 읽어, 어떤 광고가 남는지, 어떤 광고가 지쳤는지(빈도↑·클릭률↓), 예산을
-> 어디로 옮기면 좋은지 보고서로 만듭니다. 실제 변경은 직원이 광고 관리자에서 직접 합니다.
-> 읽기 전용이며 광고를 만들거나 바꾸지 않고, 개인정보는 읽지 않습니다. 고객사 소유 계정이라
+> 어디로 옮기면 좋은지 보고서로 만듭니다. 적용은 고객사가 고른 방식대로(직접 / 승인 후 / 자동) 합니다.
+> 개인정보는 읽지 않습니다. 고객사 소유 계정이라
 > 고급 액세스가 필요합니다.
+
+---
+
+### ads_management 칸에 붙여넣기 (English)
+
+```
+We use ads_management only to apply the optimization suggestions from our daily report to client ad accounts that were shared with UR-TEAM through Business Manager partner access. Each client chooses one of three modes: suggestions only (no changes), apply after a UR-TEAM staff member approves, or apply automatically.
+
+The app makes only three kinds of changes: pause an ad set that keeps losing money, pause an ad that keeps losing money, and raise or lower an ad set's daily budget by at most 20% per run. It never creates ads, never edits targeting, bids or creatives, and never turns on anything that was off (except to undo its own change).
+
+Safety rules: only ACTIVE objects are touched; objects changed in the last 3 days are skipped; budgets never go below the account minimum; at most 10 changes per run; the total budget increase is capped. Every change is logged with its previous value and can be undone. The screencast shows these calls on a sandbox ad account, followed by the undo.
+```
 
 ---
 
 ## 4. 심사용 영상
 
-Claude가 만든 90초 영상(`ads_read_screencast.mp4`)을 올립니다. 내용: 앱 목적과 권한 설명 → 실제
+Claude가 만든 100초 영상(`meta_app_review_screencast.mp4`)을 ads_read 칸과 ads_management 칸에 **둘 다** 올립니다
+(성과 읽기 + 실제 적용 장면이 함께 들어 있음). 예전 90초 영상(`ads_read_screencast.mp4`)은 쓰지 않습니다. 내용: 앱 목적과 권한 설명 → 실제
 API 연결 확인 화면 → 성과 보고서 스크롤(영어 자막) → 직원이 광고 관리자에서 직접 고친다는 안내.
 설명란에 "Sandbox ad accounts return no Insights, so the report in the video uses sample data in
 the same format."를 적습니다.
