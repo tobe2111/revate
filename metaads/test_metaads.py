@@ -187,6 +187,56 @@ class AnalyzeTest(unittest.TestCase):
         json.dumps(payload(self.rep), ensure_ascii=False)       # AI 에 보낼 수 있는 형태
 
 
+class LeadTest(unittest.TestCase):
+    def setUp(self):
+        self.s = Settings.from_dict({"margin": 30, "vat": True})
+        self.data = demo.generate()
+
+    def run_with(self, **conf):
+        d, r, p, a = self.data
+        return analyze(d, r, p, Settings.from_dict({"margin": 30, "vat": True, **conf}), account=a)
+
+    def test_lead_actions_parsed(self):
+        r = normalize({"actions": [{"action_type": "lead", "7d_click": "4", "1d_view": "1"},
+                                   {"action_type": "onsite_conversion.lead_grouped", "7d_click": "4"}]})
+        self.assertEqual((r["lead_click"], r["lead_view"], r["conv_click"]), (4, 1, 0))   # 신청을 구매로 세지 않음
+
+    def test_lead_ads_judged_by_cost_per_lead(self):
+        rep = self.run_with()
+        ads = {x["name"]: x for x in rep["ads"]}
+        self.assertEqual(ads["상담폼_무료견적"]["verdict"], "증액")          # 싸게 받는 소재
+        self.assertEqual(ads["상담폼_이벤트경품"]["verdict"], "중단 검토")    # 건당 비용이 평균의 3배
+        self.assertTrue(all(ads[n].get("cpl") for n in ("상담폼_무료견적", "상담폼_시공사례", "상담폼_이벤트경품")))
+        self.assertEqual(rep["leads"]["valueSource"], "implied")
+        self.assertTrue(any(i["type"] == "leads" for i in rep["insights"]))
+
+    def test_guessed_lead_value_not_in_profit(self):
+        rep = self.run_with()
+        t = rep["totals"]
+        self.assertEqual(t["leadProfit"], 0)
+        self.assertAlmostEqual(t["cost"], t["buyCost"] + t["leadCost"], delta=1)   # 반올림
+        buy = [x for x in rep["ads"] if not x.get("isLead")]
+        self.assertAlmostEqual(t["profit"], sum(x["profit"] for x in buy), delta=len(buy))
+
+    def test_known_lead_value(self):
+        rep = self.run_with(leadValue=40000)
+        self.assertEqual(rep["leads"]["valueSource"], "manual")
+        self.assertGreater(rep["totals"]["leadProfit"], 0)
+        self.assertIn("상담폼_시공사례", [x["name"] for x in rep["ads"] if x["verdict"] == "증액"])
+
+    def test_budget_never_crosses_lead_and_purchase(self):
+        rep = self.run_with()
+        kind = {x["name"]: bool(x.get("isLead")) for x in rep["adsets"]}
+        for m in rep["budgetMoves"]:
+            self.assertEqual(kind[m["from"]], kind[m["to"]])
+
+    def test_page_hides_guessed_money(self):
+        rep = self.run_with()
+        page = build_html(rep, rule_comment(rep), False)
+        self.assertIn("건당 비용으로 비교", page)
+        self.assertIn("상담 신청", page)
+
+
 class RunTest(unittest.TestCase):
     def test_demo_writes_files(self):
         with tempfile.TemporaryDirectory() as tmp:

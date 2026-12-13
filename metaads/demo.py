@@ -28,6 +28,13 @@ PROFILES = [
     ("브랜드 알리기", "넓은타겟_전국", "브랜드영상_30초", 40_000, 4_000, 0.010, 0.000, 0.00, False, 0),
 ]
 
+# 상담 신청(잠재 고객 양식) 광고: (캠페인, 광고세트, 광고, 하루 광고비, CPM, 클릭률, 클릭→신청율)
+LEAD_PROFILES = [
+    ("상담 신청 받기", "관심사_인테리어", "상담폼_무료견적", 30_000, 7_000, 0.015, 0.12),
+    ("상담 신청 받기", "관심사_인테리어", "상담폼_시공사례", 25_000, 7_000, 0.014, 0.09),
+    ("상담 신청 받기", "유사타겟_기존고객", "상담폼_이벤트경품", 25_000, 9_000, 0.020, 0.025),
+]
+
 
 def _id(prefix: str, name: str) -> str:
     return prefix + str(sum(map(ord, name)) * 7919)     # 이름으로 정해지는 가짜 번호 (매번 같음)
@@ -58,6 +65,22 @@ def generate(until: dt.date | None = None, days: int = 28, seed: int = 7) -> tup
                 "link_clk": round(clicks), "conv_click": round(buys, 1), "conv_view": round(view_buys, 1),
                 "value_click": round(buys * AOV * rnd.uniform(0.9, 1.1)),
                 "value_view": round(view_buys * AOV * rnd.uniform(0.9, 1.1)),
+                "lead_click": 0, "lead_view": 0,
+            })
+    for camp, adset, ad, budget, cpm, ctr, lead_rate in LEAD_PROFILES:
+        for n in range(days):
+            day = start + dt.timedelta(days=n)
+            spend = budget * rnd.uniform(0.85, 1.1)
+            imp = spend / cpm * 1000
+            clicks = imp * ctr * rnd.uniform(0.9, 1.1)
+            leads = clicks * lead_rate * rnd.uniform(0.7, 1.3)
+            freq = 1.3 + 0.015 * n
+            daily.append({
+                "date": day.isoformat(), "campaign_id": _id("c", camp), "campaign": camp, "objective": "OUTCOME_LEADS",
+                "adset_id": _id("s", adset), "adset": adset, "ad_id": _id("a", ad), "ad": ad,
+                "spend": round(spend), "imp": round(imp), "reach": round(imp / freq), "freq": round(freq, 2),
+                "link_clk": round(clicks), "conv_click": 0, "conv_view": 0, "value_click": 0, "value_view": 0,
+                "lead_click": round(leads), "lead_view": 0,
             })
 
     def window(lo: int, hi: int) -> list[dict]:
@@ -67,8 +90,10 @@ def generate(until: dt.date | None = None, days: int = 28, seed: int = 7) -> tup
         for r in daily:
             if first_day <= r["date"] <= last_day:
                 a = agg.setdefault(r["ad_id"], {**r, "spend": 0, "imp": 0, "link_clk": 0, "conv_click": 0,
-                                               "conv_view": 0, "value_click": 0, "value_view": 0, "freq": 0})
-                for k in ("spend", "imp", "link_clk", "conv_click", "conv_view", "value_click", "value_view"):
+                                               "conv_view": 0, "value_click": 0, "value_view": 0,
+                                               "lead_click": 0, "lead_view": 0, "freq": 0})
+                for k in ("spend", "imp", "link_clk", "conv_click", "conv_view", "value_click", "value_view",
+                          "lead_click", "lead_view"):
                     a[k] += r[k]
                 a["freq"] = max(a["freq"], r["freq"])      # 7일 빈도 ≈ 그 주 가장 높은 날 수준
         for a in agg.values():

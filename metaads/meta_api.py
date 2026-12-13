@@ -25,6 +25,8 @@ BASE = "https://graph.facebook.com"
 
 # 같은 구매가 여러 이름으로 잡히므로 앞에서부터 하나만 씀
 PURCHASE_TYPES = ("omni_purchase", "purchase", "offsite_conversion.fb_pixel_purchase", "onsite_web_purchase")
+# 상담 신청(잠재 고객 양식 · 홈페이지 신청). 'lead' 가 합계라 먼저, 없으면 양식 · 픽셀 각각
+LEAD_TYPES = ("lead", "onsite_conversion.lead_grouped", "offsite_conversion.fb_pixel_lead", "onsite_conversion.lead")
 CLICK_WINDOW = "7d_click"     # 광고를 '누르고' 7일 안에 산 것 — 우리가 인정하는 전환
 VIEW_WINDOW = "1d_view"       # 광고를 '보기만' 하고 하루 안에 산 것 — 메타 기본 집계에 섞여 있음
 INSIGHT_FIELDS = ("campaign_id,campaign_name,adset_id,adset_name,ad_id,ad_name,objective,"
@@ -158,10 +160,10 @@ def _num(v) -> float:
         return 0.0
 
 
-def split_windows(actions: list[dict] | None) -> tuple[float, float]:
-    """구매 항목에서 (클릭 후 7일, 조회 후 1일) 값을 꺼냅니다."""
+def split_windows(actions: list[dict] | None, types: tuple = PURCHASE_TYPES) -> tuple[float, float]:
+    """구매(또는 types) 항목에서 (클릭 후 7일, 조회 후 1일) 값을 꺼냅니다."""
     by = {a.get("action_type"): a for a in actions or []}
-    for t in PURCHASE_TYPES:
+    for t in types:
         if t in by:
             a = by[t]
             click = _num(a.get(CLICK_WINDOW))
@@ -175,6 +177,7 @@ def split_windows(actions: list[dict] | None) -> tuple[float, float]:
 def normalize(r: dict) -> dict:
     conv_c, conv_v = split_windows(r.get("actions"))
     val_c, val_v = split_windows(r.get("action_values"))
+    lead_c, lead_v = split_windows(r.get("actions"), LEAD_TYPES)
     return {
         "date": r.get("date_start", ""),
         "campaign_id": r.get("campaign_id", ""), "campaign": r.get("campaign_name", ""),
@@ -183,4 +186,5 @@ def normalize(r: dict) -> dict:
         "spend": _num(r.get("spend")), "imp": _num(r.get("impressions")), "reach": _num(r.get("reach")),
         "freq": _num(r.get("frequency")), "link_clk": _num(r.get("inline_link_clicks")),
         "conv_click": conv_c, "conv_view": conv_v, "value_click": val_c, "value_view": val_v,
+        "lead_click": lead_c, "lead_view": lead_v,
     }

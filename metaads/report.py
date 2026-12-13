@@ -28,9 +28,11 @@ META_SYSTEM = """당신은 한국 온라인 광고 대행사의 시니어 퍼포
 - 메타는 예산을 한 번에 크게 바꾸면 학습이 다시 시작되므로, 늘리거나 줄일 때 20% 이내로 나눠서 하라고 권합니다.
 - 광고를 직접 바꾸지 않습니다. "~를 추천드립니다", "~를 검토해보세요" 처럼 제안만 합니다.
 - 형식: 인사 없이 바로 본문. 4~6개의 짧은 문단 또는 글머리표. 마지막 줄은 이번 주 가장 중요한 할 일 1가지.
+- '상담신청'이 있으면 그 광고는 구매가 아니라 신청 건수와 신청 1건당 비용(건당 비용)으로 말합니다. 신청 1건 가치가 '추정'이면
+  이익 금액은 말하지 말고, 평균보다 싸게 · 비싸게 받는 소재로 비교합니다. 계약률과 계약 금액을 알려 주면 이익까지 계산할 수 있다고 한 번만 권합니다.
 - '판단방식'이 전환 추적 없음이면 이익·손해를 말하지 말고, 메타 픽셀·전환 API 설정을 권한 뒤 클릭 효율로만 씁니다."""
 
-KEYS = ("name", "adgroup", "cost", "clk", "sales", "metaSales", "profit", "realRoas", "ctr", "verdict", "note")
+KEYS = ("name", "adgroup", "cost", "clk", "sales", "metaSales", "profit", "realRoas", "ctr", "leads", "cpl", "verdict", "note")
 
 
 def payload(rep: dict) -> dict:
@@ -47,6 +49,8 @@ def payload(rep: dict) -> dict:
         "광고세트": [pick(x) for x in rep["adsets"][:10]],
         "소재": [pick(x) for x in rep["ads"][:15]],
         "지친소재": rep["fatigue"],
+        "상담신청": ({**rep["leads"], "신청1건가치": "직접 입력" if rep["leads"]["valueSource"] == "manual" else "추정(평균 신청 단가 기준)"}
+                    if rep.get("leads") else None),
         "예산옮기기": rep["budgetMoves"],
         "알림": rep["insights"],
     }
@@ -64,6 +68,9 @@ def rule_comment(rep: dict) -> list[str]:
             lines.append(f"- 메타 화면 매출 {won(t['metaSales'])} 중 {won(t['viewSales'])}는 '보기만 하고 산' 구매라 빼고 계산했습니다.")
     else:
         lines.append("- 구매 전환이 잡히지 않아 이익을 계산할 수 없습니다. 메타 픽셀·전환 API 설정을 먼저 권합니다.")
+    ld = rep.get("leads")
+    if ld:
+        lines.append(f"- 상담 신청 {round(ld['count']):,}건, 신청 1건당 {won(ld['cpl'])} (신청 광고비 {won(ld['cost'])}).")
     for m in rep["budgetMoves"][:3]:
         lines.append(f"- 예산 옮기기: {m['from']} → {m['to']} 하루 {won(m['perDay'])}.")
     for f in rep["fatigue"][:3]:
@@ -96,26 +103,45 @@ def _note(r: dict) -> str:
     return f"<div class=note>{_e(r['note'])}</div>" if r.get("note") else ""
 
 
-def _table(rows: list[dict], label: str) -> str:
+def _result(r: dict) -> str:
+    if r.get("isLead"):
+        cpl = f"<div class=sub>건당 {won(r['cpl'])}</div>" if r.get("cpl") else ""
+        return f"신청 {round(r.get('leads', 0)):,}건{cpl}"
+    return f"{won(r['sales'])}<div class=sub>메타 표시 {won(r.get('metaSales', r['sales']))}</div>"
+
+
+def _money(r: dict, guessed: bool) -> str:
+    """신청 가치를 추정했으면 신청 광고의 ROAS · 이익은 진짜 돈이 아니라 '—' (판정은 건당 비용 비교로 함)."""
+    if r.get("isLead") and guessed:
+        return "<td class=n>—</td><td class=n>—<div class=sub>건당 비용으로 비교</div></td>"
+    return f"<td class=n>{pct(r['realRoas'])}</td><td class=n>{won(r['profit'])}</td>"
+
+
+def _table(rows: list[dict], label: str, guessed: bool = False) -> str:
     body = "".join(
         f"<tr><td>{_e(r['name'])}<div class=sub>{_e(r.get('adgroup', '')) if r['level'] == 'ad' else _e(r.get('campaign', ''))}</div></td>"
-        f"<td class=n>{won(r['cost'])}</td><td class=n>{r['clk']:,}</td><td class=n>{won(r['sales'])}"
-        f"<div class=sub>메타 표시 {won(r.get('metaSales', r['sales']))}</div></td>"
-        f"<td class=n>{pct(r['realRoas'])}</td><td class=n>{won(r['profit'])}</td>"
+        f"<td class=n>{won(r['cost'])}</td><td class=n>{r['clk']:,}</td><td class=n>{_result(r)}</td>"
+        f"{_money(r, guessed)}"
         f"<td><span class=badge style='background:{BADGE.get(r['verdict'], '#64748b')}'>{_e(r['verdict'])}</span>"
         f"<div class=sub>{_e(r['action'])}</div>{_note(r)}</td></tr>"
         for r in rows)
-    return (f"<table><thead><tr><th>{label}</th><th>광고비</th><th>링크 클릭</th><th>인정 매출</th>"
+    return (f"<table><thead><tr><th>{label}</th><th>광고비</th><th>링크 클릭</th><th>인정 매출 · 신청</th>"
             f"<th>실제 ROAS</th><th>실제 이익</th><th>판정</th></tr></thead><tbody>{body}</tbody></table>")
 
 
 def build_html(rep: dict, comment_lines: list[str], ai_used: bool) -> str:
     t, acct = rep["totals"], rep.get("account") or {}
     demo = "<div class=demo>연습용 가상 데이터입니다. 실제 광고 성과가 아닙니다.</div>" if acct.get("demo") else ""
-    kpis = [("광고비", won(t["cost"]), "부가세 포함" if rep["settings"]["vat"] else ""),
-            ("인정 매출", won(t["sales"]), "광고를 누르고 산 구매"),
-            ("실제 ROAS", pct(t["realRoas"]), f"손익분기 {pct(rep['breakEvenRoas'])}"),
-            ("실제 이익", won(t["profit"]), f"마진 {rep['settings']['margin']:g}% 기준")]
+    ld = rep.get("leads")
+    guessed = bool(ld and ld["valueSource"] != "manual")
+    kpis = [("광고비", won(t["cost"]), "부가세 포함" if rep["settings"]["vat"] else "")]
+    if t.get("buyCost", t["cost"]) > 0:
+        kpis += [("인정 매출", won(t["sales"]), "광고를 누르고 산 구매"),
+                 ("실제 ROAS", pct(t["realRoas"]), f"구매 광고만 · 손익분기 {pct(rep['breakEvenRoas'])}")]
+    if ld:
+        kpis.append(("상담 신청", f"{round(ld['count']):,}건", f"건당 {won(ld['cpl'])}"))
+    kpis.append(("실제 이익", won(t["profit"]),
+                 f"마진 {rep['settings']['margin']:g}% 기준" + (" · 신청 가치 추정이라 신청 광고는 제외" if ld and ld["valueSource"] != "manual" else "")))
     kpi_html = "".join(f"<div class=kpi><div class=k>{a}</div><div class=v>{b}</div><div class=sub>{c}</div></div>"
                        for a, b, c in kpis)
     gap = ""
@@ -146,7 +172,7 @@ th,td{{padding:9px 8px;border-bottom:1px solid #f1f5f9;text-align:left;vertical-
 {demo}<div class=kpis>{kpi_html}</div>{gap}
 <h2>{'AI 코멘트' if ai_used else '요약'}</h2><div class=card>{comment}</div>
 <h2>꼭 볼 것</h2><ul>{ins or '<li>특별한 알림이 없습니다.</li>'}</ul>
-<h2>광고세트 (예산 단위)</h2><div class=scroll>{_table(rep['adsets'], '광고세트')}</div>
-<h2>광고 소재</h2><div class=scroll>{_table(rep['ads'], '소재')}</div>
+<h2>광고세트 (예산 단위)</h2><div class=scroll>{_table(rep['adsets'], '광고세트', guessed)}</div>
+<h2>광고 소재</h2><div class=scroll>{_table(rep['ads'], '소재', guessed)}</div>
 <p class=sub>판정: 실제 ROAS 가 손익분기의 1.3배 이상 증액, 1~1.3배 유지, 0.7~1배 감액, 그 아래 중단 검토. 링크 클릭 {rep['settings']['minClicks']}회 미만은 판단 보류.</p>
 </div></body></html>"""
