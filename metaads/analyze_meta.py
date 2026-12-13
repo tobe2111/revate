@@ -27,6 +27,8 @@ VIEW_SHARE_WARN = 0.3     # 구매 중 '보기만 하고 산 것' 비율이 이 
 # 구매가 목적이 아닌 캠페인 (인지도 · 도달 · 동영상 조회 · 참여) — 구매로 이익을 따지면 늘 '중단'이 나와 판단하지 않음
 NON_SALES = {"OUTCOME_AWARENESS", "BRAND_AWARENESS", "REACH", "VIDEO_VIEWS", "OUTCOME_ENGAGEMENT",
              "POST_ENGAGEMENT", "PAGE_LIKES", "EVENT_RESPONSES"}
+# 상담 신청(잠재 고객)이 목적인 캠페인 — 구매가 아니라 신청 건수 · 신청 1건당 비용으로 판단
+LEAD_OBJECTIVES = {"OUTCOME_LEADS", "LEAD_GENERATION"}
 # 메타는 입찰가보다 예산으로 조절 — 할 일 문구를 메타에 맞게. 예산은 광고세트에, 소재는 비중으로.
 ACTION = {
     "adset": {"증액": "하루 예산 +{p}% (한 번에 20% 이내)", "유지": "지금처럼 유지", "감액": "하루 예산 −{p}%",
@@ -44,17 +46,49 @@ def _item(key: str, name: str, level: str, rows: list[dict], basis: str) -> Item
     it = Item(id=key, name=name, level=level, campaign=rows[0]["campaign"], adgroup=rows[0]["adset"],
               campaign_id=rows[0]["campaign_id"], adgroup_id=rows[0]["adset_id"])
     it.extra["objective"] = rows[0].get("objective", "")
-    view_conv = view_val = 0.0
+    view_conv = view_val = lead_c = lead_v = 0.0
     for r in rows:
         it.cost += r["spend"]; it.imp += r["imp"]; it.clk += r["link_clk"]
         it.conv += r["conv_click"]; it.sales += r["value_click"]
         view_conv += r["conv_view"]; view_val += r["value_view"]
+        lead_c += r.get("lead_click", 0); lead_v += r.get("lead_view", 0)
+    it.extra["leadCount"] = lead_c + (lead_v if basis == "all" else 0)
     if basis == "all":
         it.conv += view_conv; it.sales += view_val
     it.extra.update(metaSales=it.sales + (0 if basis == "all" else view_val),
                     viewSales=view_val, viewConv=view_conv,
                     ctr=round(it.clk / it.imp, 4) if it.imp else 0)
     return it
+
+
+def is_lead(it: Item) -> bool:
+    """상담 신청 광고인지: 캠페인 목적이 '잠재 고객'이거나, 구매는 없고 신청만 있음."""
+    if it.extra.get("objective") in LEAD_OBJECTIVES:
+        return True
+    return it.conv <= 0 and it.sales <= 0 and it.extra.get("leadCount", 0) > 0
+
+
+def apply_leads(ads: list[Item], sets: list[Item], s: Settings) -> dict | None:
+    """신청 광고는 신청 1건을 돈으로 바꿔 이익 판단에 넣음 (네이버 문의 추적과 같은 방식).
+    신청 1건 가치(매출 기준)를 알려 주면 그 값, 모르면 '평균 신청 단가에서 손익분기'가 되는 값 —
+    그러면 평균보다 싸게 받는 소재가 증액, 비싸게 받는 소재가 감액으로 나옴."""
+    lead_ads = [i for i in ads if is_lead(i)]
+    if not lead_ads:
+        return None
+    vat = 1.1 if s.vat else 1.0
+    n_all = sum(i.extra["leadCount"] for i in lead_ads)
+    cost_all = sum(i.cost for i in lead_ads) * vat
+    per_lead, source = float(s.lead_value or 0), "manual"
+    if per_lead <= 0:
+        per_lead = (cost_all / n_all) / (s.margin / 100) if n_all else 0
+        source = "implied"
+    for it in lead_ads + [x for x in sets if is_lead(x)]:
+        n = it.extra["leadCount"]
+        it.conv, it.sales = n, n * per_lead
+        it.extra["leads"] = round(n, 1)
+        it.extra["isLead"] = True
+    return {"count": round(n_all, 1), "cost": round(cost_all), "cpl": round(cost_all / n_all) if n_all else 0,
+            "perLead": round(per_lead), "valueSource": source, "ads": len(lead_ads)}
 
 
 def fatigue(recent: dict | None, prior: dict | None) -> dict | None:
@@ -109,9 +143,15 @@ def analyze(daily: list[dict], recent: list[dict], prior: list[dict], s: Setting
         days_seen.add(r["date"])
     ads = [_item(k, v[0]["ad"], "ad", v, basis) for k, v in by_ad.items()]
     sets = [_item(k, v[0]["adset"], "adset", v, basis) for k, v in by_set.items()]
+    lead_info = apply_leads(ads, sets, s)
     has_conv = any(i.conv > 0 or i.sales > 0 for i in ads)
     for it in ads + sets:
         evaluate(it, s)
+        if it.extra.get("isLead"):
+            n = it.extra["leads"]
+            it.extra["cpl"] = round(it.cost / n) if n else None      # evaluate 뒤라 부가세 포함
+            if lead_info and lead_info["valueSource"] == "implied":
+                it.note = " · ".join(x for x in (it.note, "신청 1건 가치를 몰라 평균 신청 단가와 비교") if x)
     if not has_conv:
         judge_efficiency(ads, s)
         judge_efficiency(sets, s)
@@ -143,14 +183,22 @@ def analyze(daily: list[dict], recent: list[dict], prior: list[dict], s: Setting
         it.action = "같은 메시지, 새 이미지·영상으로 교체"
 
     days = len(days_seen) or 1
-    moves, saved = budget_moves(sets, days, s.step)
+    # 쇼핑(구매) 세트와 상담 신청 세트는 돈의 잣대가 달라(신청 가치는 추정일 수 있음) 같은 종류끼리만 옮김
+    moves, saved = budget_moves([x for x in sets if not x.extra.get("isLead")], days, s.step)
+    m2, s2 = budget_moves([x for x in sets if x.extra.get("isLead")], days, s.step)
+    moves, saved = moves + m2, saved + s2
 
     cost = sum(i.cost for i in ads)
+    # 머리 숫자(ROAS · 이익)는 구매 광고만. 신청 광고는 따로 (신청 가치를 추정했을 땐 이익에 넣지 않음)
+    buy_ads = [i for i in ads if not i.extra.get("isLead")]
+    lead_ads = [i for i in ads if i.extra.get("isLead")]
+    buy_cost = sum(i.cost for i in buy_ads)
     meta_sales = sum(i.extra["metaSales"] for i in ads)
     view_sales = sum(i.extra["viewSales"] for i in ads)
     click_sales = meta_sales - view_sales
-    real = sum(i.real for i in ads)
-    profit = sum(i.profit for i in ads) if has_conv else 0
+    real = sum(i.real for i in buy_ads)
+    profit = sum(i.profit for i in buy_ads) if has_conv else 0
+    lead_profit = sum(i.profit for i in lead_ads) if lead_info and lead_info["valueSource"] == "manual" else 0
     loss_cost = sum(i.cost for i in ads if i.verdict in ("중단 검토", "감액"))
     view_share = view_sales / meta_sales if meta_sales else 0
 
@@ -159,6 +207,15 @@ def analyze(daily: list[dict], recent: list[dict], prior: list[dict], s: Setting
         insights.append({"type": "view", "title": f"메타 매출의 {round(view_share * 100)}%는 '보기만 하고 산' 구매",
                          "detail": "광고를 누르지 않고 보기만 한 뒤 하루 안에 산 구매도 메타는 광고 덕으로 셉니다. "
                                    "광고가 없어도 샀을 사람이 많이 섞여 있을 수 있어, 이 리포트는 '누르고 산' 구매만 인정했습니다."})
+    if lead_info:
+        ranked = sorted((i for i in ads if i.extra.get("isLead") and i.extra.get("cpl")), key=lambda i: i.extra["cpl"])
+        best = f" 가장 싸게 받는 소재는 '{ranked[0].name}'(건당 {ranked[0].extra['cpl']:,}원)" if ranked else ""
+        worst = (f", 가장 비싼 소재는 '{ranked[-1].name}'(건당 {ranked[-1].extra['cpl']:,}원)입니다."
+                 if len(ranked) > 1 else "입니다." if ranked else "")
+        tail = ("" if lead_info["valueSource"] == "manual" else
+                " 신청 1건이 평균 얼마의 매출이 되는지(계약률 × 계약 금액) 알려 주시면 실제 이익까지 계산합니다.")
+        insights.append({"type": "leads", "title": f"상담 신청 {round(lead_info['count']):,}건 · 건당 {lead_info['cpl']:,}원",
+                         "detail": (best + worst + tail).strip()})
     if tired:
         insights.append({"type": "fatigue", "title": f"지친 소재 {len(tired)}개",
                          "detail": "같은 사람에게 너무 자주 보여 클릭률이 떨어졌습니다. 같은 메시지를 새 이미지·영상으로 바꿔 보세요: "
@@ -174,23 +231,29 @@ def analyze(daily: list[dict], recent: list[dict], prior: list[dict], s: Setting
         out = []
         for i in sorted(items, key=lambda x: (VERDICT_ORDER.index(x.verdict), -x.cost)):
             d = i.to_dict()
-            d.update({k: i.extra[k] for k in ("metaSales", "viewSales", "ctr", "fatigue") if k in i.extra})
+            d.update({k: i.extra[k] for k in ("metaSales", "viewSales", "ctr", "fatigue", "isLead") if k in i.extra})
             d["metaSales"] = round(d.get("metaSales", 0))
             d["viewSales"] = round(d.get("viewSales", 0))
             out.append(d)
         return out
 
     by_day: dict[str, dict] = {}
+    lead_ids = {i.id for i in lead_ads}
     for r in daily:
-        d = by_day.setdefault(r["date"], {"date": r["date"], "cost": 0.0, "sales": 0.0, "metaSales": 0.0})
+        d = by_day.setdefault(r["date"], {"date": r["date"], "cost": 0.0, "buyCost": 0.0, "sales": 0.0,
+                                          "metaSales": 0.0, "leads": 0.0})
         d["cost"] += r["spend"]
+        if r["ad_id"] in lead_ids:
+            d["leads"] += r.get("lead_click", 0) + (r.get("lead_view", 0) if basis == "all" else 0)
+            continue
+        d["buyCost"] += r["spend"]
         d["sales"] += r["value_click"] + (r["value_view"] if basis == "all" else 0)
         d["metaSales"] += r["value_click"] + r["value_view"]
     m = s.margin / 100
     daily_out = [{"date": k, "cost": round(v["cost"] * (1.1 if s.vat else 1)), "sales": round(v["sales"]),
-                  "metaSales": round(v["metaSales"]),
+                  "metaSales": round(v["metaSales"]), "leads": round(v["leads"]),
                   "profit": round(v["sales"] * (1 - s.organic / 100) * (1 - s.refund / 100) * m
-                                  - v["cost"] * (1.1 if s.vat else 1)) if has_conv else 0}
+                                  - v["buyCost"] * (1.1 if s.vat else 1)) if has_conv else 0}
                  for k, v in sorted(by_day.items())]
 
     return {
@@ -204,10 +267,12 @@ def analyze(daily: list[dict], recent: list[dict], prior: list[dict], s: Setting
         "breakEvenRoas": round(1 / m, 3),
         "totals": {"cost": round(cost), "imp": round(sum(i.imp for i in ads)), "clk": round(sum(i.clk for i in ads)),
                    "metaSales": round(meta_sales), "clickSales": round(click_sales), "viewSales": round(view_sales),
-                   "sales": round(real), "profit": round(profit),
-                   "metaRoas": round(meta_sales / cost, 3) if cost else 0,
-                   "realRoas": round(real / cost, 3) if cost else 0,
+                   "sales": round(real), "profit": round(profit + lead_profit), "buyCost": round(buy_cost),
+                   "leadCost": round(cost - buy_cost), "leadProfit": round(lead_profit),
+                   "metaRoas": round(meta_sales / buy_cost, 3) if buy_cost else 0,
+                   "realRoas": round(real / buy_cost, 3) if buy_cost else 0,
                    "viewShare": round(view_share, 3)},
+        "leads": lead_info,
         "byVerdict": {v: sum(1 for i in ads if i.verdict == v) for v in VERDICT_ORDER},
         "lossCost": round(loss_cost),
         "saving": round(saved),

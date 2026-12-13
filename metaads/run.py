@@ -4,7 +4,7 @@
   python metaads/run.py check                 토큰 · 광고 계정 연결 점검 (아무것도 바꾸지 않음)
   python metaads/run.py report --account 123  실제 광고 계정 리포트
 
-공통 옵션: --margin 30 (순마진 %) --organic 0 (광고 없이도 샀을 구매 %) --no-vat --basis click|all --out 폴더
+공통 옵션: --margin 30 (순마진 %) --lead-value 0 (상담 신청 1건 가치, 원) --organic 0 (광고 없이도 샀을 구매 %) --no-vat --basis click|all --out 폴더
 환경 변수: META_ACCESS_TOKEN, META_AD_ACCOUNT_ID(=--account), META_APP_SECRET(선택)
 
 GitHub 실행 기록은 공개될 수 있어, CI(GITHUB_ACTIONS)에서는 계정 이름 · 금액을 로그에 쓰지 않고 개수만 적습니다.
@@ -51,7 +51,7 @@ def periods(today: dt.date) -> dict:
 
 def settings(args) -> Settings:
     return Settings.from_dict({"margin": args.margin, "organic": args.organic, "vat": not args.no_vat,
-                               "minClicks": args.min_clicks})
+                               "minClicks": args.min_clicks, "leadValue": args.lead_value})
 
 
 def save(rep: dict, out: Path) -> tuple[Path, bool]:
@@ -161,6 +161,8 @@ def main(argv=None) -> int:
     ap.add_argument("--margin", type=float, default=30.0)
     ap.add_argument("--organic", type=float, default=0.0)
     ap.add_argument("--min-clicks", type=int, default=30)
+    ap.add_argument("--lead-value", type=float, default=0.0,
+                    help="상담 신청 1건이 평균 얼마의 매출이 되는지(원) = 계약률 × 계약 금액. 0 이면 평균 신청 단가와 비교")
     ap.add_argument("--no-vat", action="store_true", help="광고비에 부가세 10%를 더하지 않음")
     ap.add_argument("--basis", choices=["click", "all"], default="click",
                     help="click = 누르고 산 구매만 인정(기본), all = 메타 화면처럼 보기만 한 구매도 포함")
