@@ -1,10 +1,11 @@
-"""메타(페이스북·인스타그램) 광고 API 연결 — 읽기 전용.
+"""메타(페이스북·인스타그램) 광고 API 연결.
 
-광고 설정은 바꾸지 않고, 성과(Insights)만 가져옵니다.
+성과(Insights) 읽기가 기본이고, 쓰기는 두 가지뿐입니다: 켜기/끄기(status)와 광고세트 하루 예산.
+쓰기는 apply.py 의 안전장치를 거쳐서만 부릅니다.
 표준 라이브러리 HTTP 만 씁니다. 테스트에서는 opener 로 가짜 응답을 넣습니다.
 
 필요한 값
-  META_ACCESS_TOKEN   메타 앱의 접속 토큰 (ads_read 권한)
+  META_ACCESS_TOKEN   메타 앱의 접속 토큰 (읽기 ads_read · 적용 ads_management)
   META_APP_SECRET     (선택) 앱 시크릿 — 있으면 요청마다 'appsecret_proof' 서명을 붙여 더 안전하게
   META_API_VERSION    (선택) 기본 v26.0
 """
@@ -82,9 +83,11 @@ class MetaAds:
             p["appsecret_proof"] = hmac.new(self.app_secret.encode(), self.token.encode(), hashlib.sha256).hexdigest()
         return p
 
-    def _open(self, url: str) -> dict:
-        req = urllib.request.Request(url, headers={"Accept": "application/json",
-                                                   "Authorization": f"Bearer {self.token}"})
+    def _open(self, url: str, data: dict | None = None) -> dict:
+        body = urllib.parse.urlencode(data).encode() if data is not None else None
+        req = urllib.request.Request(url, data=body, method="POST" if body is not None else "GET",
+                                     headers={"Accept": "application/json",
+                                              "Authorization": f"Bearer {self.token}"})
         try:
             with (self.opener or urllib.request.urlopen)(req, timeout=90) as r:
                 raw = r.read().decode("utf-8")
@@ -98,10 +101,10 @@ class MetaAds:
             raise MetaAdsError(str(err.get("message", f"HTTP {e.code}"))[:200], int(err.get("code", 0) or 0),
                                int(err.get("error_subcode", 0) or 0), e.code) from None
 
-    def _call(self, url: str) -> dict:
+    def _call(self, url: str, data: dict | None = None) -> dict:
         for attempt in range(self.retries + 1):
             try:
-                res = self._open(url)
+                res = self._open(url, data)
             except MetaAdsError as e:
                 if e.code in RETRY_CODES and attempt < self.retries:
                     self.sleep(min(60, 5 * 2 ** attempt))
@@ -116,6 +119,32 @@ class MetaAds:
     def get(self, path: str, params: dict | None = None) -> dict:
         q = {**(params or {}), **self._auth()}
         return self._call(f"{BASE}/{self.version}/{path.lstrip('/')}?" + urllib.parse.urlencode(q))
+
+    def post(self, path: str, data: dict) -> dict:
+        """쓰기. 토큰은 머리말로, 서명은 본문에."""
+        return self._call(f"{BASE}/{self.version}/{path.lstrip('/')}", {**data, **self._auth()})
+
+    def objects(self, account_id: str, ids: list[str], fields: str) -> dict:
+        """광고세트 · 광고 여러 개의 현재 상태를 한 번에. {id: 객체}
+        (v26 부터 ?ids= 묶음 조회가 막혀, 광고 계정 아래 목록을 id 로 걸러 받음)"""
+        out: dict = {}
+        ids = [str(i) for i in dict.fromkeys(ids) if i]
+        for edge in ("adsets", "ads"):
+            for k in range(0, len(ids), 50):
+                flt = json.dumps([{"field": "id", "operator": "IN", "value": ids[k:k + 50]}])
+                for o in self.pages(f"{account_path(account_id)}/{edge}",
+                                    {"fields": fields, "filtering": flt, "limit": 200}):
+                    out[o["id"]] = o
+        return out
+
+    def set_status(self, obj_id: str, status: str) -> dict:
+        if status not in ("ACTIVE", "PAUSED"):
+            raise MetaAdsError(f"허용하지 않는 상태: {status}")
+        return self.post(obj_id, {"status": status})
+
+    def set_daily_budget(self, adset_id: str, amount: int) -> dict:
+        """하루 예산 (계정 통화의 최소 단위 · 원화는 원 그대로)."""
+        return self.post(adset_id, {"daily_budget": str(int(amount))})
 
     def pages(self, path: str, params: dict | None = None, max_pages: int = 200):
         res = self.get(path, params)
@@ -135,7 +164,7 @@ class MetaAds:
 
     def account(self, account_id: str) -> dict:
         return self.get(account_path(account_id),
-                        {"fields": "id,name,account_status,currency,timezone_name,amount_spent"})
+                        {"fields": "id,name,account_status,currency,timezone_name,amount_spent,min_daily_budget"})
 
     # ───── 성과 ─────
     def _insights(self, account_id: str, params: dict) -> list[dict]:

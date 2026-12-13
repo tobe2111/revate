@@ -26,7 +26,7 @@ META_SYSTEM = """당신은 한국 온라인 광고 대행사의 시니어 퍼포
 - 판단 단위는 광고(소재)와 광고세트입니다. 예산은 광고세트에 걸려 있으니 예산 이야기는 광고세트 이름으로 합니다.
 - 지친 소재(같은 사람에게 너무 자주 보여 클릭률이 떨어진 소재)가 있으면 '같은 메시지, 새 이미지·영상'으로 교체를 권합니다.
 - 메타는 예산을 한 번에 크게 바꾸면 학습이 다시 시작되므로, 늘리거나 줄일 때 20% 이내로 나눠서 하라고 권합니다.
-- 광고를 직접 바꾸지 않습니다. "~를 추천드립니다", "~를 검토해보세요" 처럼 제안만 합니다.
+- 코멘트는 제안으로 씁니다. "~를 추천드립니다", "~를 검토해보세요" 처럼. (실제 적용은 고객사가 고른 방식대로 별도로 합니다)
 - 형식: 인사 없이 바로 본문. 4~6개의 짧은 문단 또는 글머리표. 마지막 줄은 이번 주 가장 중요한 할 일 1가지.
 - '상담신청'이 있으면 그 광고는 구매가 아니라 신청 건수와 신청 1건당 비용(건당 비용)으로 말합니다. 신청 1건 가치가 '추정'이면
   이익 금액은 말하지 말고, 평균보다 싸게 · 비싸게 받는 소재로 비교합니다. 계약률과 계약 금액을 알려 주면 이익까지 계산할 수 있다고 한 번만 권합니다.
@@ -129,6 +129,35 @@ def _table(rows: list[dict], label: str, guessed: bool = False) -> str:
             f"<th>실제 ROAS</th><th>실제 이익</th><th>판정</th></tr></thead><tbody>{body}</tbody></table>")
 
 
+MODE_TEXT = {"approve": "담당자가 확인 버튼을 눌러야 적용", "auto": "매일 자동 적용", "off": "제안만 (적용 안 함)"}
+
+
+def _plan(rep: dict) -> str:
+    plan = rep.get("plan")
+    if plan is None:
+        return ""
+    if not plan:
+        return "<h2>적용할 변경</h2><div class=card>오늘은 바꿀 것이 없습니다.</div>"
+    state = "적용함" if rep.get("applied") else "아직 적용 안 함"
+    rows = []
+    for x in plan:
+        what = "광고세트" if x["level"] == "adset" else "소재"
+        if x["skip"]:
+            change, res = "-", f"<span class=sub>건너뜀: {_e(x['skip'])}</span>"
+        elif x["kind"] == "pause":
+            change, res = "켜짐 → <b>꺼짐</b>", _e(x.get("result", state))
+        else:
+            b, a = x["before"]["daily_budget"], x["after"]["daily_budget"]
+            change, res = f"하루 {b:,} → <b>{a:,}</b>", _e(x.get("result", state))
+        rows.append(f"<tr><td>{_e(x['name'])}<div class=sub>{what}</div></td><td>{_e(x['why'])}</td>"
+                    f"<td class=n>{change}</td><td>{res}</td></tr>")
+    return (f"<h2>적용할 변경 · {_e(MODE_TEXT.get(rep.get('applyMode'), ''))}</h2>"
+            "<div class=scroll><table><thead><tr><th>대상</th><th>이유</th><th>변경</th><th>결과</th></tr></thead>"
+            f"<tbody>{''.join(rows)}</tbody></table></div>"
+            "<p class=sub>안전장치: 켜져 있는 것만 · 최근 3일 안에 바뀐 것은 기다림 · 예산은 한 번에 20% 이내 · "
+            "한 번에 10건까지 · 바꾸기 전 값을 기록해 되돌릴 수 있음.</p>")
+
+
 def build_html(rep: dict, comment_lines: list[str], ai_used: bool) -> str:
     t, acct = rep["totals"], rep.get("account") or {}
     demo = "<div class=demo>연습용 가상 데이터입니다. 실제 광고 성과가 아닙니다.</div>" if acct.get("demo") else ""
@@ -168,10 +197,11 @@ th,td{{padding:9px 8px;border-bottom:1px solid #f1f5f9;text-align:left;vertical-
 .scroll{{overflow-x:auto}}
 </style></head><body><div class=wrap>
 <h1>메타 광고 리포트 · {_e(acct.get('name', ''))}</h1>
-<div class=sub>{_e(rep['period']['since'])} ~ {_e(rep['period']['until'])} ({rep['period']['days']}일) · 광고 설정은 바꾸지 않고 추천만 합니다</div>
+<div class=sub>{_e(rep['period']['since'])} ~ {_e(rep['period']['until'])} ({rep['period']['days']}일) · {'제안 + 적용' if rep.get('plan') is not None else '광고 설정은 바꾸지 않고 추천만 합니다'}</div>
 {demo}<div class=kpis>{kpi_html}</div>{gap}
 <h2>{'AI 코멘트' if ai_used else '요약'}</h2><div class=card>{comment}</div>
 <h2>꼭 볼 것</h2><ul>{ins or '<li>특별한 알림이 없습니다.</li>'}</ul>
+{_plan(rep)}
 <h2>광고세트 (예산 단위)</h2><div class=scroll>{_table(rep['adsets'], '광고세트', guessed)}</div>
 <h2>광고 소재</h2><div class=scroll>{_table(rep['ads'], '소재', guessed)}</div>
 <p class=sub>판정: 실제 ROAS 가 손익분기의 1.3배 이상 증액, 1~1.3배 유지, 0.7~1배 감액, 그 아래 중단 검토. 링크 클릭 {rep['settings']['minClicks']}회 미만은 판단 보류.</p>

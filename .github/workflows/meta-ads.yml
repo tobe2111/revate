@@ -5,11 +5,15 @@ on:
   workflow_dispatch:
     inputs:
       mode:
-        description: "demo = 가상 데이터로 리포트 미리보기 / check = 메타 토큰·광고 계정 점검 / report = 실제 계정 분석(공개 로그라 개수만)"
+        description: "demo = 가상 리포트 / check = 연결 점검 / report = 실제 분석 / plan = 바뀔 것 미리보기 / apply = 실제 적용(아래 확인 칸 필요) / sandbox-test = 연습용 계정 적용·되돌리기 시험"
         required: true
         default: demo
         type: choice
-        options: [demo, check, report]
+        options: [demo, check, report, plan, apply, sandbox-test]
+      confirm:
+        description: "apply 일 때만: 정말 바꾸려면 '적용' 이라고 입력 (담당자 승인 버튼)"
+        required: false
+        default: ""
       margin:
         description: "순마진 % (판매가에서 원가·배송·수수료 빼고 남는 비율)"
         required: false
@@ -46,7 +50,15 @@ jobs:
           AI_MODEL: ${{ vars.AI_MODEL }}
           MARGIN: ${{ inputs.margin }}
           MODE: ${{ inputs.mode }}
-        run: python metaads/run.py "$MODE" --margin "${MARGIN:-30}" --out metaads-out
+          CONFIRM: ${{ inputs.confirm }}
+          META_APPLY_MODE: ${{ vars.META_APPLY_MODE || 'approve' }}
+        run: |
+          EXTRA=""
+          if [ "$MODE" = "apply" ]; then
+            if [ "$CONFIRM" != "적용" ]; then echo "확인 칸에 '적용' 이라고 넣어야 바뀝니다. 아무것도 바꾸지 않았습니다."; exit 1; fi
+            EXTRA="--yes"
+          fi
+          python metaads/run.py "$MODE" --margin "${MARGIN:-30}" --out metaads-out $EXTRA
       # 가상 데이터 리포트만 내려받을 수 있게 올림 (실제 계정 결과는 공개 저장소라 올리지 않음)
       - name: 가상 리포트 올리기
         if: inputs.mode == 'demo'
