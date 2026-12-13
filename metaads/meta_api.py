@@ -75,13 +75,16 @@ class MetaAds:
 
     # ───── 기본 호출 ─────
     def _auth(self) -> dict:
-        p = {"access_token": self.token}
+        """토큰은 주소가 아니라 머리말(Authorization)로 보냄 — 주소는 로그 · 오류 메시지에 남기 쉬워서.
+        여기엔 서명(appsecret_proof)만."""
+        p = {}
         if self.app_secret:
             p["appsecret_proof"] = hmac.new(self.app_secret.encode(), self.token.encode(), hashlib.sha256).hexdigest()
         return p
 
     def _open(self, url: str) -> dict:
-        req = urllib.request.Request(url, headers={"Accept": "application/json"})
+        req = urllib.request.Request(url, headers={"Accept": "application/json",
+                                                   "Authorization": f"Bearer {self.token}"})
         try:
             with (self.opener or urllib.request.urlopen)(req, timeout=90) as r:
                 raw = r.read().decode("utf-8")
@@ -121,7 +124,7 @@ class MetaAds:
             nxt = (res.get("paging") or {}).get("next")
             if not nxt:
                 return
-            res = self._call(nxt)     # 다음 쪽 주소에는 토큰이 이미 들어 있음
+            res = self._call(nxt)     # 다음 쪽도 머리말로 토큰을 보냄
 
     # ───── 계정 ─────
     def me(self) -> dict:

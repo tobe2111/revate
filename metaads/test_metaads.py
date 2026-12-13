@@ -50,6 +50,7 @@ def opener_of(*responses, seen=None):
     queue = list(responses)
 
     def op(req, timeout=0):
+        assert req.get_header("Authorization", "").startswith("Bearer ")
         if seen is not None:
             seen.append(req.full_url)
         r = queue.pop(0)
@@ -91,6 +92,7 @@ class ApiTest(unittest.TestCase):
         rows = api.daily_ad_rows("1", "2026-11-01", "2026-11-28")
         self.assertEqual([r["ad_id"] for r in rows], ["1", "2"])
         q = urllib.parse.parse_qs(urllib.parse.urlparse(seen[0]).query)
+        self.assertNotIn("access_token", q)          # 토큰은 주소에 넣지 않음
         self.assertIn("/act_1/insights", seen[0])
         self.assertEqual(q["level"], ["ad"])
         self.assertIn("appsecret_proof", q)
