@@ -1,24 +1,36 @@
-name: 메타 상담 신청자 확인 (개수만)
+name: 메타 상담 신청자 → 광고주별 구글 시트
 
-# 잠재고객 양식 광고의 신청자를 메타에서 읽어 '몇 명' 인지만 적습니다.
-# 공개 저장소라 이름 · 연락처는 실행 기록 · 결과 파일에 남기지 않습니다.
-# 연락처를 받을 곳(메일 · 시트 등)이 정해지면 그쪽으로 보내는 단계를 붙입니다.
+# 잠재고객 양식 광고의 신청자를 메타에서 읽어 광고주별 구글 시트에 쌓습니다 (metaads/LEADS.md).
+# 공개 저장소라 실행 기록에는 개수만 적고, 이름 · 연락처는 시트에만 남습니다.
+# 매시간 자동 실행은 저장소 변수 META_LEADS_AUTO=1 일 때만 돕니다 (메타 leads_retrieval 승인 뒤 켜기).
 on:
+  schedule:
+    - cron: "17 * * * *"
   workflow_dispatch:
     inputs:
+      to:
+        description: "sheet = 광고주 시트에 넣기 / count = 개수만 확인"
+        required: true
+        default: sheet
+        type: choice
+        options: [sheet, count]
       hours:
-        description: "최근 몇 시간 신청자"
+        description: "최근 몇 시간 신청자 (시트가 같은 신청은 걸러 줌)"
         required: false
-        default: "24"
+        default: "48"
 
 permissions:
   contents: read
 
+concurrency:
+  group: meta-leads
+  cancel-in-progress: false
+
 jobs:
   run:
-    if: github.repository == 'tobe2111/revate'
+    if: github.repository == 'tobe2111/revate' && (github.event_name == 'workflow_dispatch' || vars.META_LEADS_AUTO == '1')
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
         with:
@@ -31,5 +43,8 @@ jobs:
           META_ACCESS_TOKEN: ${{ secrets.META_ACCESS_TOKEN }}
           META_APP_SECRET: ${{ secrets.META_APP_SECRET }}
           META_AD_ACCOUNT_ID: ${{ secrets.META_AD_ACCOUNT_ID }}
-          HOURS: ${{ inputs.hours }}
-        run: python metaads/leads.py --hours "${HOURS:-24}" --to count
+          LEADS_SHEET_URL: ${{ secrets.LEADS_SHEET_URL }}
+          LEADS_SHEET_TOKEN: ${{ secrets.LEADS_SHEET_TOKEN }}
+          TO: ${{ inputs.to || 'sheet' }}
+          HOURS: ${{ inputs.hours || '48' }}
+        run: python metaads/leads.py --to "$TO" --hours "$HOURS"

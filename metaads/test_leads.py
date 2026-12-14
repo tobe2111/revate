@@ -133,14 +133,74 @@ class RunTest(unittest.TestCase):
         self.assertNotIn("김민수", text)
 
     def test_unknown_destination(self):
-        code, text, _ = self.run_cmd(to="sheet")
+        code, text, _ = self.run_cmd(to="mail")
         self.assertEqual(code, 1)
-        self.assertIn("아직 없습니다", text)
+        self.assertIn("없습니다", text)
 
     def test_permission_error_hint(self):
         code, text, _ = self.run_cmd(INSIGHTS, (403, {"error": {"code": 200, "message": "Requires leads_retrieval permission"}}))
         self.assertEqual(code, 1)
         self.assertIn("잠재 고객 액세스", text)
+
+
+class FormatTest(unittest.TestCase):
+    def test_phone_and_time(self):
+        self.assertEqual(L.kr_phone("+821012345678"), "010-1234-5678")
+        self.assertEqual(L.kr_phone("010 123 4567"), "010-123-4567")
+        self.assertEqual(L.kr_phone("+82 2-123-4567"), "02-123-4567")
+        self.assertEqual(L.kr_phone("+1 415 555 0100"), "+1 415 555 0100")
+        self.assertEqual(L.kst("2026-12-14T09:10:00+0000"), "2026-12-14 18:10")
+        row = L.sheet_row(L.normalize(LEADS["data"][0]))
+        self.assertEqual((row["phone"], row["answers"]), ("010-1234-5678", "희망_시간: 오후"))
+
+
+def fake_sheet(*responses, seen):
+    queue = list(responses)
+
+    def op(req, timeout=0):
+        u = urllib.parse.urlparse(req.full_url)
+        q = urllib.parse.parse_qs(u.query)
+        seen.append((q["action"][0], q["token"][0], json.loads(req.data) if req.data else None))
+        return _Resp(json.dumps(queue.pop(0)).encode())
+    return L.Sheet("https://script.google.com/macros/s/x/exec", "tok", opener=op, sleep=lambda s: None)
+
+
+class SheetTest(unittest.TestCase):
+    def run_sheet(self, sheet_responses, meta_responses, account=""):
+        out, seen_s, seen_m = io.StringIO(), [], []
+        sheet = fake_sheet(*sheet_responses, seen=seen_s)
+        with tempfile.TemporaryDirectory() as t, mock.patch.object(L, "CI", True), mock.patch("sys.stdout", out):
+            code = L.cmd_leads(args(Path(t), to="sheet", account=account), api=fake_api(*meta_responses, seen=seen_m),
+                               now=NOW, sheet=sheet)
+        return code, out.getvalue(), seen_s, seen_m
+
+    def test_accounts_from_sheet_and_append(self):
+        code, text, seen_s, seen_m = self.run_sheet(
+            [{"ok": True, "accounts": ["123", "456"]}, {"ok": True, "added": 2, "skipped": 0}],
+            [INSIGHTS, LEADS, {"data": []}])
+        self.assertEqual(code, 0)
+        self.assertEqual([a for a, _, _ in seen_s], ["accounts", "append"])     # 신청 없는 계정은 시트 안 부름
+        body = seen_s[1][2]
+        self.assertEqual(body["account"], "123")
+        self.assertEqual([x["id"] for x in body["leads"]], ["L2", "L1"])
+        self.assertEqual(body["leads"][1]["phone"], "010-1234-5678")
+        self.assertEqual([p for _, p, _ in seen_m], ["act_123/insights", "A1/leads", "act_456/insights"])
+        self.assertIn("새로 2명", text)
+        for secret in ("김민수", "5678", "example.com", "123", "456", "tok"):
+            self.assertNotIn(secret, text)                                     # 공개 기록엔 개수만
+
+    def test_sheet_error_reported(self):
+        code, text, _, _ = self.run_sheet([{"ok": False, "error": "광고주 탭에 없는 광고 계정"}],
+                                          [INSIGHTS, LEADS], account="123")
+        self.assertEqual(code, 1)
+        self.assertIn("광고주 탭에 없는", text)
+
+    def test_missing_sheet_settings(self):
+        out = io.StringIO()
+        with tempfile.TemporaryDirectory() as t, mock.patch("sys.stdout", out):
+            code = L.cmd_leads(args(Path(t), to="sheet"), api=fake_api(seen=[]), now=NOW)
+        self.assertEqual(code, 1)
+        self.assertIn("LEADS_SHEET_URL", out.getvalue())
 
 
 if __name__ == "__main__":
