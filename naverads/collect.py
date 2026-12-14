@@ -1135,6 +1135,7 @@ def soft_history(api, cid, items, since: dt.date, conv, diagnostics: list[str]) 
             it.extra["histSales"] = to_num(v.get("convAmt")) * scale
             it.extra["histRank"] = to_num(v.get("avgRnk"))
             it.extra["histCost"] = to_num(v.get("salesAmt"))
+            it.extra["histImp"] = to_num(v.get("impCnt"))
 
 
 def build_report(api: NaverAds, client: dict, s: Settings, today: dt.date, *,
