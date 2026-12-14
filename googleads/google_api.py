@@ -4,7 +4,8 @@
 운영사가 화면에서 '전 → 후'를 보고 확인을 누를 때만 바뀝니다 (website: cloudflare/src/googleAds.js).
 
 필요한 값 (환경 변수)
-  GOOGLE_ADS_DEVELOPER_TOKEN    구글 광고 관리자 계정 → 도구 → API 센터의 개발자 토큰
+  GOOGLE_ADS_DEVELOPER_TOKEN    (선택) 예전 개발자 토큰. 구글이 2026-09-09 에 없앴으므로 비워 둬도 됩니다.
+                                지금은 OAuth 클라이언트를 만든 '구글 클라우드 프로젝트'의 접근 단계로 허락합니다.
   GOOGLE_ADS_CLIENT_ID          구글 클라우드 → OAuth 클라이언트 ID
   GOOGLE_ADS_CLIENT_SECRET      위 클라이언트의 보안 비밀
   GOOGLE_ADS_REFRESH_TOKEN      관리자 계정으로 한 번 로그인해 받은 갱신 토큰
@@ -30,7 +31,8 @@ MICROS = 1_000_000
 
 # 구글이 돌려주는 오류 이름 → 사람이 할 일
 HINTS = {
-    "DEVELOPER_TOKEN_NOT_APPROVED": "개발자 토큰이 아직 '테스트 계정 전용'입니다. 구글 승인(기본 접근)이 나기 전에는 테스트 계정만 볼 수 있습니다.",
+    "CLOUD_PROJECT_NOT_APPROVED_FOR_PRODUCTION": "구글 클라우드 프로젝트가 아직 '테스트' 단계입니다. 클라우드 콘솔 → Google Ads API 개요 → 접근 단계 올리기에서 'Explorer' 를 신청해 주세요.",
+    "DEVELOPER_TOKEN_NOT_APPROVED": "구글 클라우드 프로젝트가 아직 '테스트' 단계입니다. 클라우드 콘솔 → Google Ads API 개요에서 'Explorer' 접근을 신청해 주세요.",
     "DEVELOPER_TOKEN_PROHIBITED": "이 개발자 토큰은 이 구글 클라우드 프로젝트에서 쓸 수 없습니다. 토큰을 받은 관리자 계정과 OAuth 프로젝트를 확인해 주세요.",
     "USER_PERMISSION_DENIED": "로그인한 구글 계정에 이 광고 계정 권한이 없습니다. GOOGLE_ADS_LOGIN_CUSTOMER_ID(관리자 계정 번호)와 연결 상태를 확인해 주세요.",
     "CUSTOMER_NOT_ENABLED": "이 광고 계정은 사용 중지 상태이거나 아직 결제 설정이 끝나지 않았습니다.",
@@ -112,7 +114,7 @@ class GoogleAds:
                    g("GOOGLE_ADS_REFRESH_TOKEN"), g("GOOGLE_ADS_LOGIN_CUSTOMER_ID"))
 
     def missing(self) -> list[str]:
-        names = {"GOOGLE_ADS_DEVELOPER_TOKEN": self.developer_token, "GOOGLE_ADS_CLIENT_ID": self.client_id,
+        names = {"GOOGLE_ADS_CLIENT_ID": self.client_id,
                  "GOOGLE_ADS_CLIENT_SECRET": self.client_secret, "GOOGLE_ADS_REFRESH_TOKEN": self.refresh_token}
         return [k for k, v in names.items() if not v]
 
@@ -155,8 +157,10 @@ class GoogleAds:
         return {}
 
     def _headers(self) -> dict:
-        h = {"Authorization": f"Bearer {self.access_token()}", "developer-token": self.developer_token,
+        h = {"Authorization": f"Bearer {self.access_token()}",
              "Content-Type": "application/json", "User-Agent": "ads-report-bot"}
+        if self.developer_token:        # 2026-09 이후 구글은 이 값을 보지 않음. 넣었으면 보내기만 함
+            h["developer-token"] = self.developer_token
         if self.login_customer_id:
             h["login-customer-id"] = self.login_customer_id
         return h

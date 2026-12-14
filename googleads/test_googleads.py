@@ -157,6 +157,24 @@ class ApiTest(unittest.TestCase):
         self.assertEqual(cm.exception.code, "DEVELOPER_TOKEN_NOT_APPROVED")
         self.assertIn("테스트", cm.exception.hint)
 
+    def test_no_developer_token_needed(self):
+        # 구글이 2026-09-09 에 개발자 토큰을 없앴다: 비어 있어도 준비된 것으로 보고, 머리글에도 싣지 않는다
+        calls = []
+        api = gapi.GoogleAds("", "cid", "sec", "ref", opener=self.opener([{"access_token": "at"}, {"resourceNames": []}], calls))
+        self.assertEqual(api.missing(), [])
+        api.accessible()
+        self.assertIsNone(calls[1].get_header("Developer-token"))
+        self.assertEqual(gapi.GoogleAds("", "", "", "").missing(),
+                         ["GOOGLE_ADS_CLIENT_ID", "GOOGLE_ADS_CLIENT_SECRET", "GOOGLE_ADS_REFRESH_TOKEN"])
+
+    def test_cloud_project_not_approved_hint(self):
+        body = json.dumps({"error": {"code": 403, "message": "x", "details": [{"errors": [{"errorCode": {"authorizationError": "CLOUD_PROJECT_NOT_APPROVED_FOR_PRODUCTION"}, "message": "m"}]}]}}).encode()
+        err = urllib.error.HTTPError("u", 403, "x", {}, io.BytesIO(body))
+        api = gapi.GoogleAds("", "cid", "sec", "ref", opener=self.opener([{"access_token": "at"}, err], []))
+        with self.assertRaises(gapi.GoogleAdsError) as cm:
+            api.accessible()
+        self.assertIn("Explorer", cm.exception.hint)
+
     def test_expired_refresh_token(self):
         body = json.dumps({"error": "invalid_grant", "error_description": "expired"}).encode()
         err = urllib.error.HTTPError("u", 400, "x", {}, io.BytesIO(body))
