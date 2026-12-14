@@ -235,6 +235,10 @@ def lag_factor(daily: list[dict], lag: int = LAG_DAYS) -> dict:
 TRACK_DAYS = 4            # 전환 추적 고장 의심: 최근 이만큼의 클릭당 매출을 평소와 견줌
 TRACK_MIN_CLICKS = 150    # 최근 클릭이 이보다 적으면 판단하지 않음
 TRACK_DROP = 0.2          # 평소의 20% 아래로 떨어지면 고장 의심
+QS_LOW = 4                # 품질 점수(1~10)가 이 이하면 '낮음'
+QS_PARTS_KO = {"ctr": "예상 클릭률", "ad": "광고 관련성", "lp": "방문 페이지 경험"}
+QS_FIX = {"ctr": "광고 제목에 검색어를 넣고 혜택 · 가격을 앞에", "ad": "이 키워드만 모은 광고그룹을 따로 만들어 문구를 맞춤",
+          "lp": "연결 페이지를 그 상품으로 바로 열리게 하고 모바일 속도를 확인"}
 GROW_OPS = {"bid_up", "budget_up", "troas_down", "add_keyword"}
 CUT_OPS = {"bid_down", "pause", "negative", "budget_down", "troas_up", "schedule_down", "budget_move", "device_down", "negative_word", "ad_pause"}
 
@@ -275,6 +279,20 @@ def find_alerts(daily: list[dict]) -> list[dict]:
                     "title": "어제 광고가 한 번도 클릭되지 않았습니다",
                     "detail": "결제 수단 문제, 광고 검토 거절, 캠페인 일시중지 중 하나일 가능성이 큽니다. 구글 광고 화면의 알림을 확인해 주세요."})
     return out
+
+
+def low_quality(keywords: list[dict]) -> list[dict]:
+    """품질 점수가 낮은 키워드 (광고비 큰 순). 품질 점수가 낮으면 같은 자리에 더 비싼 클릭값을 냄.
+    각 줄: {name, campaign, adgroup, qs, cost, weak: ["ctr"|"ad"|"lp", ...]}"""
+    out = []
+    for k in keywords:
+        qs = k.get("qs") or 0
+        if not (0 < qs <= QS_LOW) or k["cost"] <= 0:
+            continue
+        weak = [p for p, v in (k.get("qsParts") or {}).items() if v == "BELOW_AVERAGE"]
+        out.append({"name": k["text"], "campaign": k.get("campaign", ""), "adgroup": k.get("adgroup", ""),
+                    "qs": round(qs), "cost": round(k["cost"]), "weak": weak})
+    return sorted(out, key=lambda x: -x["cost"])
 
 
 def exhaust_hour(rows: list[dict]) -> int | None:
@@ -463,8 +481,11 @@ def analyze(campaigns: list[dict], keywords: list[dict], terms: list[dict], dail
             if vpc and after > vpc:
                 after = math.floor(vpc / 10) * 10
             if after > k["bid"]:
+                qs = k.get("qs") or 0
+                qs_note = (f". 품질 점수 {round(qs)}점이라, 올리기 전에 광고 문구 · 연결 페이지를 손보면 같은 자리를 더 싸게 삼"
+                           if 0 < qs <= QS_LOW else "")
                 propose("bid_up", it.name, target, round(k["bid"]), round(after),
-                        f"실제 ROAS {measured(it) * 100:.0f}%, 손익분기의 {it.real_roas / it.be:.1f}배" + shrunk(it) + ". 노출을 더 사도 남음",
+                        f"실제 ROAS {measured(it) * 100:.0f}%, 손익분기의 {it.real_roas / it.be:.1f}배" + shrunk(it) + ". 노출을 더 사도 남음" + qs_note,
                         level="keyword", campaign=it.campaign, adgroup=it.adgroup, per_day=per_day, verdict=it.verdict, key=f"{it.id}:bid_up")
 
     # ── 2. 검색어: 돈만 쓰고 안 팔린 검색어를 제외 키워드로 ──
@@ -832,6 +853,15 @@ def analyze(campaigns: list[dict], keywords: list[dict], terms: list[dict], dail
         lines = ", ".join(f"{OPS[op]} {record[op]['worse']}/{record[op]['n']}건" for op in sorted(careful))
         insights.append({"type": "learned", "title": "지난 적용 성적을 반영했습니다",
                          "detail": f"이 계정에서 자주 나빠진 종류({lines} 나빠짐)는 이번 제안의 바꾸는 폭을 절반으로 줄였습니다."})
+    lowq = low_quality(keywords)
+    if lowq:
+        cnt = {p: sum(1 for x in lowq if p in x["weak"]) for p in QS_PARTS_KO}
+        top = max(cnt, key=cnt.get) if any(cnt.values()) else ""
+        parts = " · ".join(f"{QS_PARTS_KO[p]} 낮음 {n}개" for p, n in cnt.items() if n)
+        insights.append({"type": "quality", "title": f"품질 점수가 낮은 키워드 {len(lowq)}개 (광고비 {sum(x['cost'] for x in lowq):,}원)",
+                         "detail": "품질 점수(1~10)가 낮으면 같은 자리에 더 비싼 클릭값을 냅니다. "
+                                   + (f"{parts}. 가장 많은 원인부터: {QS_FIX[top]}. " if top else "")
+                                   + "광고비 큰 순: " + ", ".join(f"{x['name']}({x['qs']}점)" for x in lowq[:5])})
     if track["suspect"]:
         insights.insert(0, {"type": "tracking_drop", "title": "구매가 갑자기 거의 잡히지 않습니다. 구매 추적을 먼저 확인해 주세요",
                             "detail": f"{track['since']} 부터 최근 {TRACK_DAYS}일 클릭은 {track['recentClicks']:,}번으로 평소대로인데, 클릭당 매출이 평소의 "
@@ -899,6 +929,7 @@ def analyze(campaigns: list[dict], keywords: list[dict], terms: list[dict], dail
         "tracking": track,
         "held": len(held),
         "alerts": alerts,
+        "lowQuality": lowq[:30],
         "heldGrow": len(paused_grow),
         "exhausted": exhausted,
         "marginApplied": margined,

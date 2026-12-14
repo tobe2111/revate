@@ -41,6 +41,10 @@ KEYWORDS = [
     ("105", "특가", "텀블러 특가", "PHRASE", 0, 1.0, 1.0),
 ]
 
+# 품질 점수가 낮은 키워드 (키워드: (점수, 낮은 부분)). 나머지는 7점 · 모두 보통
+LOW_QS = {"텀블러 추천": (3, ("ctr", "ad")), "머그컵": (4, ("lp",)), "스텐 텀블러 대용량": (4, ("ad",))}
+QS_FIELD = {"ctr": "ctr", "ad": "ad", "lp": "lp"}
+
 # 실제로 친 검색어 (캠페인, 광고그룹, 검색어, 28일 클릭, 구매 수)
 TERMS = [
     ("102", "텀블러", "텀블러 무료 나눔", 48, 0),
@@ -97,7 +101,9 @@ def generate(until: dt.date | None = None, days: int = 28, seed: int = 11) -> di
         val = buys * AOV
         keywords.append({"campaignId": cid, "campaign": c["name"], "adgroupId": gid, "adgroup": grp, "criterionId": crit,
                          "text": text, "match": match, "status": "ENABLED", "bid": float(bid or 0), "ownBid": bool(bid),
-                         "qs": 7.0, "cost": round(cost), "imp": round(clk * 18), "clk": round(clk),
+                         "qs": float(LOW_QS.get(text, (7,))[0]),
+                         "qsParts": {p: ("BELOW_AVERAGE" if p in LOW_QS.get(text, (7, ()))[1] else "AVERAGE") for p in QS_FIELD},
+                         "cost": round(cost), "imp": round(clk * 18), "clk": round(clk),
                          "conv": round(buys * 1.3, 1), "sales": round(val)})
         purchase_k[f"{gid}~{crit}"] = {"conv": round(buys, 1), "sales": round(val)}
 
