@@ -97,6 +97,7 @@ def cmd_check(args) -> int:
     except MetaAdsError as e:
         summary(f"❌ 토큰 확인 실패 (코드 {e.code}) → {e.hint}")
         return 1
+    accts: list[dict] = []
     try:
         accts = api.ad_accounts()
         summary(f"✅ 이 토큰으로 볼 수 있는 광고 계정: {len(accts)}개")
@@ -106,9 +107,17 @@ def cmd_check(args) -> int:
         ok = False
         summary(f"⚠️ 광고 계정 목록 실패 (코드 {e.code}) → {e.hint}")
     acct_id = args.account or os.environ.get("META_AD_ACCOUNT_ID", "").strip()
+    visible = [a for a in accts if a.get("id")]
+    if acct_id and visible and not any(_same_account(a["id"], acct_id) for a in visible):
+        summary("⚠️ 넣어 둔 광고 계정 번호(META_AD_ACCOUNT_ID)는 이 토큰으로 볼 수 없는 계정입니다. "
+                "대신 이 토큰으로 보이는 첫 광고 계정으로 점검합니다. (번호를 바꾸려면 시크릿을 고쳐 주세요)")
+        acct_id = _pick_account(visible)
+    elif not acct_id and visible:
+        summary("⚠️ 광고 계정 번호(META_AD_ACCOUNT_ID)가 없어, 이 토큰으로 보이는 첫 광고 계정으로 점검합니다.")
+        acct_id = _pick_account(visible)
     if not acct_id:
         summary("⚠️ 점검할 광고 계정 번호(META_AD_ACCOUNT_ID)가 없습니다. 넣으면 성과 조회까지 확인합니다.")
-        check_pages(api, "")
+        check_pages(api, "", visible)
         return 0 if ok else 1
     try:
         info = api.account(acct_id)
@@ -124,7 +133,7 @@ def cmd_check(args) -> int:
     except MetaAdsError as e:
         ok = False
         summary(f"❌ 광고 계정 확인 실패 (코드 {e.code}) → {e.hint}")
-    check_pages(api, acct_id)
+    check_pages(api, acct_id, visible)
     try:
         from ai import ai_ready
         summary("✅ AI 연결 설정 있음" if ai_ready() else "⚠️ AI 연결 설정이 없어 기본 요약으로 나갑니다 (선택 사항).")
@@ -133,18 +142,37 @@ def cmd_check(args) -> int:
     return 0 if ok else 1
 
 
-def check_pages(api: MetaAds, acct_id: str) -> None:
+def _same_account(a: str, b: str) -> bool:
+    return str(a).removeprefix("act_") == str(b).strip().removeprefix("act_")
+
+
+def _pick_account(accts: list[dict]) -> str:
+    """사용 중(상태 1)인 계정을 먼저, 없으면 첫 계정."""
+    live = [a for a in accts if a.get("account_status") == 1]
+    return (live or accts)[0]["id"]
+
+
+def check_pages(api: MetaAds, acct_id: str, accts: list[dict] | None = None) -> None:
     """광고하는 페이지 표시용 권한 점검 (pages_show_list · pages_read_engagement). 실패해도 경고만."""
     try:
         mine = api.managed_pages()
         summary(f"✅ 직원 토큰으로 맡은 페이지: {len(mine)}개 (pages_show_list)")
+        if not mine:
+            summary("   → 0개면 토큰을 받을 때 '페이지 선택' 창에서 페이지를 체크하지 않은 경우가 많습니다. "
+                    "Generate Access Token 을 다시 눌러 광고하는 페이지를 체크해 주세요.")
     except MetaAdsError as e:
         summary(f"⚠️ 페이지 목록 실패 (코드 {e.code}) → 토큰에 pages_show_list 권한이 있는지 확인하세요.")
         mine = []
-    try:
-        promoted = api.promoted_pages(acct_id) if acct_id else []
-    except MetaAdsError:
-        promoted = []
+    promoted: list[dict] = []
+    ids = [acct_id] if acct_id else []
+    ids += [a["id"] for a in accts or [] if a.get("id") and not _same_account(a["id"], acct_id or "-")]
+    for aid in ids[:10]:
+        try:
+            promoted = api.promoted_pages(aid)
+        except MetaAdsError:
+            promoted = []
+        if promoted:
+            break
     target = (promoted or mine)[:1]
     if not target:
         summary("⚠️ 읽어 볼 페이지가 없어 페이지 정보 읽기는 건너뜁니다.")
