@@ -406,3 +406,18 @@ class LogicTest(unittest.TestCase):
         self.assertEqual(rep["insights"][0]["type"], "tracking_drop")
         # 평소대로면 의심하지 않음
         self.assertFalse(ga.tracking_check(self._g()["daily"])["suspect"])
+
+    def test_device_down(self):
+        g = self._g()
+        s = Settings.from_dict({"margin": 35})
+        rep = ga.analyze(g["campaigns"], g["keywords"], g["terms"], g["daily"], s, days=28, purchase=g["purchase"],
+                         weekdays=g["weekdays"], devices=g["devices"])
+        dev = [p for p in rep["proposals"] if p["op"] == "device_down"]
+        self.assertEqual([p["target"] for p in dev], [{"campaignId": "102", "device": "DESKTOP"}])   # 잘 팔리는 모바일은 그대로
+        self.assertTrue(0.7 <= dev[0]["after"] < 1.0)
+        self.assertIn("PC에서", dev[0]["reason"] if "reason" in dev[0] else str(dev[0]))
+        self.assertEqual(ga.cooldown_key("device_down", dev[0]["target"]), "dev:102:DESKTOP")
+        self.assertEqual(geff.scope({"op": "device_down", "target": {"campaignId": "7", "device": "MOBILE"}})[0], "campaign")
+        # 기기 자료가 없으면 제안 없음
+        rep = ga.analyze(g["campaigns"], g["keywords"], g["terms"], g["daily"], s, days=28, purchase=g["purchase"])
+        self.assertFalse([p for p in rep["proposals"] if p["op"] == "device_down"])

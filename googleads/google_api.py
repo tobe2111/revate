@@ -271,6 +271,23 @@ class GoogleAds:
             a["sales"] += num(m.get("conversionsValue"))
         return list(out.values())
 
+    def devices(self, cid: str, since: str, until: str) -> list[dict]:
+        """캠페인 × 기기 성과 (기기별 입찰 조정 제안용)."""
+        rows = self.search(cid, f"""
+            SELECT campaign.id, segments.device, metrics.cost_micros, metrics.clicks, metrics.conversions,
+                   metrics.conversions_value
+            FROM campaign WHERE segments.date BETWEEN '{since}' AND '{until}' AND campaign.status = 'ENABLED'""")
+        out: dict[tuple, dict] = {}
+        for r in rows:
+            c, sg, m = r.get("campaign") or {}, r.get("segments") or {}, r.get("metrics") or {}
+            key = (str(c.get("id", "")), sg.get("device", ""))
+            a = out.setdefault(key, {"campaignId": key[0], "device": key[1], "cost": 0.0, "clk": 0.0, "conv": 0.0, "sales": 0.0})
+            a["cost"] += micros(m.get("costMicros"))
+            a["clk"] += num(m.get("clicks"))
+            a["conv"] += num(m.get("conversions"))
+            a["sales"] += num(m.get("conversionsValue"))
+        return list(out.values())
+
     def daily(self, cid: str, since: str, until: str) -> list[dict]:
         rows = self.search(cid, f"""
             SELECT segments.date, metrics.cost_micros, metrics.clicks, metrics.conversions, metrics.conversions_value

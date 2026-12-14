@@ -41,7 +41,7 @@ LAG_DAYS = 2              # 구매는 클릭 뒤 며칠 늦게 잡힘. 최근 �
 LAG_MIN_CLICKS = 100      # 최근 클릭이 이보다 적으면 보정하지 않음 (표본이 작아 비율이 흔들림)
 # 한 번 바꾼 곳은 효과가 나올 때까지 다시 건드리지 않음. 28일 자료는 바꾼 뒤에도 한동안 예전 숫자가 섞여
 # 같은 제안이 매일 다시 나오고, 받아들이면 30% 씩 거듭 깎이는 일이 생김. 구글 자동 입찰은 바꾸면 학습을 다시 함.
-COOLDOWN_DAYS = {"kw": 14, "troas": 14, "budget": 7, "sched": 14}
+COOLDOWN_DAYS = {"kw": 14, "troas": 14, "budget": 7, "sched": 14, "dev": 14}
 ADD_KW_MAX = 10           # 한 번에 올리는 새 키워드 등록 제안 수
 MOVE_SHARE = 0.2          # 예산 옮기기: 줄이는 캠페인 예산의 20% 까지, 받는 캠페인 예산의 30% 까지
 DAYS_KO = {"MONDAY": "월요일", "TUESDAY": "화요일", "WEDNESDAY": "수요일", "THURSDAY": "목요일", "FRIDAY": "금요일",
@@ -51,6 +51,9 @@ DAY_CAMP_MIN_CLICKS = 400 # 캠페인 전체 클릭도 이만큼은
 DAY_PRIOR_CLICKS = 60     # 요일 수익률을 캠페인 평균 쪽으로 당기는 세기
 DAY_BAD_RATIO = 0.65      # 보정한 요일 수익률이 캠페인 평균의 이 비율 아래이고 손익분기 아래면 낮춤
 DAY_MAX_PER_CAMP = 2
+DEVICES_KO = {"MOBILE": "모바일", "DESKTOP": "PC", "TABLET": "태블릿"}
+DEV_MIN_CLICKS = 100      # 기기 입찰 낮춤: 그 기기 클릭이 이만큼은. 기준(수익률 비율 · 보정 세기)은 요일과 같음
+DEV_MAX_PER_CAMP = 1      # 모바일 · PC 를 둘 다 낮추면 결국 전체를 낮춘 셈이라 한 캠페인에 하나만
 
 MANUAL = {"MANUAL_CPC", "ENHANCED_CPC", "MANUAL_CPM", "MANUAL_CPV"}
 VALUE_BASED = {"TARGET_ROAS", "MAXIMIZE_CONVERSION_VALUE"}
@@ -68,13 +71,13 @@ BIDDING_KO = {"MANUAL_CPC": "수동 입찰", "ENHANCED_CPC": "향상된 수동 �
 OPS = {"bid_down": "입찰가 낮춤", "bid_up": "입찰가 올림", "pause": "키워드 끔", "negative": "제외 키워드 등록",
        "budget_up": "하루 예산 올림", "budget_down": "하루 예산 줄임",
        "troas_up": "목표 광고 수익률 올림", "troas_down": "목표 광고 수익률 낮춤",
-       "add_keyword": "새 키워드 등록", "budget_move": "예산 옮기기", "schedule_down": "요일 입찰 낮춤"}
+       "add_keyword": "새 키워드 등록", "budget_move": "예산 옮기기", "schedule_down": "요일 입찰 낮춤", "device_down": "기기 입찰 낮춤"}
 
 
 # 전 → 후 값의 단위. won · roas 는 숫자(원, 배수 3.5 = 350%), status · text 는 글자
 UNIT = {"bid_down": "won", "bid_up": "won", "budget_up": "won", "budget_down": "won",
         "troas_up": "roas", "troas_down": "roas", "pause": "status", "negative": "text",
-        "add_keyword": "text", "budget_move": "won", "schedule_down": "mod"}
+        "add_keyword": "text", "budget_move": "won", "schedule_down": "mod", "device_down": "mod"}
 
 
 def show(unit: str, v) -> str:
@@ -159,7 +162,7 @@ def lag_factor(daily: list[dict], lag: int = LAG_DAYS) -> dict:
 TRACK_DAYS = 4            # 전환 추적 고장 의심: 최근 이만큼의 클릭당 매출을 평소와 견줌
 TRACK_MIN_CLICKS = 150    # 최근 클릭이 이보다 적으면 판단하지 않음
 TRACK_DROP = 0.2          # 평소의 20% 아래로 떨어지면 고장 의심
-CUT_OPS = {"bid_down", "pause", "negative", "budget_down", "troas_up", "schedule_down", "budget_move"}
+CUT_OPS = {"bid_down", "pause", "negative", "budget_down", "troas_up", "schedule_down", "budget_move", "device_down"}
 
 
 def tracking_check(daily: list[dict]) -> dict:
@@ -189,6 +192,8 @@ def cooldown_key(op: str, target: dict) -> str:
         return f"kw:{t.get('adgroupId', '')}~{t.get('criterionId', '')}"
     if op == "schedule_down":
         return f"sched:{t.get('campaignId', '')}:{t.get('day', '')}"
+    if op == "device_down":
+        return f"dev:{t.get('campaignId', '')}:{t.get('device', '')}"
     return ""
 
 
@@ -229,12 +234,14 @@ def analyze(campaigns: list[dict], keywords: list[dict], terms: list[dict], dail
             since: str = "", until: str = "", days: int = 28, account: dict | None = None,
             purchase: dict | None = None, brand_terms: list[str] | None = None,
             actions: list[dict] | None = None, today: dt.date | None = None,
-            history: dict[str, dict] | None = None, weekdays: list[dict] | None = None) -> dict:
+            history: dict[str, dict] | None = None, weekdays: list[dict] | None = None,
+            devices: list[dict] | None = None) -> dict:
     """campaigns/keywords/terms/daily: google_api 의 normalize_* 행.
     purchase: {"campaign": {...}, "keyword": {...}, "term": {...}} 구매 전환만의 값 (없으면 구글 '전환' 그대로).
     actions · today: 홈페이지에서 받은 '반영한 변경'. 최근에 바꾼 곳은 쉬는 기간 동안 다시 제안하지 않음.
     history: 판정 기간 바로 앞 4주의 키워드별 {clk, sales} ("광고그룹~키워드" 키). 통계 보정에 반쯤 보탬.
-    weekdays: 캠페인 × 요일 성과 (google_api.weekdays). 수동 입찰 검색 캠페인의 안 팔리는 요일 입찰 낮춤에 씀."""
+    weekdays: 캠페인 × 요일 성과 (google_api.weekdays). 수동 입찰 검색 캠페인의 안 팔리는 요일 입찰 낮춤에 씀.
+    devices: 캠페인 × 기기 성과 (google_api.devices). 같은 방식으로 손해 나는 기기(모바일 · PC) 입찰 낮춤에 씀."""
     basis = "all"
     if purchase and s.conv_basis != "all" and sum(v["sales"] for v in purchase.get("campaign", {}).values()) > 0:
         basis = "purchase"
@@ -475,10 +482,18 @@ def analyze(campaigns: list[dict], keywords: list[dict], terms: list[dict], dail
         proposals[-1]["moveAmount"] = amount
         proposals[-1]["toBefore"], proposals[-1]["toAfter"] = to, to + amount
 
-    # ── 5. 요일: 수동 입찰 검색 캠페인에서 늘 안 팔리는 요일은 입찰을 낮춤 (구글 '광고 일정' 입찰 조정) ──
-    if has_conv and weekdays:
+    # ── 5. 요일 · 기기: 수동 입찰 검색 캠페인에서 늘 안 팔리는 요일 · 기기는 입찰을 낮춤 (구글 '입찰 조정') ──
+    seg_specs = [
+        (weekdays, "day", DAYS_KO, DAY_MIN_CLICKS, DAY_MAX_PER_CAMP, "schedule_down", "sched",
+         lambda lab, r: f"{lab} {max(1, days // 7)}번 동안", "그날만"),
+        (devices, "device", DEVICES_KO, DEV_MIN_CLICKS, DEV_MAX_PER_CAMP, "device_down", "dev",
+         lambda lab, r: f"{lab}에서 {days}일 동안", f"그 기기만"),
+    ]
+    for rows_all, field, labels, min_clk, max_n, op, kp, when, only in seg_specs:
+        if not (has_conv and rows_all):
+            continue
         by_c: dict[str, list[dict]] = {}
-        for w in weekdays:
+        for w in rows_all:
             by_c.setdefault(w["campaignId"], []).append(w)
         for cid, rows in by_c.items():
             c = camp_by_id.get(cid) or {}
@@ -487,7 +502,7 @@ def analyze(campaigns: list[dict], keywords: list[dict], terms: list[dict], dail
             it = next((i for i in camps if i.id == f"cmp:{cid}"), None)
             if not it or it.clk < DAY_CAMP_MIN_CLICKS or it.real <= 0:
                 continue
-            # 구매만 세는 기준이면 요일 매출도 캠페인의 '구매 ÷ 전체 전환 매출' 비율로 맞춤
+            # 구매만 세는 기준이면 요일 · 기기 매출도 캠페인의 '구매 ÷ 전체 전환 매출' 비율로 맞춤
             all_sales = sum(r["sales"] for r in rows)
             scale = (it.sales / all_sales) if all_sales > 0 else 1.0
             keep = (1 - s.organic / 100) * (1 - s.refund / 100)
@@ -495,20 +510,22 @@ def analyze(campaigns: list[dict], keywords: list[dict], terms: list[dict], dail
             camp_vpc = it.real / it.clk
             bad = []
             for r in rows:
-                if r["clk"] < DAY_MIN_CLICKS or r["cost"] <= 0 or r["day"] not in DAYS_KO:
+                if r["clk"] < min_clk or r["cost"] <= 0 or r[field] not in labels:
                     continue
                 real = r["sales"] * scale * keep
                 vpc = (real + DAY_PRIOR_CLICKS * camp_vpc) / (r["clk"] + DAY_PRIOR_CLICKS)      # 캠페인 평균 쪽으로 보정
                 roas = vpc * r["clk"] / (r["cost"] * vat)
                 if roas < it.real_roas * DAY_BAD_RATIO and roas < it.be:
                     bad.append((roas, r, real))
-            for roas, r, real in sorted(bad, key=lambda x: x[0])[:DAY_MAX_PER_CAMP]:
+            for roas, r, real in sorted(bad, key=lambda x: x[0])[:max_n]:
                 mod = 0.7 if roas < it.be * 0.5 else 0.8
-                propose("schedule_down", f"{it.name} · {DAYS_KO[r['day']]}", {"campaignId": cid, "day": r["day"]}, 1.0, mod,
-                        f"{DAYS_KO[r['day']]} {max(1, days // 7)}번 동안 클릭 {round(r['clk']):,}번 · 광고비 {round(r['cost'] * vat):,}원에 실제 ROAS 약 {roas * 100:.0f}% "
-                        f"(이 캠페인 평균 {it.real_roas * 100:.0f}%, 손익분기 {it.be * 100:.0f}%). 그날만 입찰을 {100 - mod * 100:.0f}% 낮춤",
-                        level="campaign", campaign=it.name, per_day=r["cost"] * vat / max(1, days / 7), verdict="감액",
-                        key=f"sched:{cid}:{r['day']}")
+                lab = labels[r[field]]
+                per_day = r["cost"] * vat / max(1, days / 7) if field == "day" else r["cost"] * vat / max(1, days)
+                propose(op, f"{it.name} · {lab}", {"campaignId": cid, field: r[field]}, 1.0, mod,
+                        f"{when(lab, r)} 클릭 {round(r['clk']):,}번 · 광고비 {round(r['cost'] * vat):,}원에 실제 ROAS 약 {roas * 100:.0f}% "
+                        f"(이 캠페인 평균 {it.real_roas * 100:.0f}%, 손익분기 {it.be * 100:.0f}%). {only} 입찰을 {100 - mod * 100:.0f}% 낮춤",
+                        level="campaign", campaign=it.name, per_day=per_day, verdict="감액",
+                        key=f"{kp}:{cid}:{r[field]}")
 
     # 구매 추적 고장 의심이면 줄이기 · 끄기 · 막기 제안은 내지 않음 (고친 뒤 다시 판단)
     held = [p for p in proposals if p["op"] in CUT_OPS] if track["suspect"] else []
@@ -522,7 +539,7 @@ def analyze(campaigns: list[dict], keywords: list[dict], terms: list[dict], dail
         proposals = [p for p in proposals if p not in rested]
 
     # 아끼는 제안(줄이기 · 끄기 · 제외)을 먼저, 같은 종류는 광고비가 큰 것부터
-    save_first = {"negative": 0, "pause": 0, "bid_down": 1, "budget_down": 1, "troas_up": 1, "schedule_down": 1, "budget_move": 1,
+    save_first = {"negative": 0, "pause": 0, "bid_down": 1, "budget_down": 1, "troas_up": 1, "schedule_down": 1, "budget_move": 1, "device_down": 1,
                   "bid_up": 2, "budget_up": 2, "troas_down": 2, "add_keyword": 2}
     proposals.sort(key=lambda p: (save_first[p["op"]], -p["perDayCost"]))
     proposals = proposals[:MAX_PROPOSALS]
