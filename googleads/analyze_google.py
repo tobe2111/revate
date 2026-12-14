@@ -55,6 +55,8 @@ DAY_CAMP_MIN_CLICKS = 400 # 캠페인 전체 클릭도 이만큼은
 DAY_PRIOR_CLICKS = 60     # 요일 수익률을 캠페인 평균 쪽으로 당기는 세기
 DAY_BAD_RATIO = 0.65      # 보정한 요일 수익률이 캠페인 평균의 이 비율 아래이고 손익분기 아래면 낮춤
 DAY_MAX_PER_CAMP = 2
+LEARN_MIN = 3             # 지난 성적: 같은 종류 변경을 이만큼은 재 봐야 판단
+LEARN_WORSE_SHARE = 0.4   # 그중 나빠짐이 이 비율 이상이고 좋아짐보다 많으면 이 계정에서는 폭을 절반으로
 AD_MIN_CLICKS = 150       # 광고 문구 끔: 끌 문구도, 견줄 잘 되는 문구도 클릭이 이만큼은
 AD_PRIOR_CLICKS = 100     # 문구별 클릭당 매출을 광고그룹 평균 쪽으로 당기는 세기
 AD_BAD_RATIO = 0.6        # 보정한 클릭당 매출이 가장 잘 되는 문구의 이 비율 아래이고 손익분기 아래면 끔
@@ -190,6 +192,19 @@ def tracking_check(daily: list[dict]) -> dict:
     return info
 
 
+def learn(effects: list[dict] | None) -> dict:
+    """변경 종류별 지난 성적 {op: {n, better, worse, careful}}. '비슷'은 판단에서 빼지 않고 n 에 셈."""
+    out: dict[str, dict] = {}
+    for e in effects or []:
+        r = out.setdefault(e.get("op", ""), {"n": 0, "better": 0, "worse": 0})
+        r["n"] += 1
+        r["better"] += e.get("verdict") == "좋아짐"
+        r["worse"] += e.get("verdict") == "나빠짐"
+    for r in out.values():
+        r["careful"] = r["n"] >= LEARN_MIN and r["worse"] / r["n"] >= LEARN_WORSE_SHARE and r["worse"] > r["better"]
+    return out
+
+
 def cooldown_key(op: str, target: dict) -> str:
     t = target or {}
     if op.startswith("troas"):
@@ -245,13 +260,15 @@ def analyze(campaigns: list[dict], keywords: list[dict], terms: list[dict], dail
             purchase: dict | None = None, brand_terms: list[str] | None = None,
             actions: list[dict] | None = None, today: dt.date | None = None,
             history: dict[str, dict] | None = None, weekdays: list[dict] | None = None,
-            devices: list[dict] | None = None, ads: list[dict] | None = None) -> dict:
+            devices: list[dict] | None = None, ads: list[dict] | None = None,
+            effects: list[dict] | None = None) -> dict:
     """campaigns/keywords/terms/daily: google_api 의 normalize_* 행.
     purchase: {"campaign": {...}, "keyword": {...}, "term": {...}} 구매 전환만의 값 (없으면 구글 '전환' 그대로).
     actions · today: 홈페이지에서 받은 '반영한 변경'. 최근에 바꾼 곳은 쉬는 기간 동안 다시 제안하지 않음.
     history: 판정 기간 바로 앞 4주의 키워드별 {clk, sales} ("광고그룹~키워드" 키). 통계 보정에 반쯤 보탬.
     weekdays: 캠페인 × 요일 성과 (google_api.weekdays). 수동 입찰 검색 캠페인의 안 팔리는 요일 입찰 낮춤에 씀.
     devices: 캠페인 × 기기 성과 (google_api.devices). 같은 방식으로 손해 나는 기기(모바일 · PC) 입찰 낮춤에 씀.
+    effects: 지난번 반영한 변경의 앞뒤 성적 (effects.measure). 이 계정에서 자주 나빠진 종류는 폭을 줄여 제안.
     ads: 광고 문구별 성과 (google_api.ads). 같은 광고그룹에서 클릭은 받는데 못 파는 문구 끄기에 씀."""
     basis = "all"
     if purchase and s.conv_basis != "all" and sum(v["sales"] for v in purchase.get("campaign", {}).values()) > 0:
@@ -622,6 +639,26 @@ def analyze(campaigns: list[dict], keywords: list[dict], terms: list[dict], dail
                         level="ad", campaign=it.name, adgroup=a["adgroup"], per_day=a["cost"] * vat_ / max(1, days), verdict="중단 검토",
                         key=f"ad:{gid}~{a['adId']}")
 
+    # 지난 성적 되먹이기: 이 계정에서 같은 종류 변경이 자주 나빠졌으면, 이번 제안은 바꾸는 폭을 절반으로 (상태 · 글자 제안은 안내만)
+    record = learn(effects)
+    careful = {op for op, r in record.items() if r["careful"]}
+    for p in proposals:
+        if p["op"] not in careful:
+            continue
+        r = record[p["op"]]
+        tail = f" · 이 계정에서 지난 같은 제안 {r['n']}건 중 {r['worse']}건이 나빠져"
+        if p["unit"] in ("won", "roas", "mod") and p["op"] != "budget_move" and isinstance(p["before"], (int, float)):
+            unit = 0.01 if p["unit"] in ("roas", "mod") else (100 if p["op"].startswith("budget") else 10)
+            half = p["before"] + (p["after"] - p["before"]) / 2
+            half = round(round(half / unit) * unit, 2) if unit < 1 else int(round(half / unit) * unit)
+            if half != p["before"]:
+                p["after"] = half
+                p["reason"] += tail + "바꾸는 폭을 절반으로 줄임"
+                p["careful"] = True
+                continue
+        p["reason"] += tail + " 신중히 보고 적용해 주세요"
+        p["careful"] = True
+
     # 구매 추적 고장 의심이면 줄이기 · 끄기 · 막기 제안은 내지 않음 (고친 뒤 다시 판단)
     held = [p for p in proposals if p["op"] in CUT_OPS] if track["suspect"] else []
     if held:
@@ -650,6 +687,10 @@ def analyze(campaigns: list[dict], keywords: list[dict], terms: list[dict], dail
         if mixed > 0.5:
             insights.append({"type": "conv", "title": "구매가 아닌 전환은 뺐습니다",
                              "detail": f"구글 '전환' {round(mixed):,}건은 회원가입 · 문의 같은 다른 목표라 이익 계산에서 뺐습니다."})
+    if careful:
+        lines = ", ".join(f"{OPS[op]} {record[op]['worse']}/{record[op]['n']}건" for op in sorted(careful))
+        insights.append({"type": "learned", "title": "지난 적용 성적을 반영했습니다",
+                         "detail": f"이 계정에서 자주 나빠진 종류({lines} 나빠짐)는 이번 제안의 바꾸는 폭을 절반으로 줄였습니다."})
     if track["suspect"]:
         insights.insert(0, {"type": "tracking_drop", "title": "구매가 갑자기 거의 잡히지 않습니다. 구매 추적을 먼저 확인해 주세요",
                             "detail": f"{track['since']} 부터 최근 {TRACK_DAYS}일 클릭은 {track['recentClicks']:,}번으로 평소대로인데, 클릭당 매출이 평소의 "
@@ -716,6 +757,7 @@ def analyze(campaigns: list[dict], keywords: list[dict], terms: list[dict], dail
         "lag": lag,
         "tracking": track,
         "held": len(held),
+        "learned": {op: r for op, r in record.items()},
         "resting": len(rested),
         "breakEvenRoas": round(1 / m, 3),
         "googleBreakEvenRoas": round(gbe, 3),

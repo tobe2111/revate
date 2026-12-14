@@ -132,7 +132,7 @@ def settings_of(a: dict | None, args=None) -> Settings:
     return Settings.from_dict(d)
 
 
-def build(api: GoogleAds, cid: str, s: Settings, today: dt.date, brand_terms=None, actions=None) -> dict:
+def build(api: GoogleAds, cid: str, s: Settings, today: dt.date, brand_terms=None, actions=None, past=None) -> dict:
     since, until = periods(today)
     a, b = since.isoformat(), until.isoformat()
     info = api.account(cid)
@@ -162,7 +162,7 @@ def build(api: GoogleAds, cid: str, s: Settings, today: dt.date, brand_terms=Non
     except GoogleAdsError as e:
         ads = None
         summary(f"⚠️ 광고 문구별 성과를 읽지 못해 문구 제안은 건너뜁니다 ({e.code})")
-    rep = analyze(camps, kws, terms, daily, s, since=a, until=b, days=PERIOD_DAYS, account=info, history=history, weekdays=weekdays, devices=devices, ads=ads,
+    rep = analyze(camps, kws, terms, daily, s, since=a, until=b, days=PERIOD_DAYS, account=info, history=history, weekdays=weekdays, devices=devices, ads=ads, effects=past,
                   purchase=purchase, brand_terms=brand_terms, actions=actions, today=today)
     return finish(rep)
 
@@ -186,16 +186,21 @@ def keyword_history(api: GoogleAds, cid: str, since: dt.date, purchase: bool) ->
     return out
 
 
-def add_effects(api: GoogleAds, acts: list[dict], cid: str, rep: dict, s: Settings) -> None:
-    """승인해 반영한 변경의 앞뒤 성과(effects.py). 못 재도 리포트는 그대로 올린다."""
+def measure_effects(api: GoogleAds, acts: list[dict], cid: str, s: Settings) -> list[dict] | None:
+    """승인해 반영한 변경의 앞뒤 성과(effects.py). 못 재면 None (리포트는 그대로 올린다)."""
     try:
         if not acts:
-            return
-        eff = effects.measure(api, cid, acts, s, dt.date.today(), purchase=s.conv_basis != "all")
-        rep["effects"] = eff
-        rep["effectsSummary"] = effects.summarize(eff)
+            return None
+        return effects.measure(api, cid, acts, s, dt.date.today(), purchase=s.conv_basis != "all")
     except Exception as e:      # noqa: BLE001
         summary(f"⚠️ 적용 효과를 재지 못했습니다 ({type(e).__name__})")
+        return None
+
+
+def add_effects(rep: dict, eff: list[dict] | None) -> None:
+    if eff is not None:
+        rep["effects"] = eff
+        rep["effectsSummary"] = effects.summarize(eff)
 
 
 def finish(rep: dict) -> dict:
@@ -342,8 +347,9 @@ def cmd_sync(args) -> int:
             except Exception as e:     # noqa: BLE001
                 acts = []
                 summary(f"⚠️ 바꾼 기록을 받지 못해 쉬는 기간 없이 제안합니다 ({type(e).__name__})")
-            rep = build(api, cid, s, dt.date.today(), brand_terms=(a.get("settings") or {}).get("brandTerms"), actions=acts)
-            add_effects(api, acts, cid, rep, s)
+            eff = measure_effects(api, acts, cid, s)       # 먼저 재서, 자주 나빠진 종류는 이번 제안에서 폭을 줄임
+            rep = build(api, cid, s, dt.date.today(), brand_terms=(a.get("settings") or {}).get("brandTerms"), actions=acts, past=eff)
+            add_effects(rep, eff)
             res = dash.put_report(cid, rep)
             if not res.get("ok"):
                 raise RuntimeError(res.get("error", "홈페이지가 리포트를 받지 않음"))
