@@ -502,6 +502,29 @@ class LogicTest(unittest.TestCase):
         self.assertEqual(next(p for p in rep["proposals"] if p["id"] == bd["id"])["after"], bd["after"])
         self.assertFalse(ga.learn([{"op": "pause", "verdict": "나빠짐"}] * 2)["pause"]["careful"])     # 2건으로는 판단 안 함
 
+    def test_spike_alert_pauses_grow(self):
+        g = self._g()
+        s = Settings.from_dict({"margin": 35})
+        calm = ga.analyze(g["campaigns"], g["keywords"], g["terms"], g["daily"], s, days=28, purchase=g["purchase"])
+        self.assertEqual(calm["alerts"], [])
+        self.assertTrue([p for p in calm["proposals"] if p["op"] in ga.GROW_OPS])
+        g["daily"][-1]["cost"] *= 3                    # 어제 광고비가 평소의 3배
+        rep = ga.analyze(g["campaigns"], g["keywords"], g["terms"], g["daily"], s, days=28, purchase=g["purchase"])
+        self.assertEqual([a["type"] for a in rep["alerts"]], ["spike"])
+        self.assertIn("배", rep["alerts"][0]["title"])
+        self.assertFalse([p for p in rep["proposals"] if p["op"] in ga.GROW_OPS])     # 늘리는 제안은 쉼
+        self.assertGreater(rep["heldGrow"], 0)
+        self.assertTrue([p for p in rep["proposals"] if p["op"] in ga.CUT_OPS])        # 아끼는 제안은 그대로
+
+    def test_stopped_alert(self):
+        daily = [{"date": f"2026-12-{d:02d}", "cost": 50_000, "clk": 100, "conv": 1, "sales": 90_000} for d in range(1, 9)]
+        daily[-1].update(cost=0, clk=0, conv=0, sales=0)
+        self.assertEqual([a["type"] for a in ga.find_alerts(daily)], ["stopped"])
+        daily[-1].update(cost=9_000)                    # 작은 금액은 급증으로 보지 않음
+        daily[:-1] = [dict(d, cost=1_000) for d in daily[:-1]]
+        self.assertEqual(ga.find_alerts(daily), [])
+        self.assertEqual(ga.find_alerts(daily[-1:]), [])
+
     def test_budget_exhaust_hour(self):
         g = self._g()
         s = Settings.from_dict({"margin": 35})

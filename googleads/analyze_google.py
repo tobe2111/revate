@@ -57,6 +57,9 @@ DAY_BAD_RATIO = 0.65      # 보정한 요일 수익률이 캠페인 평균의 �
 DAY_MAX_PER_CAMP = 2
 EXHAUST_SHARE = 0.9       # 예산 소진 시각: 하루 광고비의 90% 를 쓴 시각
 EXHAUST_EARLY_HOUR = 19   # 이보다 이르면 '일찍 바닥남'
+SPIKE_RATIO = 2.0         # 어제 광고비가 직전 7일 평균의 이 배 이상이면 '광고비 급증'
+SPIKE_MIN_COST = 10_000   # 어제 광고비가 이보다 적으면 급증으로 보지 않음 (작은 금액의 흔들림)
+STOP_ACTIVE_DAYS = 5      # 직전 7일 중 이만큼 돈이 나간 계정이 어제 0원이면 '광고 멈춤'
 LEARN_MIN = 3             # 지난 성적: 같은 종류 변경을 이만큼은 재 봐야 판단
 LEARN_WORSE_SHARE = 0.4   # 그중 나빠짐이 이 비율 이상이고 좋아짐보다 많으면 이 계정에서는 폭을 절반으로
 AD_MIN_CLICKS = 150       # 광고 문구 끔: 끌 문구도, 견줄 잘 되는 문구도 클릭이 이만큼은
@@ -232,6 +235,7 @@ def lag_factor(daily: list[dict], lag: int = LAG_DAYS) -> dict:
 TRACK_DAYS = 4            # 전환 추적 고장 의심: 최근 이만큼의 클릭당 매출을 평소와 견줌
 TRACK_MIN_CLICKS = 150    # 최근 클릭이 이보다 적으면 판단하지 않음
 TRACK_DROP = 0.2          # 평소의 20% 아래로 떨어지면 고장 의심
+GROW_OPS = {"bid_up", "budget_up", "troas_down", "add_keyword"}
 CUT_OPS = {"bid_down", "pause", "negative", "budget_down", "troas_up", "schedule_down", "budget_move", "device_down", "negative_word", "ad_pause"}
 
 
@@ -250,6 +254,27 @@ def tracking_check(daily: list[dict]) -> dict:
     info.update(ratio=round(ratio, 3), recentClicks=round(rc), since=new[0]["date"])
     info["suspect"] = ratio < TRACK_DROP
     return info
+
+
+def find_alerts(daily: list[dict]) -> list[dict]:
+    """그날 바로 알아야 하는 일. 어제(마지막 날)를 직전 7일과 견줌.
+    각 신호: {"type", "level": "높음"|"주의", "title", "detail"}"""
+    out: list[dict] = []
+    if len(daily) < 2:
+        return out
+    y, prev = daily[-1], daily[-8:-1]
+    avg = sum(d["cost"] for d in prev) / len(prev)
+    if avg > 0 and y["cost"] >= SPIKE_MIN_COST and y["cost"] >= avg * SPIKE_RATIO:
+        out.append({"type": "spike", "level": "높음", "ratio": round(y["cost"] / avg, 2), "date": y["date"],
+                    "title": f"어제 광고비가 평소의 {y['cost'] / avg:.1f}배",
+                    "detail": f"어제 {round(y['cost']):,}원 (직전 7일 평균 {round(avg):,}원). 예산 · 입찰을 누가 바꿨는지, "
+                              "경쟁이 붙었는지 구글 광고 화면에서 확인해 주세요. 그동안 늘리는 제안은 쉬어 갑니다."})
+    active = sum(1 for d in prev if d["cost"] > 0)
+    if active >= STOP_ACTIVE_DAYS and y["cost"] <= 0 and y.get("clk", 0) <= 0:
+        out.append({"type": "stopped", "level": "높음", "date": y["date"],
+                    "title": "어제 광고가 한 번도 클릭되지 않았습니다",
+                    "detail": "결제 수단 문제, 광고 검토 거절, 캠페인 일시중지 중 하나일 가능성이 큽니다. 구글 광고 화면의 알림을 확인해 주세요."})
+    return out
 
 
 def exhaust_hour(rows: list[dict]) -> int | None:
@@ -765,6 +790,13 @@ def analyze(campaigns: list[dict], keywords: list[dict], terms: list[dict], dail
     if held:
         proposals = [p for p in proposals if p not in held]
 
+    # 어제 광고비가 튀었으면 늘리는 제안은 하루 쉼 (원인을 모른 채 더 쓰게 하지 않음)
+    alerts = find_alerts(daily)
+    spiked = any(a["type"] == "spike" for a in alerts)
+    paused_grow = [p for p in proposals if p["op"] in GROW_OPS] if spiked else []
+    if paused_grow:
+        proposals = [p for p in proposals if p not in paused_grow]
+
     # 쉬는 기간: 최근에 바꾼 곳은 효과가 나올 때까지 다시 제안하지 않음
     resting = recent_changes(actions, today)
     rested = [p for p in proposals if any(k in resting for k in cooldown_keys(p["op"], p["target"]))]
@@ -866,6 +898,8 @@ def analyze(campaigns: list[dict], keywords: list[dict], terms: list[dict], dail
         "lag": lag,
         "tracking": track,
         "held": len(held),
+        "alerts": alerts,
+        "heldGrow": len(paused_grow),
         "exhausted": exhausted,
         "marginApplied": margined,
         "learned": {op: r for op, r in record.items()},

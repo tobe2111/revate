@@ -120,7 +120,8 @@ def build_html(rep: dict, comment_lines: list[str], ai_used: bool) -> str:
             ("실제 이익", won(t["profit"]), f"마진 {rep['settings']['margin']:g}% 기준")]
     kpi_html = "".join(f"<div class=kpi><div class=k>{a}</div><div class=v>{b}</div><div class=sub>{c}</div></div>"
                        for a, b, c in kpis)
-    ins = "".join(f"<li><b>{_e(i['title'])}</b><br>{_e(i['detail'])}</li>" for i in rep["insights"])
+    ins = "".join(f"<li><b>🚨 {_e(a['title'])}</b><br>{_e(a['detail'])}</li>" for a in rep.get("alerts", []))
+    ins += "".join(f"<li><b>{_e(i['title'])}</b><br>{_e(i['detail'])}</li>" for i in rep["insights"])
     comment = "<br>".join(_e(x) for x in comment_lines)
     return f"""<!doctype html><html lang=ko><head><meta charset=utf-8>
 <meta name=viewport content="width=device-width,initial-scale=1"><title>구글 광고 리포트</title><style>

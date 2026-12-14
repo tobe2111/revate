@@ -295,6 +295,8 @@ def dry_run(api: GoogleAds, cid: str) -> bool:
             by[p["label"]] = by.get(p["label"], 0) + 1
         summary(f"  ✅ 시험 분석: 제안 {len(rep['proposals'])}건" + (" (" + ", ".join(f"{k} {v}" for k, v in by.items()) + ")" if by else "")
                 + " · 아무것도 바꾸지 않았습니다")
+        for al in rep.get("alerts", []):
+            summary(f"     🚨 {al.get('title', '')}")
         for i in rep.get("insights", [])[:5]:
             summary(f"     · {i.get('title', '')}")
     except Exception as e:      # noqa: BLE001
@@ -416,6 +418,8 @@ def cmd_sync(args) -> int:
                 raise RuntimeError(res.get("error", "홈페이지가 리포트를 받지 않음"))
             ok += 1
             props += len(rep["proposals"])
+            for al in rep.get("alerts", []):    # 그날 바로 알아야 하는 일 (계정 번호는 CI 로그에 남기지 않음)
+                summary(f"🚨 {al['title']}" + ("" if CI else f" ({dashed(cid)})"))
         except GoogleAdsError as e:
             failed += 1
             summary(f"⚠️ 계정 1곳 실패 ({e.code}) → {e.hint}" if CI else f"⚠️ {dashed(cid)} 실패 ({e.code}) → {e.hint}")
