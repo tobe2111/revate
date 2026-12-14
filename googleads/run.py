@@ -152,7 +152,12 @@ def build(api: GoogleAds, cid: str, s: Settings, today: dt.date, brand_terms=Non
     except GoogleAdsError as e:
         weekdays = None
         summary(f"⚠️ 요일별 성과를 읽지 못해 요일 입찰 제안은 건너뜁니다 ({e.code})")
-    rep = analyze(camps, kws, terms, daily, s, since=a, until=b, days=PERIOD_DAYS, account=info, history=history, weekdays=weekdays,
+    try:
+        devices = api.devices(cid, a, b)
+    except GoogleAdsError as e:
+        devices = None
+        summary(f"⚠️ 기기별 성과를 읽지 못해 기기 입찰 제안은 건너뜁니다 ({e.code})")
+    rep = analyze(camps, kws, terms, daily, s, since=a, until=b, days=PERIOD_DAYS, account=info, history=history, weekdays=weekdays, devices=devices,
                   purchase=purchase, brand_terms=brand_terms, actions=actions, today=today)
     return finish(rep)
 
@@ -207,7 +212,7 @@ def save(rep: dict, out: Path) -> Path:
 def demo_report(args) -> dict:
     g = demo_data.generate(until=dt.date.today() - dt.timedelta(days=1))
     rep = analyze(g["campaigns"], g["keywords"], g["terms"], g["daily"], settings_of(None, args),
-                  since=g["since"], until=g["until"], days=g["days"], account=g["account"], purchase=g["purchase"], weekdays=g["weekdays"])
+                  since=g["since"], until=g["until"], days=g["days"], account=g["account"], purchase=g["purchase"], weekdays=g["weekdays"], devices=g["devices"])
     rep["effects"] = demo_data.effects(dt.date.today())
     rep["effectsSummary"] = effects.summarize(rep["effects"])
     return finish(rep)

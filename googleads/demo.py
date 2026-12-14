@@ -119,7 +119,16 @@ def generate(until: dt.date | None = None, days: int = 28, seed: int = 11) -> di
             share = 1 / 7
             weekdays.append({"campaignId": c["id"], "day": dname, "cost": round(c["cost"] * share), "clk": round(c["clk"] * share),
                              "conv": round(c["conv"] * share * sales_w, 1), "sales": round(c["sales"] * share * sales_w * 7 / (6 + (0.15 if c["id"] == "102" else 1)))})
-    return {"campaigns": campaigns, "keywords": keywords, "terms": terms, "weekdays": weekdays,
+    # 캠페인 × 기기: 일반 키워드 캠페인(102)은 PC 에서 거의 안 팔림 (기기 입찰 낮춤 제안 예시)
+    devices = []
+    for c in campaigns:
+        pc_w = 0.15 if c["id"] == "102" else 1.0
+        for dev, share in (("MOBILE", 0.7), ("DESKTOP", 0.3)):
+            w = pc_w if dev == "DESKTOP" else 1.0
+            norm = 0.7 + 0.3 * pc_w
+            devices.append({"campaignId": c["id"], "device": dev, "cost": round(c["cost"] * share), "clk": round(c["clk"] * share),
+                            "conv": round(c["conv"] * share * w / norm, 1), "sales": round(c["sales"] * share * w / norm)})
+    return {"campaigns": campaigns, "keywords": keywords, "terms": terms, "weekdays": weekdays, "devices": devices,
             "daily": [{k: (round(v, 1) if isinstance(v, float) else v) for k, v in d.items()} for d in sorted(daily.values(), key=lambda x: x["date"])],
             "purchase": {"campaign": purchase_c, "keyword": purchase_k, "term": purchase_t},
             "account": account, "since": start.isoformat(), "until": until.isoformat(), "days": days}
