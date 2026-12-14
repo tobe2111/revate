@@ -454,3 +454,22 @@ class LogicTest(unittest.TestCase):
         self.assertFalse([p for p in rep["proposals"] if p["op"] == "ad_pause"])
         self.assertTrue(ga.cooldown_key("ad_pause", ap[0]["target"]).startswith("kw:ad"))
         self.assertEqual(geff.scope({"op": "ad_pause", "target": {"campaignId": "7", "adgroupId": "8", "adId": "9"}}), ("ad_group", "ad_group.id = 8"))
+
+    def test_learn_from_past_effects_halves_step(self):
+        g = self._g()
+        s = Settings.from_dict({"margin": 35})
+        base = ga.analyze(g["campaigns"], g["keywords"], g["terms"], g["daily"], s, days=28, purchase=g["purchase"])
+        bd = next(p for p in base["proposals"] if p["op"] == "bid_down")
+        past = [{"op": "bid_down", "verdict": v} for v in ("나빠짐", "나빠짐", "비슷", "좋아짐")]
+        rep = ga.analyze(g["campaigns"], g["keywords"], g["terms"], g["daily"], s, days=28, purchase=g["purchase"], effects=past)
+        bd2 = next(p for p in rep["proposals"] if p["id"] == bd["id"])
+        self.assertLess(bd["after"], bd2["after"])                     # 덜 낮춤
+        self.assertLess(bd2["after"], bd2["before"])                   # 그래도 방향은 같음
+        self.assertIn("절반", bd2["reason"])
+        self.assertTrue(any(i["type"] == "learned" for i in rep["insights"]))
+        self.assertTrue(rep["learned"]["bid_down"]["careful"])
+        # 나빠짐이 적으면 그대로
+        ok = [{"op": "bid_down", "verdict": v} for v in ("나빠짐", "좋아짐", "좋아짐", "비슷")]
+        rep = ga.analyze(g["campaigns"], g["keywords"], g["terms"], g["daily"], s, days=28, purchase=g["purchase"], effects=ok)
+        self.assertEqual(next(p for p in rep["proposals"] if p["id"] == bd["id"])["after"], bd["after"])
+        self.assertFalse(ga.learn([{"op": "pause", "verdict": "나빠짐"}] * 2)["pause"]["careful"])     # 2건으로는 판단 안 함
