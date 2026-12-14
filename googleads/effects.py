@@ -71,6 +71,12 @@ def scope(action: dict) -> tuple[str, str] | None:
             return "keyword_view", f"ad_group.id = {ag} AND ad_group_criterion.criterion_id = {cr}"
     elif op in CAMPAIGN_OPS and camp:
         return "campaign", f"campaign.id = {camp}"
+    elif op == "schedule_down" and camp:
+        return "campaign", f"campaign.id = {camp}"
+    elif op == "budget_move" and camp and _digits(t.get("toCampaignId")):
+        return "campaign", f"campaign.id IN ({camp}, {_digits(t.get('toCampaignId'))})"     # 두 캠페인 합쳐서 봄
+    elif op == "add_keyword" and camp and str(t.get("text") or "").strip():
+        return "search_term_view", f"campaign.id = {camp} AND search_term_view.search_term = '{_q(str(t['text']).strip())}'"
     elif op == "negative" and camp and str(t.get("text") or "").strip():
         return "search_term_view", f"campaign.id = {camp} AND search_term_view.search_term = '{_q(str(t['text']).strip())}'"
     return None

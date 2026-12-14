@@ -355,3 +355,41 @@ class LogicTest(unittest.TestCase):
                 raise run.GoogleAdsError(403, "PERMISSION_DENIED", "x")
         with contextlib.redirect_stdout(io.StringIO()):
             self.assertEqual(run.keyword_history(Bad(), "1", dt.date(2026, 11, 15), False), {})
+
+    def test_new_kinds_add_keyword_schedule_and_budget_move(self):
+        g = self._g()
+        s = Settings.from_dict({"margin": 35})
+        rep = ga.analyze(g["campaigns"], g["keywords"], g["terms"], g["daily"], s, days=28, purchase=g["purchase"], weekdays=g["weekdays"])
+        by = {p["op"]: p for p in rep["proposals"]}
+        add = by["add_keyword"]
+        self.assertEqual(add["target"]["text"], "보온 텀블러 500ml")
+        self.assertTrue(add["target"]["adgroupId"])
+        sch = by["schedule_down"]
+        self.assertEqual(sch["target"], {"campaignId": "102", "day": "SUNDAY"})
+        self.assertLess(sch["after"], 1.0)
+        self.assertGreaterEqual(sch["after"], 0.7)
+        self.assertEqual(ga.show("mod", 0.8), "입찰 80%")
+        # 자동 입찰 캠페인(105)은 요일 입찰 조정을 쓰지 않음
+        self.assertFalse([p for p in rep["proposals"] if p["op"] == "schedule_down" and p["target"]["campaignId"] != "102"])
+        # 예산 옮기기: 손해 보는 자동 입찰 캠페인과 예산 모자란 남는 캠페인이 같이 있으면 짝지음
+        g = self._g()
+        for c in g["campaigns"]:
+            if c["id"] == "103":
+                c["bidding"], c["targetRoas"] = "MAXIMIZE_CONVERSIONS", 0     # 목표 수익률이 없으면 예산으로 줄임
+        rep = ga.analyze(g["campaigns"], g["keywords"], g["terms"], g["daily"], s, days=28, purchase=g["purchase"])
+        mv = [p for p in rep["proposals"] if p["op"] == "budget_move"]
+        self.assertEqual(len(mv), 1)
+        self.assertEqual(mv[0]["target"], {"campaignId": "103", "toCampaignId": "105"})
+        self.assertEqual(mv[0]["before"] - mv[0]["after"], mv[0]["moveAmount"])
+        self.assertEqual(mv[0]["toAfter"] - mv[0]["toBefore"], mv[0]["moveAmount"])
+        self.assertLessEqual(mv[0]["moveAmount"], mv[0]["toBefore"] * 0.3)
+        self.assertFalse([p for p in rep["proposals"] if p["op"] in ("budget_up", "budget_down")
+                          and p["target"]["campaignId"] in ("103", "105")])
+        # 쉬는 기간: 옮긴 뒤엔 두 캠페인 모두 1주 쉼
+        acts = [{"op": "budget_move", "target": mv[0]["target"], "doneAt": "2026-12-10"}]
+        self.assertIn("budget:105", ga.recent_changes(acts, dt.date(2026, 12, 13)))
+
+    def test_effects_scope_for_new_kinds(self):
+        self.assertEqual(geff.scope({"op": "schedule_down", "target": {"campaignId": "7", "day": "SUNDAY"}})[0], "campaign")
+        self.assertIn("IN (7, 9)", geff.scope({"op": "budget_move", "target": {"campaignId": "7", "toCampaignId": "9"}})[1])
+        self.assertIn("'a\\'b'", geff.scope({"op": "add_keyword", "target": {"campaignId": "7", "text": "a'b"}})[1])
