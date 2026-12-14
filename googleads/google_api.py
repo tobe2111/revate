@@ -237,6 +237,9 @@ class GoogleAds:
                    ad_group_criterion.keyword.match_type, ad_group_criterion.status,
                    ad_group_criterion.cpc_bid_micros, ad_group_criterion.effective_cpc_bid_micros,
                    ad_group_criterion.quality_info.quality_score,
+                   ad_group_criterion.quality_info.search_predicted_ctr,
+                   ad_group_criterion.quality_info.creative_quality_score,
+                   ad_group_criterion.quality_info.post_click_quality_score,
                    metrics.cost_micros, metrics.impressions, metrics.clicks, metrics.conversions,
                    metrics.conversions_value, metrics.average_cpc
             FROM keyword_view
@@ -384,6 +387,10 @@ def normalize_keyword(r: dict) -> dict:
         "criterionId": str(k.get("criterionId", "")), "text": kw.get("text", ""), "match": kw.get("matchType", ""),
         "status": k.get("status", ""), "bid": own or micros(k.get("effectiveCpcBidMicros")) or micros(g.get("cpcBidMicros")),
         "ownBid": bool(own), "qs": num((k.get("qualityInfo") or {}).get("qualityScore")),
+        # 품질 점수의 세 부분: 예상 클릭률 · 광고 관련성 · 방문 페이지 경험 (BELOW_AVERAGE · AVERAGE · ABOVE_AVERAGE)
+        "qsParts": {"ctr": (k.get("qualityInfo") or {}).get("searchPredictedCtr", ""),
+                    "ad": (k.get("qualityInfo") or {}).get("creativeQualityScore", ""),
+                    "lp": (k.get("qualityInfo") or {}).get("postClickQualityScore", "")},
         **_metrics(m),
     }
 

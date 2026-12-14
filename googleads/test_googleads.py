@@ -121,6 +121,14 @@ class AnalyzeTest(unittest.TestCase):
 
 
 class ApiTest(unittest.TestCase):
+    def test_keyword_quality_parts(self):
+        k = gapi.normalize_keyword({"adGroupCriterion": {"criterionId": "1", "keyword": {"text": "a"},
+                                    "qualityInfo": {"qualityScore": 3, "searchPredictedCtr": "BELOW_AVERAGE",
+                                                    "creativeQualityScore": "AVERAGE", "postClickQualityScore": "ABOVE_AVERAGE"}},
+                                    "metrics": {}})
+        self.assertEqual(k["qs"], 3)
+        self.assertEqual(k["qsParts"], {"ctr": "BELOW_AVERAGE", "ad": "AVERAGE", "lp": "ABOVE_AVERAGE"})
+
     def opener(self, responses, calls):
         def _open(req, timeout=0):
             calls.append(req)
@@ -515,6 +523,27 @@ class LogicTest(unittest.TestCase):
         self.assertFalse([p for p in rep["proposals"] if p["op"] in ga.GROW_OPS])     # 늘리는 제안은 쉼
         self.assertGreater(rep["heldGrow"], 0)
         self.assertTrue([p for p in rep["proposals"] if p["op"] in ga.CUT_OPS])        # 아끼는 제안은 그대로
+
+    def test_low_quality_keywords(self):
+        g = self._g()
+        s = Settings.from_dict({"margin": 35})
+        for k in g["keywords"]:
+            if k["text"] == "유어몰 쿠폰":
+                k["qs"] = 3.0                          # 잘 팔려 입찰을 올리자는 키워드인데 품질 점수가 낮음
+        rep = ga.analyze(g["campaigns"], g["keywords"], g["terms"], g["daily"], s, days=28, purchase=g["purchase"])
+        names = [x["name"] for x in rep["lowQuality"]]
+        self.assertEqual(names[0], "텀블러 추천")                       # 광고비 큰 순
+        self.assertIn("머그컵", names)
+        self.assertNotIn("보온 텀블러", names)                          # 7점은 빼고
+        self.assertEqual(rep["lowQuality"][0]["weak"], ["ctr", "ad"])
+        q = next(i for i in rep["insights"] if i["type"] == "quality")
+        self.assertIn("광고 관련성 낮음 2개", q["detail"])
+        self.assertIn("광고그룹을 따로", q["detail"])                    # 가장 많은 원인의 처방
+        up = next(p for p in rep["proposals"] if p["op"] == "bid_up" and p["name"] == "유어몰 쿠폰")
+        self.assertIn("품질 점수 3점", up["reason"])
+        other = next(p for p in rep["proposals"] if p["op"] == "bid_up" and p["name"] == "유어몰")
+        self.assertNotIn("품질 점수", other["reason"])
+        self.assertEqual(ga.low_quality([{"text": "x", "qs": 0, "cost": 9}]), [])       # 점수 없음(0)은 판단 안 함
 
     def test_stopped_alert(self):
         daily = [{"date": f"2026-12-{d:02d}", "cost": 50_000, "clk": 100, "conv": 1, "sales": 90_000} for d in range(1, 9)]
