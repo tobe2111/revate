@@ -132,7 +132,7 @@ def settings_of(a: dict | None, args=None) -> Settings:
     return Settings.from_dict(d)
 
 
-def build(api: GoogleAds, cid: str, s: Settings, today: dt.date, brand_terms=None, actions=None, past=None) -> dict:
+def build(api: GoogleAds, cid: str, s: Settings, today: dt.date, brand_terms=None, actions=None, past=None, margin_rules=None) -> dict:
     since, until = periods(today)
     a, b = since.isoformat(), until.isoformat()
     info = api.account(cid)
@@ -167,7 +167,7 @@ def build(api: GoogleAds, cid: str, s: Settings, today: dt.date, brand_terms=Non
     except GoogleAdsError as e:
         ads = None
         summary(f"⚠️ 광고 문구별 성과를 읽지 못해 문구 제안은 건너뜁니다 ({e.code})")
-    rep = analyze(camps, kws, terms, daily, s, since=a, until=b, days=PERIOD_DAYS, account=info, history=history, weekdays=weekdays, devices=devices, ads=ads, effects=past, hours=hours,
+    rep = analyze(camps, kws, terms, daily, s, since=a, until=b, days=PERIOD_DAYS, account=info, history=history, weekdays=weekdays, devices=devices, ads=ads, effects=past, hours=hours, margin_rules=margin_rules,
                   purchase=purchase, brand_terms=brand_terms, actions=actions, today=today)
     return finish(rep)
 
@@ -408,7 +408,8 @@ def cmd_sync(args) -> int:
                 acts = []
                 summary(f"⚠️ 바꾼 기록을 받지 못해 쉬는 기간 없이 제안합니다 ({type(e).__name__})")
             eff = measure_effects(api, acts, cid, s)       # 먼저 재서, 자주 나빠진 종류는 이번 제안에서 폭을 줄임
-            rep = build(api, cid, s, dt.date.today(), brand_terms=(a.get("settings") or {}).get("brandTerms"), actions=acts, past=eff)
+            rep = build(api, cid, s, dt.date.today(), brand_terms=(a.get("settings") or {}).get("brandTerms"), actions=acts, past=eff,
+                        margin_rules=(a.get("settings") or {}).get("marginRules"))
             add_effects(rep, eff)
             res = dash.put_report(cid, rep)
             if not res.get("ok"):

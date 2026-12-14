@@ -118,6 +118,64 @@ def is_smart(c: dict) -> bool:
     return c.get("bidding", "") not in MANUAL
 
 
+def margin_ratio(rules: list[dict] | None, default: float, *texts: str) -> float | None:
+    """상품별 마진: 글자들 가운데 먼저 맞는 규칙의 (그 마진 ÷ 기본 마진). 안 맞으면 None."""
+    if not rules or default <= 0:
+        return None
+    for t in texts:
+        norm = str(t or "").replace(" ", "").lower()
+        if not norm:
+            continue
+        for r in rules:
+            m = str(r.get("match", "")).replace(" ", "").lower()
+            if m and m in norm and 0 < float(r.get("margin", 0)) <= 100:
+                return float(r["margin"]) / default
+    return None
+
+
+def apply_margins(rules, default, campaigns, keywords, terms, *by_campaign, ads=None) -> int:
+    """마진이 다른 상품은 매출을 '기본 마진으로 쳤을 때 같은 이익이 나는 매출'로 바꿔 넣음.
+    이익 = 매출 × 마진 − 광고비 이므로, 매출 × (그 마진 ÷ 기본 마진) 이면 기본 마진 계산 그대로 맞는 이익이 나옴.
+    키워드 · 검색어 · 문구는 자기 글자 → 광고그룹 → 캠페인 이름 순서로, 캠페인은 이름이 안 맞으면 키워드 매출 가중 평균."""
+    if not rules:
+        return 0
+    n = 0
+    camp_name = {c["id"]: c.get("name", "") for c in campaigns}
+    kw_mix: dict[str, list[float]] = {}
+    for k in keywords:
+        r = margin_ratio(rules, default, k.get("text"), k.get("adgroup"), k.get("campaign"))
+        kw_mix.setdefault(k["campaignId"], [0.0, 0.0])
+        kw_mix[k["campaignId"]][0] += k["sales"] * (r or 1.0)
+        kw_mix[k["campaignId"]][1] += k["sales"]
+        if r:
+            k["sales"] *= r
+            n += 1
+    for t in terms:
+        r = margin_ratio(rules, default, t.get("term"), t.get("adgroup"), t.get("campaign"))
+        if r:
+            t["sales"] *= r
+            n += 1
+    camp_r: dict[str, float] = {}
+    for c in campaigns:
+        r = margin_ratio(rules, default, c.get("name"))
+        if r is None:
+            mix = kw_mix.get(c["id"])
+            r = mix[0] / mix[1] if mix and mix[1] > 0 and abs(mix[0] - mix[1]) > 1e-9 else None
+        if r:
+            camp_r[c["id"]] = r
+            c["sales"] *= r
+            n += 1
+    for rows in by_campaign:
+        for x in rows or []:
+            if x.get("campaignId") in camp_r:
+                x["sales"] *= camp_r[x["campaignId"]]
+    for a in ads or []:
+        r = margin_ratio(rules, default, a.get("title"), a.get("adgroup"), camp_name.get(a.get("campaignId"), ""))
+        if r:
+            a["sales"] *= r
+    return n
+
+
 def _apply_purchase(rows: list[dict], purchase: dict[str, dict] | None, key) -> None:
     if purchase is None:
         return
@@ -276,7 +334,8 @@ def analyze(campaigns: list[dict], keywords: list[dict], terms: list[dict], dail
             actions: list[dict] | None = None, today: dt.date | None = None,
             history: dict[str, dict] | None = None, weekdays: list[dict] | None = None,
             devices: list[dict] | None = None, ads: list[dict] | None = None,
-            effects: list[dict] | None = None, hours: list[dict] | None = None) -> dict:
+            effects: list[dict] | None = None, hours: list[dict] | None = None,
+            margin_rules: list[dict] | None = None) -> dict:
     """campaigns/keywords/terms/daily: google_api 의 normalize_* 행.
     purchase: {"campaign": {...}, "keyword": {...}, "term": {...}} 구매 전환만의 값 (없으면 구글 '전환' 그대로).
     actions · today: 홈페이지에서 받은 '반영한 변경'. 최근에 바꾼 곳은 쉬는 기간 동안 다시 제안하지 않음.
@@ -285,13 +344,16 @@ def analyze(campaigns: list[dict], keywords: list[dict], terms: list[dict], dail
     devices: 캠페인 × 기기 성과 (google_api.devices). 같은 방식으로 손해 나는 기기(모바일 · PC) 입찰 낮춤에 씀.
     hours: 캠페인 × 시간대 성과 (google_api.hours). 예산이 일찍 바닥나 놓치는 저녁 시간을 알림.
     effects: 지난번 반영한 변경의 앞뒤 성적 (effects.measure). 이 계정에서 자주 나빠진 종류는 폭을 줄여 제안.
-    ads: 광고 문구별 성과 (google_api.ads). 같은 광고그룹에서 클릭은 받는데 못 파는 문구 끄기에 씀."""
+    ads: 광고 문구별 성과 (google_api.ads). 같은 광고그룹에서 클릭은 받는데 못 파는 문구 끄기에 씀.
+    margin_rules: 상품별 마진 [{match, margin}]. 그 말이 든 캠페인 · 키워드 · 검색어 · 문구는 그 마진으로 계산."""
     basis = "all"
     if purchase and s.conv_basis != "all" and sum(v["sales"] for v in purchase.get("campaign", {}).values()) > 0:
         basis = "purchase"
         _apply_purchase(campaigns, purchase.get("campaign"), lambda r: r["id"])
         _apply_purchase(keywords, purchase.get("keyword"), lambda r: f"{r['adgroupId']}~{r['criterionId']}")
         _apply_purchase(terms, purchase.get("term"), lambda r: f"{r['campaignId']}|{r['term']}")
+
+    margined = apply_margins(margin_rules, s.margin, campaigns, keywords, terms, weekdays, devices, hours, ads=ads)
 
     # 전환 지연 보정: 최근 며칠은 구매가 덜 잡혀 있으니, 계정 전체에서 덜 잡힌 비율만큼 매출 · 구매를 키워서 판단
     track = tracking_check(daily)
@@ -428,6 +490,8 @@ def analyze(campaigns: list[dict], keywords: list[dict], terms: list[dict], dail
         propose("negative", term, {"campaignId": cid, "text": term, "match": "EXACT"}, "", f"[{term}]",
                 why, level="term", campaign=t["campaign"], adgroup=t["adgroup"], per_day=cost / days,
                 verdict="중단 검토", key=f"neg:{cid}|{term}")
+        # 자동 적용해도 되는 것: 구매 0건이고 구매 1건 비용의 1.5배 넘게 쓴 검색어 (계정에서 켰을 때만 홈페이지가 적용)
+        proposals[-1]["auto"] = real <= 0 and t["conv"] <= 0
     waste.sort(key=lambda x: -x["cost"])
 
     # 단어 제외: 안 팔리는 검색어에 같은 단어(예: 중고 · 무료)가 되풀이되면, 하나씩 막는 대신 그 단어를 '구문 일치'로 한 번에 막음.
@@ -694,6 +758,7 @@ def analyze(campaigns: list[dict], keywords: list[dict], terms: list[dict], dail
                 continue
         p["reason"] += tail + " 신중히 보고 적용해 주세요"
         p["careful"] = True
+        p["auto"] = False           # 자주 나빠진 종류는 자동 적용하지 않음
 
     # 구매 추적 고장 의심이면 줄이기 · 끄기 · 막기 제안은 내지 않음 (고친 뒤 다시 판단)
     held = [p for p in proposals if p["op"] in CUT_OPS] if track["suspect"] else []
@@ -723,6 +788,10 @@ def analyze(campaigns: list[dict], keywords: list[dict], terms: list[dict], dail
         if mixed > 0.5:
             insights.append({"type": "conv", "title": "구매가 아닌 전환은 뺐습니다",
                              "detail": f"구글 '전환' {round(mixed):,}건은 회원가입 · 문의 같은 다른 목표라 이익 계산에서 뺐습니다."})
+    if margined:
+        insights.append({"type": "margin", "title": "상품별 마진을 반영했습니다",
+                         "detail": f"규칙 {len(margin_rules)}개가 {margined}곳에 맞았습니다. 마진이 다른 상품은 매출을 기본 마진 {s.margin:g}% 로 쳤을 때 "
+                                   "같은 이익이 나도록 환산해 판단했습니다 (그래서 표의 매출이 구글 화면과 다를 수 있음)."})
     if exhausted:
         insights.append({"type": "exhaust", "title": "하루 예산이 일찍 바닥나는 캠페인이 있습니다",
                          "detail": " · ".join(f"{x['campaign']} {x['hour']}시쯤 (그 뒤 시간에 계정 매출 {x['lateShare'] * 100:.0f}%)" for x in exhausted[:5])
@@ -798,6 +867,7 @@ def analyze(campaigns: list[dict], keywords: list[dict], terms: list[dict], dail
         "tracking": track,
         "held": len(held),
         "exhausted": exhausted,
+        "marginApplied": margined,
         "learned": {op: r for op, r in record.items()},
         "resting": len(rested),
         "breakEvenRoas": round(1 / m, 3),

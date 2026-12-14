@@ -546,3 +546,32 @@ class DryRunTest(unittest.TestCase):
         self.assertIn("시험 분석: 제안", text)
         self.assertIn("아무것도 바꾸지 않았습니다", text)
         self.assertFalse([c for c in Api.calls if c in ("mutate", "call")])
+
+    def _g(self):
+        return gdemo.generate(until=dt.date(2026, 12, 12))
+
+    def test_margin_rules_and_auto_flag(self):
+        s = Settings.from_dict({"margin": 35})
+        g = self._g()
+        base = ga.analyze(g["campaigns"], g["keywords"], g["terms"], g["daily"], s, days=28, purchase=g["purchase"])
+        # 구매 0건에 돈만 쓴 검색어 제외는 자동 적용 표시, 그 밖은 아님
+        negs = [p for p in base["proposals"] if p["op"] == "negative"]
+        self.assertTrue(negs and all(p.get("auto") is True for p in negs))
+        self.assertFalse([p for p in base["proposals"] if p.get("auto") and p["op"] != "negative"])
+        # 머그컵 마진이 70% 면 머그컵 키워드는 덜 손해 → '머그컵' 끄기 제안이 사라지거나 약해짐
+        g = self._g()
+        rules = [{"match": "머그컵", "margin": 70}]
+        rep = ga.analyze(g["campaigns"], g["keywords"], g["terms"], g["daily"], s, days=28, purchase=g["purchase"], margin_rules=rules)
+        self.assertGreater(rep["marginApplied"], 0)
+        self.assertTrue(any(i["type"] == "margin" for i in rep["insights"]))
+        kb = {k["name"]: k for k in base["keywords"]}
+        kr = {k["name"]: k for k in rep["keywords"]}
+        self.assertAlmostEqual(kr["예쁜 머그컵"]["sales"], kb["예쁜 머그컵"]["sales"] * 2, delta=2)
+        self.assertEqual(kr["보온 텀블러"]["sales"], kb["보온 텀블러"]["sales"])        # 규칙 밖은 그대로
+        self.assertEqual(ga.margin_ratio(rules, 35, "머그잔"), None)
+        self.assertEqual(ga.margin_ratio(rules, 35, "예쁜머그컵"), 2.0)
+        # 자주 나빠진 종류는 자동 표시를 뗌
+        g = self._g()
+        rep = ga.analyze(g["campaigns"], g["keywords"], g["terms"], g["daily"], s, days=28, purchase=g["purchase"],
+                         effects=[{"op": "negative", "verdict": "나빠짐"}] * 3)
+        self.assertFalse([p for p in rep["proposals"] if p.get("auto")])
