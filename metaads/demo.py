@@ -103,3 +103,7 @@ def generate(until: dt.date | None = None, days: int = 28, seed: int = 7) -> tup
 
     account = {"id": "act_demo", "name": "연습용 가상 쇼핑몰", "currency": "KRW", "demo": True}
     return daily, window(days - 7, days), window(days - 14, days - 7), account
+
+
+# 리포트 머리의 '광고하는 페이지' 예시 (가상)
+PAGES = [{"id": "page_demo", "name": "연습용 가상 쇼핑몰", "followers": 12840, "managed": True}]

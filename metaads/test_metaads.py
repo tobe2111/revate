@@ -263,6 +263,52 @@ class RunTest(unittest.TestCase):
             self.assertEqual(run.main(["report", "--account", "1"]), 0)
 
 
+class PageTest(unittest.TestCase):
+    def test_page_calls(self):
+        seen = []
+        api = MetaAds("t", opener=opener_of(
+            {"data": [{"id": "p1", "name": "가게"}]},
+            {"data": [{"id": "p1", "name": "가게"}]},
+            {"id": "p1", "name": "가게", "followers_count": 1234}, seen=seen))
+        self.assertEqual(api.managed_pages()[0]["id"], "p1")
+        self.assertEqual(api.promoted_pages("123")[0]["id"], "p1")
+        self.assertEqual(api.page_info("p1")["followers_count"], 1234)
+        self.assertIn("/me/accounts?", seen[0])
+        self.assertIn("/act_123/promote_pages?", seen[1])
+        self.assertIn("/p1?", seen[2])
+        self.assertIn("followers_count", urllib.parse.unquote(seen[2]))
+
+    def test_account_pages_and_report_line(self):
+        fake = mock.MagicMock()
+        fake.promoted_pages.return_value = [{"id": "p1", "name": "가게"}]
+        fake.managed_pages.return_value = [{"id": "p1"}]
+        fake.page_info.return_value = {"id": "p1", "name": "가게", "followers_count": 1234}
+        pages = run.account_pages(fake, "1")
+        self.assertEqual(pages, [{"id": "p1", "name": "가게", "followers": 1234, "managed": True}])
+        daily, recent, prior, acct = demo.generate(until=dt.date(2026, 11, 30))
+        rep = analyze(daily, recent, prior, Settings.from_dict({}), account=acct)
+        rep["pages"] = pages
+        page = build_html(rep, ["요약"], False)
+        self.assertIn("광고하는 페이지: 가게 (팔로워 1,234명)", page)
+        self.assertEqual(payload(rep)["광고하는페이지"], [{"이름": "가게", "팔로워": 1234}])
+
+    def test_page_failure_does_not_break_report(self):
+        fake = mock.MagicMock()
+        fake.promoted_pages.side_effect = MetaAdsError("no", 200)
+        self.assertEqual(run.account_pages(fake, "1"), [])
+
+    def test_check_reads_pages(self):
+        fake = mock.MagicMock()
+        fake.ad_accounts.return_value = []
+        fake.managed_pages.return_value = [{"id": "p1", "name": "가게"}]
+        fake.page_info.return_value = {"id": "p1", "name": "가게", "fan_count": 5}
+        with mock.patch.dict(os.environ, {"META_ACCESS_TOKEN": "t"}), \
+                mock.patch.object(run.MetaAds, "from_env", return_value=fake):
+            self.assertEqual(run.main(["check"]), 0)
+        fake.managed_pages.assert_called_once()
+        fake.page_info.assert_called_once_with("p1")
+
+
 class ApplyTest(unittest.TestCase):
     NOW = dt.datetime(2026, 12, 13, tzinfo=dt.timezone.utc)
     OLD = "2026-11-01T00:00:00+0000"

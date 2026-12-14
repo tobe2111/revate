@@ -73,6 +73,7 @@ def save(rep: dict, out: Path) -> tuple[Path, bool]:
 def cmd_demo(args) -> int:
     daily, recent, prior, acct = demo_data.generate(until=dt.date.today() - dt.timedelta(days=1))
     rep = analyze(daily, recent, prior, settings(args), basis=args.basis, account=acct)
+    rep["pages"] = demo_data.PAGES
     page, ai_used = save(rep, Path(args.out))
     t = rep["totals"]
     summary(f"✅ 가상 데이터 리포트 완료: 소재 {len(rep['ads'])}개 · 광고세트 {len(rep['adsets'])}개 · "
@@ -107,6 +108,7 @@ def cmd_check(args) -> int:
     acct_id = args.account or os.environ.get("META_AD_ACCOUNT_ID", "").strip()
     if not acct_id:
         summary("⚠️ 점검할 광고 계정 번호(META_AD_ACCOUNT_ID)가 없습니다. 넣으면 성과 조회까지 확인합니다.")
+        check_pages(api, "")
         return 0 if ok else 1
     try:
         info = api.account(acct_id)
@@ -122,6 +124,7 @@ def cmd_check(args) -> int:
     except MetaAdsError as e:
         ok = False
         summary(f"❌ 광고 계정 확인 실패 (코드 {e.code}) → {e.hint}")
+    check_pages(api, acct_id)
     try:
         from ai import ai_ready
         summary("✅ AI 연결 설정 있음" if ai_ready() else "⚠️ AI 연결 설정이 없어 기본 요약으로 나갑니다 (선택 사항).")
@@ -130,11 +133,52 @@ def cmd_check(args) -> int:
     return 0 if ok else 1
 
 
+def check_pages(api: MetaAds, acct_id: str) -> None:
+    """광고하는 페이지 표시용 권한 점검 (pages_show_list · pages_read_engagement). 실패해도 경고만."""
+    try:
+        mine = api.managed_pages()
+        summary(f"✅ 직원 토큰으로 맡은 페이지: {len(mine)}개 (pages_show_list)")
+    except MetaAdsError as e:
+        summary(f"⚠️ 페이지 목록 실패 (코드 {e.code}) → 토큰에 pages_show_list 권한이 있는지 확인하세요.")
+        mine = []
+    try:
+        promoted = api.promoted_pages(acct_id) if acct_id else []
+    except MetaAdsError:
+        promoted = []
+    target = (promoted or mine)[:1]
+    if not target:
+        summary("⚠️ 읽어 볼 페이지가 없어 페이지 정보 읽기는 건너뜁니다.")
+        return
+    try:
+        info = api.page_info(target[0]["id"])
+        fol = int(info.get("followers_count") or info.get("fan_count") or 0)
+        summary("✅ 페이지 정보 읽기 성공 (pages_read_engagement)" + ("" if CI else f": {info.get('name', '')} · 팔로워 {fol:,}명"))
+    except MetaAdsError as e:
+        summary(f"⚠️ 페이지 정보 읽기 실패 (코드 {e.code}) → 토큰에 pages_read_engagement 권한이 있는지 확인하세요.")
+
+
 def _account_id(args) -> str:
     acct_id = args.account or os.environ.get("META_AD_ACCOUNT_ID", "").strip()
     if not acct_id:
         summary("❌ 광고 계정 번호가 없습니다. --account 또는 META_AD_ACCOUNT_ID 를 넣어 주세요.")
     return acct_id
+
+
+def account_pages(api: MetaAds, acct_id: str) -> list[dict]:
+    """이 광고 계정이 광고하는 페이지 — 이름 · 팔로워 수 · 직원이 맡은 페이지인지.
+    페이지 권한이 없거나 실패해도 리포트는 그대로 만들고 페이지 줄만 뺍니다."""
+    try:
+        promoted = list(api.promoted_pages(acct_id) or [])
+        mine = {p.get("id") for p in api.managed_pages() or []}
+        out = []
+        for p in promoted[:5]:
+            info = api.page_info(p["id"])
+            out.append({"id": info.get("id", p["id"]), "name": info.get("name") or p.get("name", ""),
+                        "followers": int(info.get("followers_count") or info.get("fan_count") or 0),
+                        "managed": p["id"] in mine})
+        return out
+    except (MetaAdsError, KeyError, TypeError, ValueError):
+        return []
 
 
 def fetch_report(api: MetaAds, acct_id: str, args):
@@ -149,6 +193,7 @@ def fetch_report(api: MetaAds, acct_id: str, args):
     rep = analyze(daily, recent, prior, settings(args), basis=args.basis,
                   since=p["since"].isoformat(), until=p["until"].isoformat(),
                   account={"id": info.get("id"), "name": info.get("name", ""), "currency": info.get("currency")})
+    rep["pages"] = account_pages(api, acct_id)
     return rep, info
 
 
