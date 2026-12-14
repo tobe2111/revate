@@ -156,6 +156,29 @@ def lag_factor(daily: list[dict], lag: int = LAG_DAYS) -> dict:
     return info
 
 
+TRACK_DAYS = 4            # 전환 추적 고장 의심: 최근 이만큼의 클릭당 매출을 평소와 견줌
+TRACK_MIN_CLICKS = 150    # 최근 클릭이 이보다 적으면 판단하지 않음
+TRACK_DROP = 0.2          # 평소의 20% 아래로 떨어지면 고장 의심
+CUT_OPS = {"bid_down", "pause", "negative", "budget_down", "troas_up", "schedule_down", "budget_move"}
+
+
+def tracking_check(daily: list[dict]) -> dict:
+    """클릭은 평소대로 나는데 최근 며칠 매출이 거의 0 이면, 장사가 안 된 게 아니라 구매 추적(태그) · 결제 페이지 고장일 수 있음.
+    그 상태로 판단하면 모든 키워드를 '손해'로 보고 깎자고 하게 되므로 알아차려서 멈춤."""
+    info = {"suspect": False}
+    if len(daily) <= TRACK_DAYS + 7:
+        return info
+    old, new = daily[:-TRACK_DAYS], daily[-TRACK_DAYS:]
+    oc, os_ = sum(d["clk"] for d in old), sum(d["sales"] for d in old)
+    rc, rs = sum(d["clk"] for d in new), sum(d["sales"] for d in new)
+    if rc < TRACK_MIN_CLICKS or oc <= 0 or os_ <= 0:
+        return info
+    ratio = (rs / rc) / (os_ / oc)
+    info.update(ratio=round(ratio, 3), recentClicks=round(rc), since=new[0]["date"])
+    info["suspect"] = ratio < TRACK_DROP
+    return info
+
+
 def cooldown_key(op: str, target: dict) -> str:
     t = target or {}
     if op.startswith("troas"):
@@ -220,7 +243,8 @@ def analyze(campaigns: list[dict], keywords: list[dict], terms: list[dict], dail
         _apply_purchase(terms, purchase.get("term"), lambda r: f"{r['campaignId']}|{r['term']}")
 
     # 전환 지연 보정: 최근 며칠은 구매가 덜 잡혀 있으니, 계정 전체에서 덜 잡힌 비율만큼 매출 · 구매를 키워서 판단
-    lag = lag_factor(daily)
+    track = tracking_check(daily)
+    lag = lag_factor(daily) if not track["suspect"] else {"factor": 1.0, "completeness": 1.0, "recentDays": LAG_DAYS}
     if lag["factor"] > 1:
         for r in campaigns + keywords + terms:
             r["sales"] *= lag["factor"]
@@ -486,6 +510,11 @@ def analyze(campaigns: list[dict], keywords: list[dict], terms: list[dict], dail
                         level="campaign", campaign=it.name, per_day=r["cost"] * vat / max(1, days / 7), verdict="감액",
                         key=f"sched:{cid}:{r['day']}")
 
+    # 구매 추적 고장 의심이면 줄이기 · 끄기 · 막기 제안은 내지 않음 (고친 뒤 다시 판단)
+    held = [p for p in proposals if p["op"] in CUT_OPS] if track["suspect"] else []
+    if held:
+        proposals = [p for p in proposals if p not in held]
+
     # 쉬는 기간: 최근에 바꾼 곳은 효과가 나올 때까지 다시 제안하지 않음
     resting = recent_changes(actions, today)
     rested = [p for p in proposals if any(k in resting for k in cooldown_keys(p["op"], p["target"]))]
@@ -509,6 +538,11 @@ def analyze(campaigns: list[dict], keywords: list[dict], terms: list[dict], dail
         if mixed > 0.5:
             insights.append({"type": "conv", "title": "구매가 아닌 전환은 뺐습니다",
                              "detail": f"구글 '전환' {round(mixed):,}건은 회원가입 · 문의 같은 다른 목표라 이익 계산에서 뺐습니다."})
+    if track["suspect"]:
+        insights.insert(0, {"type": "tracking_drop", "title": "구매가 갑자기 거의 잡히지 않습니다. 구매 추적을 먼저 확인해 주세요",
+                            "detail": f"{track['since']} 부터 최근 {TRACK_DAYS}일 클릭은 {track['recentClicks']:,}번으로 평소대로인데, 클릭당 매출이 평소의 "
+                                      f"{track['ratio'] * 100:.0f}% 입니다. 구글 태그 · 결제 완료 페이지 · 품절을 확인해 주세요. "
+                                      f"잘못된 숫자로 깎지 않도록 줄이기 · 끄기 · 막기 제안 {len(held)}건을 이번에는 내지 않았습니다."})
     if lag["factor"] > 1:
         insights.append({"type": "lag", "title": f"최근 {lag['recentDays']}일 구매가 아직 덜 잡혀 보정했습니다",
                          "detail": f"구매는 클릭 뒤 며칠 늦게 잡힙니다. 최근 {lag['recentDays']}일은 평소의 {lag['completeness'] * 100:.0f}% 만 잡혀 있어, "
@@ -568,6 +602,8 @@ def analyze(campaigns: list[dict], keywords: list[dict], terms: list[dict], dail
         "settings": {"margin": s.margin, "organic": s.organic, "vat": s.vat, "minClicks": s.min_clicks,
                      "refund": s.refund, "basis": basis, "step": s.step},
         "lag": lag,
+        "tracking": track,
+        "held": len(held),
         "resting": len(rested),
         "breakEvenRoas": round(1 / m, 3),
         "googleBreakEvenRoas": round(gbe, 3),
