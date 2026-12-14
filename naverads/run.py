@@ -920,6 +920,11 @@ def log_counts(report: dict, conf: dict) -> None:
         log("  검색 의도: 실패" if fail else f"  검색 의도: {n_sc}개 점수")
     if conf.get("autopilot"):     # 자동 운영 업체: 판정 분포(개수만), '왜 바꿀 게 없나'를 숫자로 보려고
         log("  키워드 판정: " + verdict_counts(report))
+        kws = [x for x in report.get("items") or [] if isinstance(x, dict) and str(x.get("id", "")).startswith("nkw-")]
+        held = [x for x in kws if x.get("verdict") == "판단 보류"]
+        grp = {x.get("adgroupId") for x in held if x.get("useGroupBid")}
+        # 광고그룹 단위로 판단하면 바꿀 수 있는 키워드(그룹 입찰가를 쓰는 것) · 그 광고그룹 수
+        log(f"  판단 보류 중 그룹 입찰가: {sum(1 for x in held if x.get('useGroupBid'))}/{len(held)}개 · 광고그룹 {len(grp)}곳")
     eb = report.get("effBacktest")
     if eb:                        # 효율 모드 실제 계정 검증 (개수만): 최소 클릭 기준별 판정 수 · 다음 2주 적중
         log("  효율 판단 검증: " + " | ".join(
