@@ -1,0 +1,123 @@
+"""적용 효과: 사람이 승인해 구글 광고에 반영한 변경이 실제로 도움이 됐는지, 바꾼 날 앞뒤를 같은 길이로 비교.
+
+- 키워드 입찰가 · 끄기 → 그 키워드의 성과
+- 예산 · 목표 광고 수익률 → 그 캠페인의 성과
+- 제외 키워드 → 막은 검색어에 쓰던 돈 (그 캠페인 안에서)
+
+비교는 '바꾸기 전 N일' 대 '바꾼 뒤 N일' (N = 바꾼 뒤 지난 날수, 최대 14일, 7일이 안 됐으면 아직 안 잼).
+같은 길이라 합계를 그대로 견줄 수 있습니다. 계절 · 경쟁 · 다른 변경도 섞이므로 '참고'로만 씁니다.
+"""
+from __future__ import annotations
+
+import datetime as dt
+
+MIN_DAYS = 7
+MAX_DAYS = 14
+MAX_ACTIONS = 30
+KEYWORD_OPS = ("bid_down", "bid_up", "pause")
+CAMPAIGN_OPS = ("budget_up", "budget_down", "troas_up", "troas_down")
+
+
+def _digits(v) -> str:
+    return "".join(ch for ch in str(v or "") if ch.isdigit())
+
+
+def _q(text: str) -> str:
+    """GAQL 문자열 안전하게: 작은따옴표 · 역슬래시를 막는다."""
+    return str(text).replace("\\", "\\\\").replace("'", "\\'")
+
+
+def windows(done_at: str, today: dt.date) -> tuple[str, str, str, str, int] | None:
+    """(전 시작, 전 끝, 후 시작, 후 끝, 날수). 바꾼 날 자체는 반쯤 섞여 양쪽에서 뺀다."""
+    try:
+        done = dt.datetime.fromisoformat(str(done_at).replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    d = (done + dt.timedelta(hours=9)).date()          # 한국 날짜
+    last = today - dt.timedelta(days=1)                # 어제까지 (오늘 치는 집계 중)
+    n = min(MAX_DAYS, (last - d).days)
+    if n < MIN_DAYS:
+        return None
+    return ((d - dt.timedelta(days=n)).isoformat(), (d - dt.timedelta(days=1)).isoformat(),
+            (d + dt.timedelta(days=1)).isoformat(), (d + dt.timedelta(days=n)).isoformat(), n)
+
+
+def _sum(api, cid: str, frm: str, where: str, since: str, until: str, purchase: bool) -> dict:
+    base = f"FROM {frm} WHERE {where} AND segments.date BETWEEN '{since}' AND '{until}'"
+    out = {"cost": 0.0, "clk": 0.0, "sales": 0.0, "conv": 0.0}
+    for r in api.search(cid, f"SELECT metrics.cost_micros, metrics.clicks, metrics.conversions, metrics.conversions_value {base}"):
+        m = r.get("metrics") or {}
+        out["cost"] += float(m.get("costMicros") or 0) / 1_000_000
+        out["clk"] += float(m.get("clicks") or 0)
+        if not purchase:
+            out["conv"] += float(m.get("conversions") or 0)
+            out["sales"] += float(m.get("conversionsValue") or 0)
+    if purchase:
+        for r in api.search(cid, f"SELECT metrics.conversions, metrics.conversions_value {base} "
+                                 "AND segments.conversion_action_category = 'PURCHASE'"):
+            m = r.get("metrics") or {}
+            out["conv"] += float(m.get("conversions") or 0)
+            out["sales"] += float(m.get("conversionsValue") or 0)
+    return out
+
+
+def scope(action: dict) -> tuple[str, str] | None:
+    """(FROM, WHERE) 또는 None."""
+    op, t = action.get("op", ""), action.get("target") or {}
+    camp = _digits(t.get("campaignId"))
+    if op in KEYWORD_OPS:
+        ag, cr = _digits(t.get("adgroupId")), _digits(t.get("criterionId"))
+        if ag and cr:
+            return "keyword_view", f"ad_group.id = {ag} AND ad_group_criterion.criterion_id = {cr}"
+    elif op in CAMPAIGN_OPS and camp:
+        return "campaign", f"campaign.id = {camp}"
+    elif op == "negative" and camp and str(t.get("text") or "").strip():
+        return "search_term_view", f"campaign.id = {camp} AND search_term_view.search_term = '{_q(str(t['text']).strip())}'"
+    return None
+
+
+def profit(x: dict, s) -> float:
+    cost = x["cost"] * (1.1 if s.vat else 1)
+    return x["sales"] * (1 - s.organic / 100) * (1 - s.refund / 100) * (s.margin / 100) - cost
+
+
+def judge(op: str, before: dict, after: dict, pb: float, pa: float) -> str:
+    """좋아짐 · 나빠짐 · 비슷. 기준은 실제 이익. 제외 키워드는 막은 검색어에 쓰던 돈이 줄었는지."""
+    if op == "negative":
+        return "좋아짐" if after["cost"] < before["cost"] * 0.5 else "비슷"
+    gap = pa - pb
+    scale = max(abs(pb), before["cost"], 10000.0)
+    if gap > scale * 0.1:
+        return "좋아짐"
+    if gap < -scale * 0.1:
+        return "나빠짐"
+    return "비슷"
+
+
+def measure(api, cid: str, actions: list[dict], s, today: dt.date, purchase: bool = True) -> list[dict]:
+    out = []
+    for a in actions[:MAX_ACTIONS]:
+        w = windows(a.get("doneAt", ""), today)
+        sc = scope(a)
+        if not w or not sc:
+            continue
+        b0, b1, a0, a1, n = w
+        before = _sum(api, cid, sc[0], sc[1], b0, b1, purchase)
+        after = _sum(api, cid, sc[0], sc[1], a0, a1, purchase)
+        pb, pa = profit(before, s), profit(after, s)
+        out.append({
+            "actionId": a.get("id"), "op": a.get("op"), "label": a.get("label", ""), "name": a.get("name", ""),
+            "from": a.get("before", ""), "to": a.get("after", ""), "doneAt": a.get("doneAt", ""), "days": n,
+            "before": {k: round(v) for k, v in before.items()} | {"profit": round(pb)},
+            "after": {k: round(v) for k, v in after.items()} | {"profit": round(pa)},
+            "verdict": judge(a.get("op", ""), before, after, pb, pa),
+        })
+    return out
+
+
+def summarize(effects: list[dict]) -> dict:
+    """화면 · 메일 맨 위 한 줄: 잰 변경 수, 좋아짐 수, 이익 차이 합(제외 키워드는 아낀 광고비)."""
+    gain = sum(e["after"]["profit"] - e["before"]["profit"] for e in effects if e["op"] != "negative")
+    saved = sum(max(0, e["before"]["cost"] - e["after"]["cost"]) for e in effects if e["op"] == "negative")
+    return {"measured": len(effects), "better": sum(1 for e in effects if e["verdict"] == "좋아짐"),
+            "worse": sum(1 for e in effects if e["verdict"] == "나빠짐"), "profitGain": round(gain), "negSaved": round(saved)}
