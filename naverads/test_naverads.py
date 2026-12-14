@@ -4952,3 +4952,19 @@ class IntentLowHeldTest(unittest.TestCase):
         self.assertEqual(b.verdict, "판단 보류")     # 의도 강함
         self.assertEqual(c.verdict, "판단 보류")     # 클릭 3번은 너무 적음
         self.assertEqual(d.verdict, "판단 보류")     # 싸게 사는 클릭
+
+
+class DashRedirectTest(unittest.TestCase):
+    def test_follows_moved_site_with_same_method_only_to_ur_team(self):
+        # 12-14 밤 홈페이지가 새 주소로 옮겨 옛 주소가 301 을 돌려주자, POST 가 GET 으로 바뀌어 405 로 리포트 · 감지가 멈춤
+        import dashhttp
+        h = dashhttp._Keep()
+        req = urllib.request.Request("https://website.example.workers.dev/ads/api/clients", data=b'{"a":1}', method="POST",
+                                     headers={"Authorization": "Bearer k", "Content-Type": "application/json"})
+        nr = h.redirect_request(req, None, 301, "Moved", {}, "https://app.ur-team.com/ads/api/clients")
+        self.assertEqual(nr.get_method(), "POST")                       # 방식 · 내용 · 연동 키를 그대로
+        self.assertEqual(nr.data, b'{"a":1}')
+        self.assertEqual(dict(nr.header_items()).get("Authorization"), "Bearer k")
+        self.assertIsNone(h.redirect_request(req, None, 301, "Moved", {}, "https://evil.example.com/x"))   # 다른 곳엔 키를 안 보냄
+        self.assertIsNone(h.redirect_request(req, None, 301, "Moved", {}, "http://app.ur-team.com/x"))     # https 만
+        self.assertTrue(dashhttp.trusted("https://ur-team.com/a") and not dashhttp.trusted("https://ur-team.com.evil.io/a"))

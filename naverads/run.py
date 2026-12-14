@@ -36,6 +36,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+import dashhttp                                    # noqa: E402
 from ai import _payload, weekly_memo, write_comment   # noqa: E402
 from calibrate import tune                         # noqa: E402
 from channels import attach as attach_channels, fetch_store   # noqa: E402
@@ -85,7 +86,7 @@ class Dashboard:
         retry_ok = not (method == "POST" and "/notify/" in path)
         for attempt in range(3):
             try:
-                with urllib.request.urlopen(req, timeout=60) as r:
+                with dashhttp.urlopen(req, timeout=60) as r:      # 홈페이지가 주소를 옮겨도 같은 요청으로 따라감
                     raw = r.read().decode()
                     return json.loads(raw) if raw else None
             except urllib.error.HTTPError as e:

@@ -78,7 +78,8 @@ def dashboard_accounts(env=os.environ, everyone: bool = False) -> tuple[list[dic
         # everyone: 시험 실행, 발송을 아직 안 켠 계정의 키도 받음 (메일은 운영사에게만 가고 광고는 안 바꿈)
         req = urllib.request.Request(url + "/ads/api/credentials" + ("?all=1" if everyone else ""), headers={"Authorization": f"Bearer {token}",
                                                                              "User-Agent": "ads-report-bot"})
-        with urllib.request.urlopen(req, timeout=30) as r:
+        import dashhttp
+        with dashhttp.urlopen(req, timeout=30) as r:          # 홈페이지가 주소를 옮겨도 같은 요청으로 따라감
             data = json.loads(r.read().decode() or "{}")
         out = [a for a in data.get("accounts", []) if isinstance(a, dict)]
         dl = data.get("datalab")
