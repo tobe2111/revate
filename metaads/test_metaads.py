@@ -322,6 +322,16 @@ class PageTest(unittest.TestCase):
         fake.account.assert_called_once_with("act_7")
         fake.page_info.assert_called_once_with("p1")
 
+    def test_warmup_reads_only(self):
+        fake = mock.MagicMock()
+        fake.ad_accounts.return_value = [{"id": "act_7"}]
+        with mock.patch.dict(os.environ, {"META_ACCESS_TOKEN": "t"}), \
+                mock.patch.object(run.MetaAds, "from_env", return_value=fake), \
+                mock.patch.object(run.time, "sleep"):
+            self.assertEqual(run.main(["warmup", "--calls", "9", "--interval", "0"]), 0)
+        self.assertEqual(fake.me.call_count + fake.account.call_count + fake.get.call_count, 9)
+        fake.post.assert_not_called()
+
 
 class ApplyTest(unittest.TestCase):
     NOW = dt.datetime(2026, 12, 13, tzinfo=dt.timezone.utc)

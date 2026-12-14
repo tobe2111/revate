@@ -5,11 +5,11 @@ on:
   workflow_dispatch:
     inputs:
       mode:
-        description: "demo = 가상 리포트 / check = 연결 점검 / report = 실제 분석 / plan = 바뀔 것 미리보기 / apply = 실제 적용(아래 확인 칸 필요) / sandbox-test = 연습용 계정 적용·되돌리기 시험"
+        description: "demo = 가상 리포트 / check = 연결 점검 / report = 실제 분석 / plan = 바뀔 것 미리보기 / apply = 실제 적용(아래 확인 칸 필요) / sandbox-test = 연습용 계정 적용·되돌리기 시험 / warmup = 앱 검수용 읽기 호출 550회 (약 1시간, 바꾸는 것 없음)"
         required: true
         default: demo
         type: choice
-        options: [demo, check, report, plan, apply, sandbox-test]
+        options: [demo, check, report, plan, apply, sandbox-test, warmup]
       confirm:
         description: "apply 일 때만: 정말 바꾸려면 '적용' 이라고 입력 (담당자 승인 버튼)"
         required: false
@@ -27,7 +27,7 @@ jobs:
   run:
     if: github.repository == 'tobe2111/revate'
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
         with:
