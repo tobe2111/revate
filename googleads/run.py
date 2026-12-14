@@ -1,0 +1,315 @@
+"""구글 광고 AI 리포트 실행.
+
+  python googleads/run.py demo                         가상 데이터로 리포트 만들기 (구글 연결 없이)
+  python googleads/run.py demo --push --account 123-456-7890
+                                                       가상 리포트를 홈페이지에 올려 승인 화면을 미리 보기
+                                                       (가상 리포트의 제안은 홈페이지가 적용하지 않음)
+  python googleads/run.py check                        구글 연결 점검 (아무것도 바꾸지 않음)
+  python googleads/run.py report --account 123-456-7890  한 계정을 분석해 파일로 저장
+  python googleads/run.py sync                         홈페이지에 등록된 모든 구글 계정을 분석해 올림 (매일 아침)
+
+광고는 바꾸지 않습니다. 제안은 홈페이지 운영사 화면(/super/gads)에 '승인 대기'로 올라가고,
+운영사가 '전 → 후'를 보고 확인을 눌러야 구글 광고에 반영됩니다.
+
+환경 변수
+  GOOGLE_ADS_*         google_api.py 설명 참고. 없으면 홈페이지 운영사 콘솔 '열쇠 칸'에 넣은 값을 받아 씀
+  DASHBOARD_URL        유어팀 홈페이지 주소 (sync · --push)
+  DASHBOARD_TOKEN      운영사 콘솔 → 광고 리포트에서 발급한 연동 키
+
+GitHub 실행 기록은 공개될 수 있어, CI(GITHUB_ACTIONS)에서는 계정 이름 · 금액을 로그에 쓰지 않고 개수만 적습니다.
+"""
+
+from __future__ import annotations
+
+import argparse
+import datetime as dt
+import json
+import os
+import sys
+import time
+import urllib.error
+import urllib.request
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+sys.path.insert(0, str(HERE.parent / "naverads"))
+
+from analyze import Settings                                    # noqa: E402
+from analyze_google import analyze                              # noqa: E402
+from google_api import GoogleAds, GoogleAdsError, dashed, digits  # noqa: E402
+import demo as demo_data                                        # noqa: E402
+from report import ai_comment, build_html, rule_comment         # noqa: E402
+
+PERIOD_DAYS = 28
+CI = bool(os.environ.get("GITHUB_ACTIONS"))
+KEY_NAMES = ("GOOGLE_ADS_DEVELOPER_TOKEN", "GOOGLE_ADS_CLIENT_ID", "GOOGLE_ADS_CLIENT_SECRET",
+             "GOOGLE_ADS_REFRESH_TOKEN", "GOOGLE_ADS_LOGIN_CUSTOMER_ID")
+
+
+def summary(line: str) -> None:
+    """화면과 GitHub 실행 요약(Summary)에 함께 적기."""
+    print(line, flush=True)
+    path = os.environ.get("GITHUB_STEP_SUMMARY")
+    if path:
+        with open(path, "a", encoding="utf-8") as f:
+            f.write(line + "\n\n")
+
+
+def periods(today: dt.date) -> tuple[dt.date, dt.date]:
+    until = today - dt.timedelta(days=1)         # 오늘 치는 아직 집계 중
+    return until - dt.timedelta(days=PERIOD_DAYS - 1), until
+
+
+class Dashboard:
+    """유어팀 홈페이지의 광고 연동 API (/ads/api/gads/…)."""
+
+    def __init__(self, url: str, token: str, opener=None):
+        self.url, self.token = url.rstrip("/"), token
+        self._open = opener or urllib.request.urlopen
+
+    @classmethod
+    def from_env(cls) -> "Dashboard | None":
+        url, token = os.environ.get("DASHBOARD_URL", "").strip(), os.environ.get("DASHBOARD_TOKEN", "").strip()
+        return cls(url, token) if url and token else None
+
+    def call(self, method: str, path: str, body=None):
+        data = json.dumps(body, ensure_ascii=False).encode() if body is not None else None
+        req = urllib.request.Request(self.url + path, data=data, method=method, headers={
+            "Authorization": f"Bearer {self.token}", "Content-Type": "application/json", "User-Agent": "ads-report-bot"})
+        for attempt in range(3):
+            try:
+                with self._open(req, timeout=60) as r:
+                    raw = r.read().decode()
+                    return json.loads(raw) if raw else None
+            except urllib.error.HTTPError as e:
+                if e.code >= 500 and attempt < 2:
+                    time.sleep(3)
+                    continue
+                raise RuntimeError(f"홈페이지 {method} → HTTP {e.code}" + (" (연동 키를 확인하세요)" if e.code == 401 else "")) from None
+            except urllib.error.URLError:
+                if attempt < 2:
+                    time.sleep(3)
+                    continue
+                raise
+
+    def accounts(self) -> list[dict]:
+        return (self.call("GET", "/ads/api/gads/accounts") or {}).get("accounts", [])
+
+    def credentials(self) -> dict:
+        return self.call("GET", "/ads/api/gads/credentials") or {}
+
+    def put_report(self, cid: str, report: dict) -> dict:
+        return self.call("PUT", f"/ads/api/gads/reports/{digits(cid)}", report) or {}
+
+
+def google_from(dash: Dashboard | None) -> GoogleAds:
+    """GitHub Secret 에 열쇠가 있으면 그것, 없으면 홈페이지 운영사 콘솔 '열쇠 칸'의 값."""
+    env = {k: os.environ.get(k, "") for k in KEY_NAMES}
+    if not all(env[k].strip() for k in KEY_NAMES[:4]) and dash:
+        try:
+            got = dash.credentials()
+            for k in KEY_NAMES:
+                if not env[k].strip() and got.get(k):
+                    env[k] = str(got[k])
+        except Exception as e:      # noqa: BLE001
+            summary(f"⚠️ 홈페이지에서 구글 열쇠를 받지 못했습니다 ({type(e).__name__})")
+    return GoogleAds.from_env(env)
+
+
+def settings_of(a: dict | None, args=None) -> Settings:
+    d = dict(a or {})
+    if args is not None:
+        d.setdefault("margin", args.margin)
+        d.setdefault("minClicks", args.min_clicks)
+        if args.no_vat:
+            d["vat"] = False
+    return Settings.from_dict(d)
+
+
+def build(api: GoogleAds, cid: str, s: Settings, today: dt.date, brand_terms=None) -> dict:
+    since, until = periods(today)
+    a, b = since.isoformat(), until.isoformat()
+    info = api.account(cid)
+    camps = api.campaigns(cid, a, b)
+    kws = api.keywords(cid, a, b)
+    terms = api.search_terms(cid, a, b)
+    daily = api.daily(cid, a, b)
+    purchase = None
+    if s.conv_basis != "all":
+        try:
+            purchase = {lvl: api.purchase_values(cid, a, b, lvl) for lvl in ("campaign", "keyword", "term")}
+        except GoogleAdsError as e:      # 구매 분류를 못 읽으면 구글 '전환' 그대로
+            summary(f"⚠️ 구매 전환만 따로 읽지 못해 전체 전환으로 계산합니다 ({e.code})")
+    rep = analyze(camps, kws, terms, daily, s, since=a, until=b, days=PERIOD_DAYS, account=info,
+                  purchase=purchase, brand_terms=brand_terms)
+    return finish(rep)
+
+
+def finish(rep: dict) -> dict:
+    text = ai_comment(rep)
+    rep["comment"] = text.splitlines() if text else rule_comment(rep)
+    rep["aiComment"] = bool(text)
+    rep["generatedAt"] = dt.datetime.now(dt.timezone.utc).isoformat()
+    return rep
+
+
+def save(rep: dict, out: Path) -> Path:
+    out.mkdir(parents=True, exist_ok=True)
+    (out / "report.json").write_text(json.dumps(rep, ensure_ascii=False, indent=1), encoding="utf-8")
+    page = out / "report.html"
+    page.write_text(build_html(rep, rep["comment"], rep.get("aiComment", False)), encoding="utf-8")
+    return page
+
+
+def demo_report(args) -> dict:
+    g = demo_data.generate(until=dt.date.today() - dt.timedelta(days=1))
+    rep = analyze(g["campaigns"], g["keywords"], g["terms"], g["daily"], settings_of(None, args),
+                  since=g["since"], until=g["until"], days=g["days"], account=g["account"], purchase=g["purchase"])
+    return finish(rep)
+
+
+def cmd_demo(args) -> int:
+    rep = demo_report(args)
+    page = save(rep, Path(args.out))
+    summary(f"✅ 가상 데이터 리포트 완료: 캠페인 {len(rep['campaigns'])}개 · 키워드 {len(rep['keywords'])}개 · "
+            f"승인 대기 제안 {len(rep['proposals'])}건 · AI 코멘트 {'사용' if rep['aiComment'] else '없음(기본 요약)'}")
+    summary(f"   결과 파일: {page}")
+    if args.push:
+        dash = Dashboard.from_env()
+        if not dash:
+            summary("❌ 홈페이지에 올리려면 DASHBOARD_URL · DASHBOARD_TOKEN 이 필요합니다.")
+            return 1
+        acct = digits(args.account or "")
+        if len(acct) != 10:
+            summary("❌ --account 에 홈페이지에 등록한 구글 고객 ID(예: 123-456-7890)를 넣어 주세요.")
+            return 1
+        rep["account"]["id"] = dashed(acct)
+        res = dash.put_report(acct, rep)
+        summary("✅ 홈페이지에 가상 리포트를 올렸습니다. 운영사 콘솔 → 구글 광고에서 승인 화면을 볼 수 있습니다."
+                if res.get("ok") else f"❌ 올리기 실패: {res.get('error', '알 수 없음')}")
+    return 0
+
+
+def cmd_check(args) -> int:
+    dash = Dashboard.from_env()
+    api = google_from(dash)
+    miss = api.missing()
+    if miss:
+        summary("❌ 구글 열쇠가 없습니다: " + ", ".join(miss) + " → googleads/README.md 의 '처음 설정'을 따라 넣어 주세요.")
+        return 1
+    try:
+        api.access_token()
+        summary("✅ 구글 로그인(갱신 토큰) 정상")
+    except GoogleAdsError as e:
+        summary(f"❌ 구글 로그인 실패 ({e.code}) → {e.hint}")
+        return 1
+    ok = True
+    try:
+        acc = api.accessible()
+        summary(f"✅ 이 로그인으로 바로 볼 수 있는 계정: {len(acc)}개")
+    except GoogleAdsError as e:
+        summary(f"❌ 계정 목록 실패 ({e.code}) → {e.hint}")
+        return 1
+    if api.login_customer_id:
+        try:
+            kids = api.child_accounts()
+            tests = sum(1 for k in kids if k["test"])
+            summary(f"✅ 관리자 계정 아래 광고 계정 {len(kids)}개" + (f" (테스트 계정 {tests}개)" if tests else ""))
+        except GoogleAdsError as e:
+            ok = False
+            summary(f"⚠️ 관리자 계정의 하위 계정 목록 실패 ({e.code}) → {e.hint}")
+    else:
+        summary("⚠️ GOOGLE_ADS_LOGIN_CUSTOMER_ID(관리자 계정 번호)가 없습니다. 대행사 관리자 계정으로 여러 광고주를 보려면 넣어 주세요.")
+    cid = args.account
+    if cid:
+        try:
+            info = api.account(cid)
+            since, until = periods(dt.date.today())
+            camps = api.campaigns(cid, since.isoformat(), until.isoformat())
+            summary(f"✅ 광고 계정 접근 가능{' (테스트 계정)' if info['test'] else ''} · 통화 {info['currency']} · 캠페인 {len(camps)}개")
+            if info["currency"] and info["currency"] != "KRW":
+                summary("⚠️ 원화(KRW)가 아닌 계정입니다. 금액은 그 통화 그대로 계산됩니다.")
+        except GoogleAdsError as e:
+            ok = False
+            summary(f"❌ 광고 계정 확인 실패 ({e.code}) → {e.hint}")
+    try:
+        from ai import ai_ready
+        summary("✅ AI 연결 설정 있음" if ai_ready() else "⚠️ AI 연결 설정이 없어 기본 요약으로 나갑니다 (선택 사항).")
+    except ImportError:
+        summary("⚠️ anthropic 패키지가 없어 AI 코멘트 없이 기본 요약으로 나갑니다.")
+    return 0 if ok else 1
+
+
+def cmd_report(args) -> int:
+    cid = args.account or os.environ.get("GOOGLE_ADS_CUSTOMER_ID", "").strip()
+    if len(digits(cid)) != 10:
+        summary("❌ 구글 고객 ID(예: 123-456-7890)를 --account 로 넣어 주세요.")
+        return 1
+    api = google_from(Dashboard.from_env())
+    try:
+        rep = build(api, cid, settings_of(None, args), dt.date.today())
+    except GoogleAdsError as e:
+        summary(f"❌ 구글 성과 조회 실패 ({e.code}) → {e.hint}")
+        return 1
+    if CI:     # 공개 로그: 개수만. 결과 파일도 올리지 않음
+        summary(f"✅ 분석 완료: 캠페인 {len(rep['campaigns'])}개 · 키워드 {len(rep['keywords'])}개 · 제안 {len(rep['proposals'])}건")
+        return 0
+    page = save(rep, Path(args.out))
+    summary(f"✅ 리포트 완료 ({'AI 코멘트' if rep['aiComment'] else '기본 요약'}): {page}")
+    return 0
+
+
+def cmd_sync(args) -> int:
+    dash = Dashboard.from_env()
+    if not dash:
+        summary("❌ DASHBOARD_URL · DASHBOARD_TOKEN 이 없습니다. GitHub → Settings → Secrets 에 넣어 주세요.")
+        return 1
+    try:
+        accounts = [a for a in dash.accounts() if a.get("managed", True)]
+    except Exception as e:     # noqa: BLE001
+        summary(f"❌ 홈페이지에서 구글 계정 목록을 받지 못했습니다: {e}")
+        return 1
+    if not accounts:
+        summary("ℹ️ 홈페이지에 등록된 구글 광고 계정이 없습니다. 운영사 콘솔 → 구글 광고에서 계정을 추가하면 다음 실행부터 분석합니다.")
+        return 0
+    api = google_from(dash)
+    miss = api.missing()
+    if miss:
+        summary("ℹ️ 구글 열쇠가 아직 없어 건너뜁니다: " + ", ".join(miss) + " (운영사 콘솔 → 설정 · 보안 → 열쇠 칸)")
+        return 0
+    ok = failed = props = 0
+    for a in accounts:
+        cid = a.get("customerId", "")
+        try:
+            rep = build(api, cid, settings_of(a.get("settings")), dt.date.today(), brand_terms=(a.get("settings") or {}).get("brandTerms"))
+            res = dash.put_report(cid, rep)
+            if not res.get("ok"):
+                raise RuntimeError(res.get("error", "홈페이지가 리포트를 받지 않음"))
+            ok += 1
+            props += len(rep["proposals"])
+        except GoogleAdsError as e:
+            failed += 1
+            summary(f"⚠️ 계정 1곳 실패 ({e.code}) → {e.hint}" if CI else f"⚠️ {dashed(cid)} 실패 ({e.code}) → {e.hint}")
+        except Exception as e:     # noqa: BLE001
+            failed += 1
+            summary(f"⚠️ 계정 1곳 실패 ({type(e).__name__})" if CI else f"⚠️ {dashed(cid)} 실패: {e}")
+    summary(f"✅ 구글 계정 {len(accounts)}곳 중 {ok}곳 분석 · 승인 대기 제안 {props}건" + (f" · 실패 {failed}곳" if failed else ""))
+    return 0 if ok or not failed else 1
+
+
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser(description="구글 광고 AI 리포트")
+    ap.add_argument("mode", choices=["demo", "check", "report", "sync"])
+    ap.add_argument("--account", default="")
+    ap.add_argument("--margin", type=float, default=30.0)
+    ap.add_argument("--min-clicks", type=int, default=30)
+    ap.add_argument("--no-vat", action="store_true")
+    ap.add_argument("--push", action="store_true", help="demo: 가상 리포트를 홈페이지에 올림")
+    ap.add_argument("--out", default="googleads-out")
+    args = ap.parse_args(argv)
+    return {"demo": cmd_demo, "check": cmd_check, "report": cmd_report, "sync": cmd_sync}[args.mode](args)
+
+
+if __name__ == "__main__":
+    sys.exit(main())
