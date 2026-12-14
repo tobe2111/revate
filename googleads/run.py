@@ -39,6 +39,7 @@ from analyze import Settings                                    # noqa: E402
 from analyze_google import analyze                              # noqa: E402
 from google_api import GoogleAds, GoogleAdsError, dashed, digits  # noqa: E402
 import demo as demo_data                                        # noqa: E402
+import effects                                                  # noqa: E402
 from report import ai_comment, build_html, rule_comment         # noqa: E402
 
 PERIOD_DAYS = 28
@@ -100,6 +101,9 @@ class Dashboard:
     def credentials(self) -> dict:
         return self.call("GET", "/ads/api/gads/credentials") or {}
 
+    def actions(self, cid: str) -> list[dict]:
+        return (self.call("GET", f"/ads/api/gads/actions/{digits(cid)}") or {}).get("actions", [])
+
     def put_report(self, cid: str, report: dict) -> dict:
         return self.call("PUT", f"/ads/api/gads/reports/{digits(cid)}", report) or {}
 
@@ -147,6 +151,19 @@ def build(api: GoogleAds, cid: str, s: Settings, today: dt.date, brand_terms=Non
     return finish(rep)
 
 
+def add_effects(api: GoogleAds, dash, cid: str, rep: dict, s: Settings) -> None:
+    """승인해 반영한 변경의 앞뒤 성과(effects.py). 못 재도 리포트는 그대로 올린다."""
+    try:
+        acts = dash.actions(cid) if dash else []
+        if not acts:
+            return
+        eff = effects.measure(api, cid, acts, s, dt.date.today(), purchase=s.conv_basis != "all")
+        rep["effects"] = eff
+        rep["effectsSummary"] = effects.summarize(eff)
+    except Exception as e:      # noqa: BLE001
+        summary(f"⚠️ 적용 효과를 재지 못했습니다 ({type(e).__name__})")
+
+
 def finish(rep: dict) -> dict:
     text = ai_comment(rep)
     rep["comment"] = text.splitlines() if text else rule_comment(rep)
@@ -167,6 +184,8 @@ def demo_report(args) -> dict:
     g = demo_data.generate(until=dt.date.today() - dt.timedelta(days=1))
     rep = analyze(g["campaigns"], g["keywords"], g["terms"], g["daily"], settings_of(None, args),
                   since=g["since"], until=g["until"], days=g["days"], account=g["account"], purchase=g["purchase"])
+    rep["effects"] = demo_data.effects(dt.date.today())
+    rep["effectsSummary"] = effects.summarize(rep["effects"])
     return finish(rep)
 
 
@@ -283,7 +302,9 @@ def cmd_sync(args) -> int:
     for a in accounts:
         cid = a.get("customerId", "")
         try:
-            rep = build(api, cid, settings_of(a.get("settings")), dt.date.today(), brand_terms=(a.get("settings") or {}).get("brandTerms"))
+            s = settings_of(a.get("settings"))
+            rep = build(api, cid, s, dt.date.today(), brand_terms=(a.get("settings") or {}).get("brandTerms"))
+            add_effects(api, dash, cid, rep, s)
             res = dash.put_report(cid, rep)
             if not res.get("ok"):
                 raise RuntimeError(res.get("error", "홈페이지가 리포트를 받지 않음"))

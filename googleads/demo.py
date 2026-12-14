@@ -114,3 +114,22 @@ def generate(until: dt.date | None = None, days: int = 28, seed: int = 11) -> di
             "daily": [{k: (round(v, 1) if isinstance(v, float) else v) for k, v in d.items()} for d in sorted(daily.values(), key=lambda x: x["date"])],
             "purchase": {"campaign": purchase_c, "keyword": purchase_k, "term": purchase_t},
             "account": account, "since": start.isoformat(), "until": until.isoformat(), "days": days}
+
+
+def effects(today: dt.date) -> list[dict]:
+    """연습 화면용 가짜 '적용 효과' 3줄 (effects.measure 와 같은 모양)."""
+    done = (today - dt.timedelta(days=16)).isoformat() + "T01:00:00+00:00"
+    row = lambda i, op, label, name, frm, to, b, a, v: {   # noqa: E731
+        "actionId": i, "op": op, "label": label, "name": name, "from": frm, "to": to, "doneAt": done, "days": 14,
+        "before": b, "after": a, "verdict": v}
+    return [
+        row(1, "bid_down", "입찰가 낮춤", "텀블러", "700", "560",
+            {"cost": 182000, "clk": 260, "conv": 3, "sales": 210000, "profit": -119000},
+            {"cost": 121000, "clk": 205, "conv": 3, "sales": 205000, "profit": -59500}, "좋아짐"),
+        row(2, "negative", "제외 키워드 등록", "중고 텀블러", "", "[중고 텀블러]",
+            {"cost": 41000, "clk": 58, "conv": 0, "sales": 0, "profit": -41000},
+            {"cost": 0, "clk": 0, "conv": 0, "sales": 0, "profit": 0}, "좋아짐"),
+        row(3, "budget_up", "하루 예산 올림", "브랜드_검색", "50000", "60000",
+            {"cost": 610000, "clk": 1400, "conv": 52, "sales": 3100000, "profit": 320000},
+            {"cost": 690000, "clk": 1580, "conv": 55, "sales": 3240000, "profit": 282000}, "비슷"),
+    ]

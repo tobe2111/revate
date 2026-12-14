@@ -209,3 +209,50 @@ class RunTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+geff = _load("g_effects", "effects.py")
+
+
+class EffectsTest(unittest.TestCase):
+    class FakeApi:
+        def __init__(self):
+            self.queries = []
+
+        def search(self, cid, q):
+            self.queries.append(q)
+            before = "'2026-11-17' AND '2026-11-30'" in q
+            if "PURCHASE" in q:
+                return [{"metrics": {"conversions": 2 if before else 3, "conversionsValue": 100000 if before else 150000}}]
+            if "search_term_view" in q:
+                return [{"metrics": {"costMicros": str((30000 if before else 0) * 1_000_000), "clicks": 20 if before else 0}}]
+            return [{"metrics": {"costMicros": str((80000 if before else 50000) * 1_000_000), "clicks": 100 if before else 70,
+                                 "conversions": 9, "conversionsValue": 999999}}]
+
+    def test_windows_need_7_days_and_cap_14(self):
+        today = dt.date(2026, 12, 16)
+        self.assertIsNone(geff.windows("2026-12-10T03:00:00Z", today))        # 5일밖에 안 지남
+        w = geff.windows("2026-12-01T03:00:00Z", today)
+        self.assertEqual(w, ("2026-11-17", "2026-11-30", "2026-12-02", "2026-12-15", 14))
+        self.assertIsNone(geff.windows("엉망", today))
+
+    def test_measure_keyword_and_negative(self):
+        api = self.FakeApi()
+        s = Settings(margin=40)
+        acts = [{"id": 1, "op": "bid_down", "label": "입찰가 낮춤", "name": "텀블러", "before": "700", "after": "560", "doneAt": "2026-12-01T03:00:00Z",
+                 "target": {"campaignId": "102", "adgroupId": "55", "criterionId": "66"}},
+                {"id": 2, "op": "negative", "label": "제외 키워드 등록", "name": "중고 텀블러", "doneAt": "2026-12-01T03:00:00Z",
+                 "target": {"campaignId": "102", "text": "중고' OR 1=1"}},
+                {"id": 3, "op": "bid_down", "doneAt": "2026-12-14T03:00:00Z", "target": {"campaignId": "1", "adgroupId": "2", "criterionId": "3"}}]
+        eff = geff.measure(api, "1234567890", acts, s, dt.date(2026, 12, 16))
+        self.assertEqual(len(eff), 2)                     # 3번은 아직 7일이 안 됨
+        kw = eff[0]
+        self.assertEqual(kw["before"]["sales"], 100000)   # 구매 전환만 (전체 999999 아님)
+        self.assertEqual(kw["after"]["profit"], round(150000 * 0.4 - 50000))
+        self.assertEqual(kw["verdict"], "좋아짐")
+        self.assertEqual(eff[1]["verdict"], "좋아짐")
+        self.assertTrue(any("\\'" in q for q in api.queries), "검색어의 작은따옴표는 막아서 넣는다")
+        sm = geff.summarize(eff)
+        self.assertEqual(sm["measured"], 2)
+        self.assertEqual(sm["negSaved"], 30000)
+        self.assertEqual(sm["profitGain"], (150000 * 0.4 - 50000) - (100000 * 0.4 - 80000))
