@@ -158,11 +158,16 @@ def build(api: GoogleAds, cid: str, s: Settings, today: dt.date, brand_terms=Non
         devices = None
         summary(f"⚠️ 기기별 성과를 읽지 못해 기기 입찰 제안은 건너뜁니다 ({e.code})")
     try:
+        hours = api.hours(cid, a, b)
+    except GoogleAdsError as e:
+        hours = None
+        summary(f"⚠️ 시간대별 성과를 읽지 못해 예산 소진 시각은 건너뜁니다 ({e.code})")
+    try:
         ads = api.ads(cid, a, b)
     except GoogleAdsError as e:
         ads = None
         summary(f"⚠️ 광고 문구별 성과를 읽지 못해 문구 제안은 건너뜁니다 ({e.code})")
-    rep = analyze(camps, kws, terms, daily, s, since=a, until=b, days=PERIOD_DAYS, account=info, history=history, weekdays=weekdays, devices=devices, ads=ads, effects=past,
+    rep = analyze(camps, kws, terms, daily, s, since=a, until=b, days=PERIOD_DAYS, account=info, history=history, weekdays=weekdays, devices=devices, ads=ads, effects=past, hours=hours,
                   purchase=purchase, brand_terms=brand_terms, actions=actions, today=today)
     return finish(rep)
 
@@ -222,7 +227,7 @@ def save(rep: dict, out: Path) -> Path:
 def demo_report(args) -> dict:
     g = demo_data.generate(until=dt.date.today() - dt.timedelta(days=1))
     rep = analyze(g["campaigns"], g["keywords"], g["terms"], g["daily"], settings_of(None, args),
-                  since=g["since"], until=g["until"], days=g["days"], account=g["account"], purchase=g["purchase"], weekdays=g["weekdays"], devices=g["devices"], ads=g["ads"])
+                  since=g["since"], until=g["until"], days=g["days"], account=g["account"], purchase=g["purchase"], weekdays=g["weekdays"], devices=g["devices"], ads=g["ads"], hours=g["hours"])
     rep["effects"] = demo_data.effects(dt.date.today())
     rep["effectsSummary"] = effects.summarize(rep["effects"])
     return finish(rep)
@@ -248,6 +253,54 @@ def cmd_demo(args) -> int:
         summary("✅ 홈페이지에 가상 리포트를 올렸습니다. 운영사 콘솔 → 구글 광고에서 승인 화면을 볼 수 있습니다."
                 if res.get("ok") else f"❌ 올리기 실패: {res.get('error', '알 수 없음')}")
     return 0
+
+
+def probes(api: GoogleAds, cid: str, since: str, until: str) -> list[tuple[str, object]]:
+    """분석이 쓰는 질문을 하나씩. (이름, 부르는 함수)."""
+    return [
+        ("키워드 성과", lambda: api.keywords(cid, since, until)),
+        ("실제 검색어", lambda: api.search_terms(cid, since, until)),
+        ("날짜별 합계", lambda: api.daily(cid, since, until)),
+        ("요일별 성과", lambda: api.weekdays(cid, since, until)),
+        ("기기별 성과", lambda: api.devices(cid, since, until)),
+        ("광고 문구별 성과", lambda: api.ads(cid, since, until)),
+        ("시간대별 성과", lambda: api.hours(cid, since, until)),
+        ("구매 전환만 (캠페인)", lambda: api.purchase_values(cid, since, until, "campaign")),
+        ("구매 전환만 (키워드)", lambda: api.purchase_values(cid, since, until, "keyword")),
+        ("구매 전환만 (검색어)", lambda: api.purchase_values(cid, since, until, "term")),
+        ("계정 합계 (효과 시장 보정)", lambda: effects._sum(api, cid, "customer", "", since, until, True)),
+    ]
+
+
+def dry_run(api: GoogleAds, cid: str) -> bool:
+    """실제 계정에서 '보기만': 질문이 모두 통하는지, 분석하면 어떤 제안이 몇 건 나오는지. 구글 · 홈페이지에 아무것도 쓰지 않음."""
+    today = dt.date.today()
+    since, until = (today - dt.timedelta(days=7)).isoformat(), (today - dt.timedelta(days=1)).isoformat()
+    ok = True
+    for name, fn in probes(api, cid, since, until):
+        try:
+            got = fn()
+            n = len(got) if isinstance(got, (list, dict)) else 1
+            summary(f"  ✅ {name}: {n}줄")
+        except GoogleAdsError as e:
+            ok = False
+            summary(f"  ❌ {name} 실패 ({e.code}) → {e.hint}")
+        except Exception as e:      # noqa: BLE001
+            ok = False
+            summary(f"  ❌ {name} 실패 ({type(e).__name__})")
+    try:
+        rep = build(api, cid, settings_of(None), today)
+        by: dict[str, int] = {}
+        for p in rep["proposals"]:
+            by[p["label"]] = by.get(p["label"], 0) + 1
+        summary(f"  ✅ 시험 분석: 제안 {len(rep['proposals'])}건" + (" (" + ", ".join(f"{k} {v}" for k, v in by.items()) + ")" if by else "")
+                + " · 아무것도 바꾸지 않았습니다")
+        for i in rep.get("insights", [])[:5]:
+            summary(f"     · {i.get('title', '')}")
+    except Exception as e:      # noqa: BLE001
+        ok = False
+        summary(f"  ❌ 시험 분석 실패 ({type(e).__name__}: {str(e)[:120]})")
+    return ok
 
 
 def cmd_check(args) -> int:
@@ -280,18 +333,25 @@ def cmd_check(args) -> int:
             summary(f"⚠️ 관리자 계정의 하위 계정 목록 실패 ({e.code}) → {e.hint}")
     else:
         summary("⚠️ GOOGLE_ADS_LOGIN_CUSTOMER_ID(관리자 계정 번호)가 없습니다. 대행사 관리자 계정으로 여러 광고주를 보려면 넣어 주세요.")
-    cid = args.account
-    if cid:
+    cids = [args.account] if args.account else []
+    if not cids and dash:
+        try:
+            cids = [a.get("customerId", "") for a in dash.accounts() if a.get("managed", True)][:3]
+        except Exception:      # noqa: BLE001
+            cids = []
+    for cid in filter(None, cids):
         try:
             info = api.account(cid)
             since, until = periods(dt.date.today())
             camps = api.campaigns(cid, since.isoformat(), until.isoformat())
-            summary(f"✅ 광고 계정 접근 가능{' (테스트 계정)' if info['test'] else ''} · 통화 {info['currency']} · 캠페인 {len(camps)}개")
+            summary(f"✅ 광고 계정 {cid} 접근 가능{' (테스트 계정)' if info['test'] else ''} · 통화 {info['currency']} · 캠페인 {len(camps)}개")
             if info["currency"] and info["currency"] != "KRW":
                 summary("⚠️ 원화(KRW)가 아닌 계정입니다. 금액은 그 통화 그대로 계산됩니다.")
         except GoogleAdsError as e:
             ok = False
-            summary(f"❌ 광고 계정 확인 실패 ({e.code}) → {e.hint}")
+            summary(f"❌ 광고 계정 {cid} 확인 실패 ({e.code}) → {e.hint}")
+            continue
+        ok = dry_run(api, cid) and ok
     try:
         from ai import ai_ready
         summary("✅ AI 연결 설정 있음" if ai_ready() else "⚠️ AI 연결 설정이 없어 기본 요약으로 나갑니다 (선택 사항).")

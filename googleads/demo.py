@@ -146,7 +146,17 @@ def generate(until: dt.date | None = None, days: int = 28, seed: int = 11) -> di
                         "cost": round(a["cost"] * share), "imp": round(a["clk"] * share * 18), "clk": round(a["clk"] * share),
                         "conv": round(a["conv"] * share * sw / (0.55 * (0.92 if weak else 1) + 0.45 * (0.1 if weak else 1)), 1),
                         "sales": round(a["sales"] * share * sw / (0.55 * (0.92 if weak else 1) + 0.45 * (0.1 if weak else 1)))})
-    return {"campaigns": campaigns, "keywords": keywords, "terms": terms, "weekdays": weekdays, "devices": devices, "ads": ads,
+    # 캠페인 × 시간대: 예산이 모자란 '시즌특가'(105)는 오후 3시쯤 하루 예산을 다 씀. 손님은 저녁에도 삼
+    hours = []
+    shape = [0.2, 0.1, 0.1, 0.1, 0.1, 0.2, 0.4, 0.7, 1.0, 1.1, 1.2, 1.2, 1.3, 1.2, 1.1, 1.1, 1.2, 1.3, 1.5, 1.7, 1.8, 1.6, 1.0, 0.5]
+    for c in campaigns:
+        cut = 15 if c["id"] == "105" else 24
+        w_cost = [x if h < cut else 0.0 for h, x in enumerate(shape)]
+        for h in range(24):
+            hours.append({"campaignId": c["id"], "hour": h, "cost": round(c["cost"] * w_cost[h] / sum(w_cost)),
+                          "clk": round(c["clk"] * w_cost[h] / sum(w_cost)),
+                          "conv": round(c["conv"] * w_cost[h] / sum(w_cost), 1), "sales": round(c["sales"] * w_cost[h] / sum(w_cost))})
+    return {"campaigns": campaigns, "keywords": keywords, "terms": terms, "weekdays": weekdays, "devices": devices, "ads": ads, "hours": hours,
             "daily": [{k: (round(v, 1) if isinstance(v, float) else v) for k, v in d.items()} for d in sorted(daily.values(), key=lambda x: x["date"])],
             "purchase": {"campaign": purchase_c, "keyword": purchase_k, "term": purchase_t},
             "account": account, "since": start.isoformat(), "until": until.isoformat(), "days": days}

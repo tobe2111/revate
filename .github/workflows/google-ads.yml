@@ -9,7 +9,7 @@ on:
   workflow_dispatch:
     inputs:
       mode:
-        description: "sync = 등록된 계정 분석해 올리기 / check = 구글 연결 점검 / demo = 가상 리포트 미리보기 / demo-push = 가상 리포트를 홈페이지에 올려 승인 화면 연습"
+        description: "sync = 등록된 계정 분석해 올리기 / check = 구글 연결 점검 + 등록 계정에서 보기만 시험 분석(바꾸는 것 없음) / demo = 가상 리포트 미리보기 / demo-push = 가상 리포트를 홈페이지에 올려 승인 화면 연습"
         required: true
         default: check
         type: choice
