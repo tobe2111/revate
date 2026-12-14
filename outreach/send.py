@@ -84,6 +84,7 @@ OPENINGS = [
 ]
 SMTP_HOST, IMAP_HOST = MAIL_SERVERS.get(FROM_DOMAIN, ("smtp.gmail.com", "imap.gmail.com"))
 SMTP_PORT, IMAP_PORT = 465, 993
+SAVE_SENT_COPY = SMTP_HOST != "smtp.gmail.com"   # Daum 등: 보낸 메일을 보낸편지함에 직접 저장
 
 # 워밍업: 시작일로부터 몇 주째인지에 따라 하루 발송 수가 정해짐 (하루 기준)
 # (몇 주 동안, 하루 몇 통) 순서. 마지막 줄 이후로는 마지막 값 유지.
@@ -444,6 +445,24 @@ class Mailer:
             self.connect()
             self.smtp.send_message(msg, from_addr=FROM_ADDR, to_addrs=[to_addr])
         self.count += 1
+        if SAVE_SENT_COPY:
+            self.save_copy(msg)
+
+    def save_copy(self, msg: EmailMessage) -> None:
+        """구글과 달리 Daum은 프로그램으로 보낸 메일을 보낸편지함에 저장하지 않음 → 직접 넣어 둠.
+        (후속 메일 대상·안전장치·중복 방지가 보낸편지함을 보고 판단하기 때문)"""
+        try:
+            imap = getattr(self, "imap", None)
+            if imap is None:
+                imap = imaplib.IMAP4_SSL(IMAP_HOST, IMAP_PORT)
+                imap.login(self.user, self.password)
+                self.imap, self.sent_box = imap, sent_folder(imap)
+            imap.append(self.sent_box, "\\Seen", imaplib.Time2Internaldate(time.time()), msg.as_bytes())
+        except Exception as e:  # noqa: BLE001  (저장 실패해도 발송은 계속)
+            self.imap = None
+            if not getattr(self, "copy_warned", False):
+                log(f"보낸편지함 저장 실패(발송은 계속): {type(e).__name__}")
+                self.copy_warned = True
 
 
 def is_fatal(err: Exception) -> bool:
