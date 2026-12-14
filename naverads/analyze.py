@@ -285,6 +285,8 @@ EFF_UP = True
 EFF_UP_CTR = 2.0
 EFF_DOWN_CPC = 1.5    # 클릭당 비용이 그룹 평균의 이 배수 넘고 클릭률은 평균 아래 → 감액
 EFF_POOL_HISTORY = False   # 실험: 클릭이 모자란 키워드는 그 앞 4주 성과까지 합쳐(8주) 판단 (기준은 그대로, 데이터를 더 모음)
+                           # "auto" = 클릭이 모자란 키워드가 광고비의 EFF_POOL_SHARE 이상인 계정에서만
+EFF_POOL_SHARE = 0.5
 EFF_MIN_CLICKS = None   # 효율 모드에서 판단에 필요한 최소 클릭 (None = 고객 설정 min_clicks 그대로, 기본 30)
 EFF_TOP_RANK = 1.5    # 평균 순위가 이보다 위(숫자 작음)인데 클릭당 비용이 평균 넘으면 → 감액      # 시뮬레이션(전환 추적 없는 시장 · 120개): 1.5배보다 2배가 두 시장 모두 조금 나음
 
@@ -297,9 +299,13 @@ def judge_efficiency(items: list[Item], s: Settings) -> None:
     cost = sum(it.cost for it in items)
     min_clk = min(s.min_clicks, EFF_MIN_CLICKS) if EFF_MIN_CLICKS else s.min_clicks
     # 판단에 쓰는 숫자: 이번 기간, 클릭이 모자라면(실험 칸이 켜졌을 때만) 그 앞 4주를 더함
+    kw_cost = sum(it.cost for it in items if it.level == "keyword") or 1
+    thin = sum(it.cost for it in items if it.level == "keyword" and it.clk < min_clk) / kw_cost
+    pool = EFF_POOL_HISTORY is True or (EFF_POOL_HISTORY == "auto" and thin >= EFF_POOL_SHARE)
+
     def jv(it):
         c, i, k = it.clk, it.imp, it.cost
-        if EFF_POOL_HISTORY and c < min_clk and it.extra.get("histClk"):
+        if pool and c < min_clk and it.extra.get("histClk"):
             c, i, k = c + it.extra.get("histClk", 0), i + it.extra.get("histImp", 0), k + it.extra.get("histCost", 0)
         return c, i, k
     J = {id(it): jv(it) for it in items}
