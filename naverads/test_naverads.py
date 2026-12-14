@@ -4901,3 +4901,34 @@ class VerdictCountsTest(unittest.TestCase):
         from run import verdict_counts
         rep = build_report(FakeAPI(), {"id": "111", "name": "샵1"}, Settings(margin=25), dt.date(2026, 11, 30), use_ai=False)
         self.assertNotIn("실패", verdict_counts(rep))
+
+
+class EffBacktestTest(unittest.TestCase):
+    def test_counts_by_threshold_and_restores_setting(self):
+        # 전환 추적 없는 계정: 최소 클릭 기준별로 '판정 → 다음 2주 적중'을 실제 숫자로 셈 (판단 기준은 건드리지 않음)
+        import analyze, random
+        from optimize import eff_backtest
+        rng = random.Random(1)
+        items = []
+        for g in range(3):
+            for k in range(8):
+                it = Item(id=f"nkw-{g}-{k}", name="k", level="keyword", campaign="c", adgroup=f"g{g}")
+                it.adgroup_id = f"grp-{g}"
+                items.append(it)
+        stats = []
+        for _ in range(5):
+            d = {}
+            for it in items:
+                clk = rng.randint(2, 25)
+                cpc = 1600 if it.id.endswith("0") else 500            # 늘 비싼 키워드 → 감액이 다음 2주에도 맞아야
+                imp = clk * (60 if it.id.endswith("0") else 30)               # 비싼 키워드는 클릭률도 낮음
+                d[it.id] = {"impCnt": imp, "clkCnt": clk, "salesAmt": clk * cpc, "avgRnk": 3}
+            stats.append(d)
+        before = analyze.EFF_MIN_CLICKS
+        r = eff_backtest(items, Settings(), stats)
+        self.assertEqual(analyze.EFF_MIN_CLICKS, before)
+        self.assertEqual(list(r), ["30", "20", "15", "10", "5"])
+        self.assertGreaterEqual(r["5"]["judged"], r["30"]["judged"])       # 기준을 낮추면 판정이 늘어남
+        self.assertGreater(r["10"]["down"], 0)
+        self.assertEqual(r["10"]["down_ok"], r["10"]["down"])              # 늘 비싼 키워드는 다음 기간에도 비쌈
+        self.assertIsNone(eff_backtest(items, Settings(), None))
