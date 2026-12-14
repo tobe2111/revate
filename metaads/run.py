@@ -7,6 +7,7 @@
   python metaads/run.py apply --account 123 --yes   제안을 실제로 적용 (안전장치: apply.py)
   python metaads/run.py undo --log 파일         적용한 것을 그대로 되돌리기
   python metaads/run.py sandbox-test --account 샌드박스번호   연습용 계정에서 적용 · 되돌리기 시험
+  python metaads/run.py warmup                앱 검수용 읽기 호출 550회 (바꾸는 것 없음)
 
 공통 옵션: --margin 30 (순마진 %) --lead-value 0 (상담 신청 1건 가치, 원) --organic 0 (광고 없이도 샀을 구매 %) --no-vat --basis click|all --out 폴더
 환경 변수: META_ACCESS_TOKEN, META_AD_ACCOUNT_ID(=--account), META_APP_SECRET(선택)
@@ -21,6 +22,7 @@ import datetime as dt
 import json
 import os
 import sys
+import time
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -30,7 +32,7 @@ sys.path.insert(0, str(HERE.parent / "naverads"))
 from analyze import Settings                       # noqa: E402
 from analyze_meta import analyze                   # noqa: E402
 import apply as applier                            # noqa: E402
-from meta_api import MetaAds, MetaAdsError         # noqa: E402
+from meta_api import RETRY_CODES, MetaAds, MetaAdsError   # noqa: E402
 import demo as demo_data                           # noqa: E402
 from report import ai_comment, build_html, rule_comment   # noqa: E402
 
@@ -367,9 +369,44 @@ def cmd_report(args) -> int:
     return 0
 
 
+def cmd_warmup(args) -> int:
+    """앱 검수용: 읽기만 하는 가벼운 호출을 천천히 여러 번 (Marketing API Access Tier 는 500회 · 실패 15% 미만 요구).
+    아무것도 바꾸지 않습니다. 개발 단계 호출 한도(5분에 약 60회)를 넘지 않게 간격을 둡니다."""
+    if not os.environ.get("META_ACCESS_TOKEN", "").strip():
+        summary("❌ META_ACCESS_TOKEN 이 없습니다.")
+        return 1
+    api = MetaAds.from_env()
+    try:
+        accts = [a["id"] for a in api.ad_accounts() if a.get("id")]
+    except MetaAdsError as e:
+        summary(f"❌ 광고 계정 목록 실패 (코드 {e.code}) → {e.hint}")
+        return 1
+    calls = [lambda: api.me()]
+    for a in accts[:4]:
+        calls += [lambda a=a: api.account(a),
+                  lambda a=a: api.get(f"{a}/campaigns", {"fields": "id,status", "limit": 25})]
+    ok = fail = 0
+    for i in range(max(1, args.calls)):
+        try:
+            calls[i % len(calls)]()
+            ok += 1
+        except MetaAdsError as e:
+            fail += 1
+            if e.code in RETRY_CODES:
+                time.sleep(120)          # 한도에 걸리면 쉬었다 이어감
+        if i >= 30 and fail > (ok + fail) * 0.1:
+            summary(f"❌ 실패가 많아 멈춤: 성공 {ok} · 실패 {fail}")
+            return 1
+        if (i + 1) % 100 == 0:
+            print(f"진행: {i + 1}/{args.calls} (성공 {ok} · 실패 {fail})", flush=True)
+        time.sleep(args.interval)
+    summary(f"✅ 읽기 호출 끝: 성공 {ok} · 실패 {fail} (메타 검수 화면 반영까지 최대 하루)")
+    return 0
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description="메타 광고 AI 리포트")
-    ap.add_argument("mode", choices=["demo", "check", "report", "plan", "apply", "undo", "sandbox-test"])
+    ap.add_argument("mode", choices=["demo", "check", "report", "plan", "apply", "undo", "sandbox-test", "warmup"])
     ap.add_argument("--account", default="")
     ap.add_argument("--margin", type=float, default=30.0)
     ap.add_argument("--organic", type=float, default=0.0)
@@ -385,10 +422,12 @@ def main(argv=None) -> int:
     ap.add_argument("--max-changes", type=int, default=applier.MAX_CHANGES)
     ap.add_argument("--log", default="", help="undo: 적용 기록 파일")
     ap.add_argument("--keep", action="store_true", help="sandbox-test: 시험 뒤 되돌리지 않음")
+    ap.add_argument("--calls", type=int, default=550, help="warmup: 읽기 호출 횟수")
+    ap.add_argument("--interval", type=float, default=5.5, help="warmup: 호출 사이 초")
     args = ap.parse_args(argv)
     return {"demo": cmd_demo, "check": cmd_check, "report": cmd_report, "plan": cmd_plan,
             "apply": lambda a: cmd_plan(a, do_apply=True), "undo": cmd_undo,
-            "sandbox-test": cmd_sandbox_test}[args.mode](args)
+            "sandbox-test": cmd_sandbox_test, "warmup": cmd_warmup}[args.mode](args)
 
 
 if __name__ == "__main__":
