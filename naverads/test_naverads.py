@@ -655,6 +655,53 @@ class FrequencyMonthlyTest(unittest.TestCase):
         self.assertEqual(marks, [("111", "2026-12-01", 0)])         # '오늘 보냄'은 메일을 보내기 전에 (보낸 메일 0통일 때)
 
 
+class FullRunAutopilotTest(unittest.TestCase):
+    def test_autopilot_client_monday_full_run(self):
+        """실행 전체를 '자동 운영 + 확장 운영 고객 · 월요일'로 (12-14 사고: 이 조합만 지나는 기록 한 줄이 리포트를 통째로 멈춤).
+        가짜 네이버 · 홈페이지 · 메일. 리포트가 올라가고, 자동 운영이 불리고, 실패한 고객이 없어야 함."""
+        import run
+        puts, marks, calls, logs = [], [], [], []
+
+        class FakeDash:
+            url = "https://site"
+            def __init__(self, *a): pass
+            def sync_clients(self, clients, *_a, **_k):
+                return {"added": 0, "clients": {"111": {"enabled": False, "managed": True, "token": "tok", "margin": 25,
+                                                         "autopilot": True, "autopilotPlus": True, "autopilotOnAt": "2026-12-01"}}}
+            def put_report(self, cid, rep): puts.append(cid)
+            def put_monthly(self, cid, m, rep): pass
+            def mark_sent(self, cid, day): marks.append(cid)
+            def call(self, method, path, body=None):
+                calls.append(path)
+                return {"ok": True, "done": [], "skipped": "테스트"} if "/autopilot/" in path else {}
+            def __getattr__(self, name):           # 그 밖의 연동(문의 · 요약 등)은 비어 있다고 답함
+                return lambda *a, **k: {}
+
+        class FakeMailer:
+            def __init__(self, *a): pass
+            def send(self, msg, to): pass
+            def close(self): pass
+        envs = {"MODE": "send", "NAVER_API_KEY": "k", "NAVER_SECRET_KEY": "s", "NAVER_CUSTOMER_ID": "1",
+                "DASHBOARD_URL": "u", "DASHBOARD_TOKEN": "t", "SMTP_USER": "u", "SMTP_PASS": "p",
+                "REPORT_TO": "", "MONTH": "", "MONTHLY": "", "ONLY": "", "ANTHROPIC_API_KEY": ""}
+
+        class Mon(dt.datetime):
+            @classmethod
+            def now(cls, tz=None): return dt.datetime(2026, 12, 14, 8, 0, tzinfo=tz)
+        with mock.patch.dict("os.environ", envs), mock.patch.object(run, "NaverAds", lambda *a, **k: FakeAPI()), \
+                mock.patch.object(run, "Dashboard", FakeDash), mock.patch.object(run, "Mailer", FakeMailer), \
+                mock.patch.object(run.dt, "datetime", Mon), mock.patch.object(run.time, "sleep", lambda s: None), \
+                mock.patch.object(run, "log", lambda m: logs.append(str(m))), mock.patch("builtins.print"):
+            try:
+                run.main()
+            except SystemExit as e:
+                self.assertNotEqual(e.code, run.PARTIAL_EXIT, "\n".join(logs[-15:]))
+        self.assertEqual(puts, ["111"], "\n".join(logs[-15:]))
+        self.assertTrue(any("/autopilot/111/" in c for c in calls))
+        self.assertFalse([l for l in logs if "실패 (" in l or ": 실패 " in l], "\n".join(logs[-15:]))
+        self.assertTrue(any("키워드 판정:" in l for l in logs))
+
+
 class InsightsTest(unittest.TestCase):
     def setUp(self):
         self.rep = build_report(FakeAPI(), {"id": "1", "name": "샵"}, Settings(), dt.date(2026, 11, 30))
