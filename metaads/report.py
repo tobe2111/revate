@@ -188,7 +188,8 @@ def build_html(rep: dict, comment_lines: list[str], ai_used: bool) -> str:
         gap = (f"<div class=box><b>메타 화면 매출 {won(t['metaSales'])} (ROAS {pct(t['metaRoas'])})</b> 중 "
                f"<b>{won(t['viewSales'])}</b>({pct(t['viewShare'])})는 광고를 <b>보기만 하고</b> 산 구매입니다. "
                "광고가 없어도 샀을 사람이 섞여 있어 이 리포트에서는 뺐습니다.</div>")
-    ins = "".join(f"<li><b>{_e(i['title'])}</b><br>{_e(i['detail'])}</li>" for i in rep["insights"])
+    ins = "".join(f"<li><b>🚨 {_e(a['title'])}</b><br>{_e(a['detail'])}</li>" for a in rep.get("alerts", []))
+    ins += "".join(f"<li><b>{_e(i['title'])}</b><br>{_e(i['detail'])}</li>" for i in rep["insights"])
     comment = "<br>".join(_e(x) for x in comment_lines)
     return f"""<!doctype html><html lang=ko><head><meta charset=utf-8>
 <meta name=viewport content="width=device-width,initial-scale=1"><title>메타 광고 리포트</title><style>

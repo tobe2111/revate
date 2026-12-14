@@ -11,6 +11,7 @@
 
 from __future__ import annotations
 
+import datetime as dt
 import sys
 from pathlib import Path
 
@@ -86,6 +87,41 @@ def tracking_check(daily: list[dict], basis: str = "click") -> dict:
     ratio = (rs / rc) / (os_ / oc)
     info.update(ratio=round(ratio, 3), recentClicks=round(rc), since=sorted(by)[-TRACK_DAYS], suspect=ratio < TRACK_DROP)
     return info
+
+
+SPIKE_RATIO = 2.0         # 어제 광고비가 직전 7일 평균의 이 배 이상이면 '광고비 급증' (구글 · 네이버와 같은 기준)
+SPIKE_MIN_COST = 10_000   # 작은 금액의 흔들림은 무시
+STOP_ACTIVE_DAYS = 5      # 직전 7일 중 이만큼 돈이 나간 계정이 어제 0원이면 '광고 멈춤'
+
+
+def find_alerts(daily: list[dict], until: str = "") -> list[dict]:
+    """그날 바로 알아야 하는 일. 메타는 돈이 안 나간 날은 행이 아예 없어서, 날짜를 채워 0원으로 봄."""
+    by: dict[str, list[float]] = {}
+    for r in daily:
+        d = by.setdefault(r["date"], [0.0, 0.0])
+        d[0] += r["spend"]
+        d[1] += r.get("link_clk", 0)
+    last = until or max(by, default="")
+    if not last or len(by) < 2:
+        return []
+    try:
+        y_day = dt.date.fromisoformat(last)
+    except ValueError:
+        return []
+    prev = [by.get((y_day - dt.timedelta(days=k)).isoformat(), [0.0, 0.0]) for k in range(1, 8)]
+    y = by.get(last, [0.0, 0.0])
+    avg = sum(x[0] for x in prev) / len(prev)
+    out: list[dict] = []
+    if avg > 0 and y[0] >= SPIKE_MIN_COST and y[0] >= avg * SPIKE_RATIO:
+        out.append({"type": "spike", "level": "높음", "ratio": round(y[0] / avg, 2), "date": last,
+                    "title": f"어제 광고비가 평소의 {y[0] / avg:.1f}배",
+                    "detail": f"어제 {round(y[0]):,}원 (직전 7일 평균 {round(avg):,}원). 예산 · 입찰을 누가 바꿨는지 메타 광고 관리자의 "
+                              "'기록'에서 확인해 주세요. 그동안 예산을 늘리는 판단은 '유지'로 쉬어 갑니다."})
+    if sum(1 for x in prev if x[0] > 0) >= STOP_ACTIVE_DAYS and y[0] <= 0 and y[1] <= 0:
+        out.append({"type": "stopped", "level": "높음", "date": last,
+                    "title": "어제 광고가 한 번도 집행되지 않았습니다",
+                    "detail": "결제 수단 문제, 광고 검토 거절, 광고세트 꺼짐 중 하나일 가능성이 큽니다. 메타 광고 관리자의 알림을 확인해 주세요."})
+    return out
 
 
 def is_lead(it: Item) -> bool:
@@ -212,6 +248,15 @@ def analyze(daily: list[dict], recent: list[dict], prior: list[dict], s: Setting
                 set_verdict(it, "판단 보류", s, "구매가 갑자기 거의 잡히지 않아 추적 고장일 수 있음, 고친 뒤 다시 판단")
                 held += 1
 
+    # 어제 광고비가 튀었으면 늘리는 판단은 '유지'로 쉼 (원인을 모른 채 더 쓰게 하지 않음). 줄이기 판단은 그대로
+    alerts = find_alerts(daily, until)
+    held_grow = 0
+    if any(a["type"] == "spike" for a in alerts):
+        for it in ads + sets:
+            if it.verdict == "증액":
+                set_verdict(it, "유지", s, "어제 광고비가 평소보다 크게 튀어, 원인을 확인할 때까지 늘리지 않음")
+                held_grow += 1
+
     pstep = round(min(s.step, BUDGET_STEP_MAX) * 100)
     for it in ads + sets:
         it.action = ACTION[it.level][it.verdict].format(p=pstep)
@@ -324,5 +369,7 @@ def analyze(daily: list[dict], recent: list[dict], prior: list[dict], s: Setting
         "insights": insights,
         "tracking": track,
         "held": held,
+        "alerts": alerts,
+        "heldGrow": held_grow,
         "daily": daily_out,
     }

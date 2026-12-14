@@ -276,6 +276,8 @@ def cmd_plan(args, do_apply: bool = False) -> int:
         return 1
     done = applier.execute(api, plan) if do_apply else []
     rep["plan"], rep["applyMode"], rep["applied"] = plan, mode, do_apply
+    for al in rep.get("alerts", []):
+        summary(f"🚨 {al['title']}")
     head = f"✅ {'적용 완료' if do_apply else '적용 계획'} ({mode}): {plan_summary(plan)}"
     if do_apply:
         fails = sum(1 for x in plan if str(x.get("result", "")).startswith("실패"))
@@ -363,6 +365,8 @@ def cmd_report(args) -> int:
         return 0
     if CI:     # 공개 로그 — 개수만. 결과 파일도 올리지 않음 (워크플로에서 업로드 안 함)
         summary(f"✅ 분석 완료: 소재 {len(rep['ads'])}개 · 판정 {rep['byVerdict']} · 지친 소재 {len(rep['fatigue'])}개")
+        for al in rep.get("alerts", []):
+            summary(f"🚨 {al['title']}")
         return 0
     page, ai_used = save(rep, Path(args.out))
     summary(f"✅ 리포트 완료 ({'AI 코멘트' if ai_used else '기본 요약'}): {page}")
