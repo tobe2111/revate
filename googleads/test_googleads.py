@@ -259,6 +259,34 @@ class EffectsTest(unittest.TestCase):
         self.assertEqual(sm["profitGain"], (150000 * 0.4 - 50000) - (100000 * 0.4 - 80000))
 
 
+class MarketTest(unittest.TestCase):
+    """시장 보정: 계정 전체가 같이 오른 만큼은 내 변경의 공이 아님."""
+
+    class Api:
+        def search(self, cid, q):
+            before = "'2026-11-17' AND '2026-11-30'" in q
+            acct = "FROM customer" in q
+            if "PURCHASE" in q:
+                v = (1_000_000 if before else 1_500_000) if acct else (100000 if before else 140000)
+                return [{"metrics": {"conversions": 1, "conversionsValue": v}}]
+            cost = (500000 if before else 550000) if acct else 50000
+            return [{"metrics": {"costMicros": str(cost * 1_000_000), "clicks": 1000 if acct else 100}}]
+
+    def test_market_rise_is_not_my_credit(self):
+        s = Settings(margin=40)
+        acts = [{"id": 1, "op": "budget_up", "doneAt": "2026-12-01T03:00:00Z", "target": {"campaignId": "102"}}]
+        e = geff.measure(self.Api(), "1", acts, s, dt.date(2026, 12, 16))[0]
+        # 나머지 계정 매출: 90만 → 136만 (×1.511). 바꾼 캠페인은 10만 → 14만 (×1.4) 로 시장보다 덜 오름
+        self.assertTrue(e["market"]["used"])
+        self.assertAlmostEqual(e["market"]["sales"], 1.511, places=3)
+        self.assertEqual(e["baseline"]["sales"], round(100000 * 1.511))
+        self.assertLess(e["gain"], e["after"]["profit"] - e["before"]["profit"])     # 보정 전보다 공이 작음
+        self.assertEqual(geff.summarize([e])["profitGain"], e["gain"])
+        # 나머지 계정이 너무 작으면 보정하지 않음
+        self.assertFalse(geff.market({"cost": 1000, "sales": 1, "clk": 1}, {"cost": 1, "sales": 1, "clk": 1},
+                                     {"cost": 0, "sales": 0, "clk": 0}, {"cost": 0, "sales": 0, "clk": 0})["used"])
+
+
 class LogicTest(unittest.TestCase):
     """성과를 지키는 규칙: 전환 지연 보정 · 쉬는 기간 · 검색어 제외 근거 · 통계 보정."""
 
