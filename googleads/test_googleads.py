@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import datetime as dt
 import importlib.util
+import contextlib
 import io
 import json
 import os
@@ -313,3 +314,44 @@ class LogicTest(unittest.TestCase):
                          days=28, purchase=g["purchase"])
         row = next(r for r in rep["keywords"] if r["name"] == "예쁜 머그컵")
         self.assertLess(row["realRoas"], row["rawRoas"] * 0.7)     # 큰 주문 몇 건에 휘둘리지 않음
+
+    def test_history_steadies_small_keywords_and_winners_listed(self):
+        g = self._g()
+        k = next(k for k in g["keywords"] if k["text"] == "예쁜 머그컵")
+        key = f"{k['adgroupId']}~{k['criterionId']}"
+        k["clk"], k["cost"] = 35, 35 * 600
+        g["purchase"]["keyword"][key] = {"conv": 3, "sales": 900000}
+        s = Settings.from_dict({"margin": 35})
+        no_h = ga.analyze(g["campaigns"], g["keywords"], g["terms"], g["daily"], s, days=28, purchase=g["purchase"])
+        g2 = self._g()
+        k2 = next(k for k in g2["keywords"] if k["text"] == "예쁜 머그컵")
+        k2["clk"], k2["cost"] = 35, 35 * 600
+        g2["purchase"]["keyword"][key] = {"conv": 3, "sales": 900000}
+        with_h = ga.analyze(g2["campaigns"], g2["keywords"], g2["terms"], g2["daily"], s, days=28, purchase=g2["purchase"],
+                            history={key: {"clk": 400, "sales": 400 * 300}})     # 앞 4주엔 클릭당 300원어치만 팔림
+        roas = lambda r: next(x for x in r["keywords"] if x["name"] == "예쁜 머그컵")["realRoas"]
+        self.assertLess(roas(with_h), roas(no_h))
+        rep = demo_report()
+        self.assertIn("보온 텀블러 500ml", [w["term"] for w in rep["winnerTerms"]])
+        self.assertTrue(any(i["type"] == "winners" for i in rep["insights"]))
+
+    def test_keyword_history_reads_purchase_and_survives_errors(self):
+        run = _load("g_run3", "run.py")
+
+        class Api:
+            def keywords(self, cid, a, b):
+                self.span = (a, b)
+                return [{"adgroupId": "1", "criterionId": "2", "clk": 50, "sales": 9999}, {"adgroupId": "1", "criterionId": "3", "clk": 0, "sales": 0}]
+
+            def purchase_values(self, cid, a, b, lvl):
+                return {"1~2": {"conv": 2, "sales": 4000}}
+        api = Api()
+        h = run.keyword_history(api, "1234567890", dt.date(2026, 11, 15), True)
+        self.assertEqual(h, {"1~2": {"clk": 50, "sales": 4000}})
+        self.assertEqual(api.span, ("2026-10-18", "2026-11-14"))
+
+        class Bad(Api):
+            def keywords(self, *a):
+                raise run.GoogleAdsError(403, "PERMISSION_DENIED", "x")
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(run.keyword_history(Bad(), "1", dt.date(2026, 11, 15), False), {})
