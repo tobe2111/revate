@@ -1,0 +1,71 @@
+name: 메타 광고 만들기 (꺼진 상태로)
+
+# 광고 문구 · 이미지로 페이지 광고 게시물을 만들어, 이미 있는 광고세트에 '꺼진' 새 광고로 넣습니다.
+# 켜는 것은 사람이 광고 관리자에서 직접 합니다. 손으로 누를 때만 돕니다.
+# 공개 저장소라 실행 기록에는 문구 · 번호를 쓰지 않고 결과만 적습니다.
+on:
+  workflow_dispatch:
+    inputs:
+      adset:
+        description: "넣을 광고세트 번호 (이미 있는 것)"
+        required: true
+      page:
+        description: "광고를 내는 페이스북 페이지 번호"
+        required: true
+      link:
+        description: "눌렀을 때 갈 주소 (https://...)"
+        required: true
+      headline:
+        description: "제목 (최대 40자)"
+        required: true
+      message:
+        description: "본문 (최대 500자)"
+        required: true
+      image_url:
+        description: "이미지 주소 (https, JPG 또는 PNG)"
+        required: true
+      cta:
+        description: "버튼"
+        required: false
+        default: LEARN_MORE
+        type: choice
+        options: [LEARN_MORE, SHOP_NOW, SIGN_UP, CONTACT_US, BOOK_NOW, GET_OFFER, ORDER_NOW, APPLY_NOW, GET_QUOTE]
+      confirm:
+        description: "비우면 미리보기(확인만). 실제로 만들려면 '만들기' 라고 입력"
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+jobs:
+  run:
+    if: github.repository == 'tobe2111/revate'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: metaads
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: 실행
+        env:
+          META_ACCESS_TOKEN: ${{ secrets.META_ACCESS_TOKEN }}
+          META_APP_SECRET: ${{ secrets.META_APP_SECRET }}
+          META_AD_ACCOUNT_ID: ${{ secrets.META_AD_ACCOUNT_ID }}
+          ADSET: ${{ inputs.adset }}
+          PAGE: ${{ inputs.page }}
+          LINK: ${{ inputs.link }}
+          HEADLINE: ${{ inputs.headline }}
+          MESSAGE: ${{ inputs.message }}
+          IMAGE_URL: ${{ inputs.image_url }}
+          CTA: ${{ inputs.cta }}
+          CONFIRM: ${{ inputs.confirm }}
+        run: |
+          EXTRA=""
+          if [ "$CONFIRM" = "만들기" ]; then EXTRA="--yes"; elif [ -n "$CONFIRM" ]; then
+            echo "확인 칸에는 '만들기' 만 넣을 수 있습니다. 아무것도 만들지 않았습니다."; exit 1; fi
+          python metaads/create_ad.py --adset "$ADSET" --page "$PAGE" --link "$LINK" \
+            --headline "$HEADLINE" --message "$MESSAGE" --image "$IMAGE_URL" --cta "$CTA" $EXTRA
