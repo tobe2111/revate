@@ -5,7 +5,11 @@
 - 제외 키워드 → 막은 검색어에 쓰던 돈 (그 캠페인 안에서)
 
 비교는 '바꾸기 전 N일' 대 '바꾼 뒤 N일' (N = 바꾼 뒤 지난 날수, 최대 14일, 7일이 안 됐으면 아직 안 잼).
-같은 길이라 합계를 그대로 견줄 수 있습니다. 계절 · 경쟁 · 다른 변경도 섞이므로 '참고'로만 씁니다.
+같은 길이라 합계를 그대로 견줄 수 있습니다.
+
+시장 보정: 같은 기간 '손대지 않은 나머지 계정'이 얼마나 오르내렸는지를 재서, 그만큼은 내 변경의 공 · 탓이
+아니라고 봅니다. 예) 연말에 계정 전체 매출이 30% 올랐으면, 바꾼 캠페인도 바꾸기 전 매출 × 1.3 을 '그냥 뒀으면'
+값으로 놓고 견줍니다. 나머지 계정이 너무 작거나 비율이 극단적이면 보정하지 않습니다.
 """
 from __future__ import annotations
 
@@ -16,6 +20,8 @@ MAX_DAYS = 14
 MAX_ACTIONS = 30
 KEYWORD_OPS = ("bid_down", "bid_up", "pause")
 NEG_OPS = ("negative", "negative_word")
+MARKET_MIN_COST = 50_000      # 나머지 계정 광고비가 이보다 적으면 시장 보정을 하지 않음
+MARKET_CLAMP = (0.5, 2.0)      # 보정 비율은 이 범위로 묶음
 CAMPAIGN_OPS = ("budget_up", "budget_down", "troas_up", "troas_down")
 
 
@@ -44,7 +50,7 @@ def windows(done_at: str, today: dt.date) -> tuple[str, str, str, str, int] | No
 
 
 def _sum(api, cid: str, frm: str, where: str, since: str, until: str, purchase: bool) -> dict:
-    base = f"FROM {frm} WHERE {where} AND segments.date BETWEEN '{since}' AND '{until}'"
+    base = f"FROM {frm} WHERE {where + ' AND ' if where else ''}segments.date BETWEEN '{since}' AND '{until}'"
     out = {"cost": 0.0, "clk": 0.0, "sales": 0.0, "conv": 0.0}
     for r in api.search(cid, f"SELECT metrics.cost_micros, metrics.clicks, metrics.conversions, metrics.conversions_value {base}"):
         m = r.get("metrics") or {}
@@ -105,8 +111,28 @@ def judge(op: str, before: dict, after: dict, pb: float, pa: float) -> str:
     return "비슷"
 
 
+def market(total_b: dict, total_a: dict, item_b: dict, item_a: dict) -> dict:
+    """나머지 계정(전체 − 바꾼 곳)의 전 → 후 비율. 못 재면 1."""
+    lo, hi = MARKET_CLAMP
+    out = {"cost": 1.0, "sales": 1.0, "clk": 1.0, "used": False}
+    rb = {k: total_b[k] - item_b[k] for k in ("cost", "sales", "clk")}
+    ra = {k: total_a[k] - item_a[k] for k in ("cost", "sales", "clk")}
+    if rb["cost"] < MARKET_MIN_COST or rb["sales"] <= 0 or rb["clk"] <= 0:
+        return out
+    for k in ("cost", "sales", "clk"):
+        out[k] = round(min(hi, max(lo, ra[k] / rb[k])), 3)
+    out["used"] = True
+    return out
+
+
 def measure(api, cid: str, actions: list[dict], s, today: dt.date, purchase: bool = True) -> list[dict]:
     out = []
+    totals: dict[tuple, dict] = {}
+
+    def total(a, b):
+        if (a, b) not in totals:
+            totals[(a, b)] = _sum(api, cid, "customer", "", a, b, purchase)
+        return totals[(a, b)]
     for a in actions[:MAX_ACTIONS]:
         w = windows(a.get("doneAt", ""), today)
         sc = scope(a)
@@ -115,20 +141,25 @@ def measure(api, cid: str, actions: list[dict], s, today: dt.date, purchase: boo
         b0, b1, a0, a1, n = w
         before = _sum(api, cid, sc[0], sc[1], b0, b1, purchase)
         after = _sum(api, cid, sc[0], sc[1], a0, a1, purchase)
-        pb, pa = profit(before, s), profit(after, s)
+        mk = market(total(b0, b1), total(a0, a1), before, after) if a.get("op") not in NEG_OPS else {"cost": 1.0, "sales": 1.0, "clk": 1.0, "used": False}
+        base = {"cost": before["cost"] * mk["cost"], "sales": before["sales"] * mk["sales"], "clk": before["clk"] * mk["clk"],
+                "conv": before["conv"] * mk["sales"]}
+        pb, pa, p0 = profit(base, s), profit(after, s), profit(before, s)
         out.append({
             "actionId": a.get("id"), "op": a.get("op"), "label": a.get("label", ""), "name": a.get("name", ""),
             "from": a.get("before", ""), "to": a.get("after", ""), "doneAt": a.get("doneAt", ""), "days": n,
-            "before": {k: round(v) for k, v in before.items()} | {"profit": round(pb)},
+            "before": {k: round(v) for k, v in before.items()} | {"profit": round(p0)},
             "after": {k: round(v) for k, v in after.items()} | {"profit": round(pa)},
-            "verdict": judge(a.get("op", ""), before, after, pb, pa),
+            "baseline": {k: round(v) for k, v in base.items()} | {"profit": round(pb)},     # 그냥 뒀으면 (시장 보정)
+            "market": mk, "gain": round(pa - pb),
+            "verdict": judge(a.get("op", ""), base if mk["used"] else before, after, pb, pa),
         })
     return out
 
 
 def summarize(effects: list[dict]) -> dict:
     """화면 · 메일 맨 위 한 줄: 잰 변경 수, 좋아짐 수, 이익 차이 합(제외 키워드는 아낀 광고비)."""
-    gain = sum(e["after"]["profit"] - e["before"]["profit"] for e in effects if e["op"] not in NEG_OPS)
+    gain = sum(e.get("gain", e["after"]["profit"] - e["before"]["profit"]) for e in effects if e["op"] not in NEG_OPS)
     saved = sum(max(0, e["before"]["cost"] - e["after"]["cost"]) for e in effects if e["op"] in NEG_OPS)
     return {"measured": len(effects), "better": sum(1 for e in effects if e["verdict"] == "좋아짐"),
             "worse": sum(1 for e in effects if e["verdict"] == "나빠짐"), "profitGain": round(gain), "negSaved": round(saved)}
