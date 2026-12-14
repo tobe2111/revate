@@ -43,8 +43,9 @@ from report import ai_comment, build_html, rule_comment         # noqa: E402
 
 PERIOD_DAYS = 28
 CI = bool(os.environ.get("GITHUB_ACTIONS"))
-KEY_NAMES = ("GOOGLE_ADS_DEVELOPER_TOKEN", "GOOGLE_ADS_CLIENT_ID", "GOOGLE_ADS_CLIENT_SECRET",
-             "GOOGLE_ADS_REFRESH_TOKEN", "GOOGLE_ADS_LOGIN_CUSTOMER_ID")
+KEY_NAMES = ("GOOGLE_ADS_CLIENT_ID", "GOOGLE_ADS_CLIENT_SECRET", "GOOGLE_ADS_REFRESH_TOKEN",
+             "GOOGLE_ADS_LOGIN_CUSTOMER_ID", "GOOGLE_ADS_DEVELOPER_TOKEN")
+NEED = KEY_NAMES[:3]           # 개발자 토큰은 2026-09 에 없어져 선택, 관리자 계정 번호도 선택
 
 
 def summary(line: str) -> None:
@@ -106,7 +107,7 @@ class Dashboard:
 def google_from(dash: Dashboard | None) -> GoogleAds:
     """GitHub Secret 에 열쇠가 있으면 그것, 없으면 홈페이지 운영사 콘솔 '열쇠 칸'의 값."""
     env = {k: os.environ.get(k, "") for k in KEY_NAMES}
-    if not all(env[k].strip() for k in KEY_NAMES[:4]) and dash:
+    if not all(env[k].strip() for k in NEED) and dash:
         try:
             got = dash.credentials()
             for k in KEY_NAMES:

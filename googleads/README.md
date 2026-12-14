@@ -39,52 +39,85 @@
 - 바꾼 것은 모두 '바꾼 기록'에 남고 **되돌리기** 한 번으로 원래대로 돌립니다. 그 사이 사람이 구글에서 값을 바꿨으면 덮어쓰지 않습니다.
 
 ## 알아둬야 할 한계
-- **개발자 토큰 승인 전에는 테스트 계정만** 됩니다. 실제 광고주 계정은 구글의 '기본 접근' 승인이 나야 읽고 바꿀 수 있습니다(며칠 ~ 몇 주).
+- 구글 클라우드 프로젝트가 **'테스트' 단계면 테스트 계정만** 됩니다. 실제 광고 계정은 **'Explorer' 단계** 이상이어야 읽고 바꿀 수 있습니다(신청하면 보통 바로 자동 승인).
+- Explorer 단계는 실제 계정에 **하루 2,880번**까지 부를 수 있습니다. 계정 하나를 하루 분석하는 데 수십 번이면 되므로 광고주 수십 곳까지는 충분합니다. 더 많아지면 '브랜드 인증' 뒤 Basic 단계(하루 15,000번)를 신청합니다.
 - 실적 최대화(PMax) 캠페인은 검색어별 성과가 거의 안 보여 제외 키워드 제안을 하지 않습니다.
 - 광고 문구 · 이미지 교체, 새 키워드 등록은 아직 제안하지 않습니다.
 - 원화(KRW) 계정 기준으로 만들었습니다. 다른 통화 계정은 금액이 그 통화 그대로 계산됩니다.
 
 ---
 
-## 처음 설정 (한 번만, 약 30분 + 구글 심사 기다림)
+## 처음 설정 (한 번만, 약 30분)
+
+> **2026-09-09 부터 바뀐 점**: 구글이 '개발자 토큰'과 API 센터 신청을 없앴습니다.
+> 이제는 **구글 클라우드 프로젝트**에 접근 단계(테스트 → Explorer → Basic → Standard)가 붙습니다.
+> 그래서 개발자 토큰은 받지 않고, 열쇠 칸의 그 자리도 비워 둡니다.
 
 ### 1단계: 구글 광고 관리자 계정(MCC)
+여러 광고주 계정을 한 로그인으로 다루려면 필요합니다(광고주 계정 하나만 직접 다루면 건너뛰어도 됩니다).
 1. [ads.google.com/home/tools/manager-accounts](https://ads.google.com/home/tools/manager-accounts/)에서 **관리자 계정**을 만듭니다 (이미 있으면 그대로).
-2. 고객사 광고 계정을 관리자 계정에 **연결**합니다 (관리자 계정 → 계정 → 하위 계정 → 기존 계정 연결 → 고객이 수락).
-3. 관리자 계정 오른쪽 위의 **고객 ID(10자리)** 를 적어 둡니다 → `GOOGLE_ADS_LOGIN_CUSTOMER_ID`
+2. 관리자 계정 → **계정 → 하위 계정 → (+) → 기존 계정 연결**에 광고주 계정 번호를 넣고, 광고주가 **수락**합니다.
+3. 화면 오른쪽 위 **10자리 번호** → `GOOGLE_ADS_LOGIN_CUSTOMER_ID`
 
-### 2단계: 개발자 토큰 신청
-1. 관리자 계정에서 **도구 → 설정 → API 센터**로 갑니다.
-2. 신청서를 채우면 **개발자 토큰**이 바로 나옵니다 → `GOOGLE_ADS_DEVELOPER_TOKEN`
-   처음에는 **테스트 계정 전용**입니다. 같은 화면에서 **기본 접근(Basic Access)** 을 신청합니다.
-   사용 목적에는 "대행사가 관리하는 광고주 계정의 성과를 분석하고, 담당자가 승인한 입찰가 · 예산 · 제외 키워드 변경만 반영하는 내부 도구"라고 적습니다.
+### 2단계: 구글 클라우드 프로젝트 + 접근 단계 'Explorer'
+1. [console.cloud.google.com](https://console.cloud.google.com) → 위쪽 프로젝트 고르기 → **새 프로젝트** (예: `yourteam-ads`).
+2. [Google Ads API 사용 설정](https://console.cloud.google.com/flows/enableapi?apiid=googleads.googleapis.com) → 방금 만든 프로젝트 확인 → **사용**.
+3. [Google Ads API 개요](https://console.cloud.google.com/google/ads-apis/overview) 화면에서 지금 단계가 **Test** 인지 확인 →
+   **Upgrade access level(접근 단계 올리기)** 펼치기 → 다음 단계가 **Explorer** 인지 확인 → **Apply for access(접근 신청)**.
+   보통 바로 Explorer 로 바뀝니다. 양식이 나오면 아래 '신청서 문구'를 씁니다.
 
-### 3단계: 구글 클라우드 로그인 설정
-1. [console.cloud.google.com](https://console.cloud.google.com)에서 프로젝트를 하나 만듭니다 (예: `유어팀 광고`).
-2. **API 및 서비스 → 라이브러리**에서 **Google Ads API** 를 찾아 **사용**을 누릅니다.
-3. **OAuth 동의 화면**: 사용자 유형 '외부', 앱 이름 입력, 저장 뒤 **게시 상태를 '프로덕션'** 으로 바꿉니다.
-   '테스트' 상태로 두면 갱신 토큰이 **7일마다 만료**됩니다.
-4. **사용자 인증 정보 → 사용자 인증 정보 만들기 → OAuth 클라이언트 ID**, 유형은 **데스크톱 앱**.
-   나오는 **클라이언트 ID** → `GOOGLE_ADS_CLIENT_ID`, **보안 비밀** → `GOOGLE_ADS_CLIENT_SECRET`
+### 3단계: 로그인 화면(OAuth 동의 화면)
+1. 클라우드 콘솔 왼쪽 메뉴 **API 및 서비스 → OAuth 동의 화면**(또는 **Google 인증 플랫폼**) → **시작하기**.
+2. 앱 이름 `유어팀 광고 리포트`, 사용자 지원 이메일은 내 계정, 대상(사용자 유형) **외부**, 연락처 이메일은 내 계정 → 정책 동의 → **만들기**.
+3. **대상(Audience)** 메뉴 → 게시 상태 **앱 게시(Publish app)** → 확인. 상태가 **프로덕션(In production)** 이면 됩니다.
+   '테스트'로 두면 갱신 토큰이 **7일마다 만료**됩니다. 구글 검토(인증)는 받지 않아도 됩니다(우리만 쓰는 앱).
 
-### 4단계: 갱신 토큰 받기 (내 컴퓨터에서)
-```bash
-python googleads/get_refresh_token.py
-```
-브라우저가 열리면 **관리자 계정에 접근할 수 있는 구글 계정**으로 로그인 → 허용. 화면에 나온 값 → `GOOGLE_ADS_REFRESH_TOKEN`
+### 4단계: OAuth 클라이언트
+1. **클라이언트(Clients)** 메뉴(또는 사용자 인증 정보) → **클라이언트 만들기 / OAuth 클라이언트 ID**.
+2. 애플리케이션 유형 **웹 애플리케이션**, 이름 `ads-report`.
+3. **승인된 리디렉션 URI** 에 `https://developers.google.com/oauthplayground` 를 넣고 **만들기**.
+4. 나온 **클라이언트 ID** → `GOOGLE_ADS_CLIENT_ID`, **클라이언트 보안 비밀** → `GOOGLE_ADS_CLIENT_SECRET` (창을 닫기 전에 복사)
 
-### 5단계: 열쇠 넣기
-홈페이지 **운영사 콘솔 → 설정 · 보안 → 열쇠 칸**에 위 다섯 값을 넣습니다.
+### 5단계: 갱신 토큰 받기 (브라우저만)
+1. [developers.google.com/oauthplayground](https://developers.google.com/oauthplayground) 열기.
+2. 오른쪽 위 **톱니바퀴** → **Use your own OAuth credentials** 체크 → 4단계 ID · 보안 비밀 붙여넣기 → 닫기.
+3. 왼쪽 Step 1 아래 입력칸에 `https://www.googleapis.com/auth/adwords` → **Authorize APIs**.
+4. **관리자 계정에 접근할 수 있는 구글 계정**으로 로그인 → "확인되지 않은 앱" 이 나오면 **고급 → (앱 이름)(으)로 이동** → **계속/허용**.
+5. Step 2 → **Exchange authorization code for tokens** → 나온 **Refresh token** → `GOOGLE_ADS_REFRESH_TOKEN`
+6. 끝나면 톱니바퀴의 체크를 풀어 둡니다. (내 컴퓨터에서 하려면 `python googleads/get_refresh_token.py` 도 됩니다. 이때는 4단계 유형을 '데스크톱 앱'으로 만듭니다.)
+
+### 6단계: 열쇠 넣기
+홈페이지 **운영사 콘솔 → 설정 · 보안 → 열쇠 칸**에 넣습니다.
+
+| 칸 | 값 |
+| --- | --- |
+| 구글 OAuth 클라이언트 ID | 4단계 클라이언트 ID |
+| 구글 OAuth 클라이언트 보안 비밀 | 4단계 보안 비밀 |
+| 구글 광고 갱신 토큰 | 5단계 Refresh token |
+| 구글 광고 관리자 계정 번호 | 1단계 10자리 |
+| 구글 광고 개발자 토큰 | **비워 둠** |
+
 매일 아침 자동 실행도 이 값을 받아 쓰므로 GitHub 에 또 넣지 않아도 됩니다
 (GitHub Secrets 에 같은 이름으로 넣으면 그쪽을 먼저 씁니다).
 자동 실행과 홈페이지를 잇는 `DASHBOARD_URL` · `DASHBOARD_TOKEN` 은 네이버 리포트 때 넣은 것을 그대로 씁니다.
 
-### 6단계: 계정 등록과 시험
-1. 운영사 콘솔 → **구글 광고 → 구글 계정 추가**에 고객사 광고 계정의 고객 ID · 마진율을 넣습니다.
+### 7단계: 계정 등록과 시험
+1. 운영사 콘솔 → **구글 광고 → 구글 계정 추가**에 광고주 계정 번호 · 마진율을 넣습니다.
 2. GitHub → Actions → **구글 광고 AI 리포트** → Run workflow
    - `check`: 구글 연결 점검 (아무것도 바꾸지 않음)
    - `demo-push` + 고객 ID: 가상 리포트를 홈페이지에 올려 **승인 화면을 미리 연습** (가상이라 적용은 안 됨)
    - `sync`: 등록된 계정을 실제로 분석해 제안을 올림 (매일 아침 자동으로 도는 것과 같음)
+
+### 신청서 문구 (접근 단계 신청 양식이 나올 때)
+| 물음 | 답 |
+| --- | --- |
+| 회사 · 도구 이름 | 유어팀 / 유어팀 광고 리포트 |
+| 쓰는 사람 | 내부 직원만 (외부 고객이 직접 로그인하지 않음) |
+| 하는 일 (영문) | Internal tool for our agency. It reads campaign, keyword and search-term performance of the client accounts we manage, calculates real profit with each client's margin, and proposes changes (keyword bids, budgets, target ROAS, negative keywords, pausing keywords). Nothing changes automatically: a staff member reviews each proposal and clicks Apply, and every change is logged and can be undone. |
+| 하는 일 (한글) | 대행사 내부 도구입니다. 우리가 관리하는 광고주 계정의 캠페인 · 키워드 · 검색어 성과를 읽고, 광고주별 마진으로 실제 이익을 계산해 바꿀 점(입찰가 · 예산 · 목표 광고 수익률 · 제외 키워드 · 키워드 끄기)을 제안합니다. 자동으로 바뀌는 것은 없고, 담당자가 제안을 하나씩 보고 '적용'을 눌러야 반영되며, 모든 변경은 기록되고 되돌릴 수 있습니다. |
+| 쓰는 기능 | 성과 보고(Reporting), 캠페인 관리(키워드 입찰가 · 상태, 캠페인 예산 · 목표 ROAS, 제외 키워드) |
+| 쓰지 않는 기능 | 계정 만들기 · 사용자 관리 · 키워드 플래너 · 결제 |
+| 하루 호출량 | 광고주 1곳당 하루 수십 번 |
 
 ## 내 컴퓨터에서 돌려 보기
 ```bash
@@ -102,6 +135,6 @@ python -m unittest googleads/test_googleads.py
 | `report.py` | AI 코멘트 · 기본 요약 · 웹페이지 |
 | `demo.py` | 연습용 가상 쇼핑몰 데이터 |
 | `run.py` | 실행 (demo · check · report · sync) |
-| `get_refresh_token.py` | 갱신 토큰 받기 (한 번만) |
+| `get_refresh_token.py` | 갱신 토큰을 내 컴퓨터에서 받기 (5단계의 다른 방법) |
 
 광고를 실제로 바꾸는 코드는 홈페이지 저장소(`tobe2111/website`)의 `cloudflare/src/googleAds.js` 에 있습니다.
