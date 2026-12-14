@@ -920,6 +920,10 @@ def log_counts(report: dict, conf: dict) -> None:
         log("  검색 의도: 실패" if fail else f"  검색 의도: {n_sc}개 점수")
     if conf.get("autopilot"):     # 자동 운영 업체: 판정 분포(개수만), '왜 바꿀 게 없나'를 숫자로 보려고
         log("  키워드 판정: " + verdict_counts(report))
+    eb = report.get("effBacktest")
+    if eb:                        # 효율 모드 실제 계정 검증 (개수만): 최소 클릭 기준별 판정 수 · 다음 2주 적중
+        log("  효율 판단 검증: " + " | ".join(
+            f"{t} 판정 {v['judged']} 감액 {v['down_ok']}/{v['down']} 증액 {v['up_ok']}/{v['up']}" for t, v in eb.items()))
 
 
 @_quiet

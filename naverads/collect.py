@@ -694,9 +694,18 @@ def _extras(api, cid, s, result, daily, camp_name, group_names, product_items, t
             out["experimentControl"] = [{"id": it.id, "adgroupId": it.adgroup_id, "campaignId": it.campaign_id}
                                         for it in result["items"] if it.extra.get("experiment") == "control"]
 
+    # 전환 추적 없는 계정: 최소 클릭 기준별 판정이 다음 2주에도 맞았는지 실제 숫자로 (매일, 업체당 네이버 호출 몇 번)
+    periods = None
+    if today and result.get("mode") == "efficiency":
+        from optimize import eff_backtest
+        periods = soft("과거 성과 받기", lambda: fetch_periods(api, cid, result["items"], today))
+        eb = soft("효율 판단 검증", lambda: eff_backtest(result["items"], s, periods)) if periods else None
+        if eb:
+            out["effBacktest"] = eb
     # 과거 데이터 검증 (주 1회)
     if do_backtest and today:
-        periods = soft("과거 성과 받기", lambda: fetch_periods(api, cid, result["items"], today))   # 한 번 받아 둘이 함께 씀
+        if periods is None:
+            periods = soft("과거 성과 받기", lambda: fetch_periods(api, cid, result["items"], today))   # 한 번 받아 둘이 함께 씀
         bt = soft("과거 데이터 검증", lambda: backtest(api, cid, result["items"], s, today, stats=periods))
         if bt:
             out["backtest"] = bt

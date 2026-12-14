@@ -568,6 +568,88 @@ def backtest(api, cid: str, items: list[Item], s: Settings, today: dt.date, stat
             "summary": ("지난 4주 기준 검증: " + ", ".join(parts)) if parts else "검증할 만한 추천이 없었습니다."}
 
 
+# ───────── 효율 모드 실제 계정 검증 (전환 추적 없는 계정) ─────────
+# '그때 이 최소 클릭 기준으로 판정했다면 다음 2주에도 맞았을까?'를 실제 숫자로. 판정은 지금처럼 28일(14일 × 2),
+# 결과는 그다음 14일. 감액(비싼 클릭)이 다음 2주에도 같은 그룹 평균보다 비쌌으면 적중, 증액(효율 좋은 클릭)이
+# 다음 2주에도 클릭률은 평균 이상 · 클릭당 비용은 평균 이하였으면 적중. 결과 기간 클릭이 EFF_BT_MIN_OUT 보다 적으면 셈하지 않음.
+EFF_BT_THRESHOLDS = (30, 20, 15, 10, 5)
+EFF_BT_MIN_OUT = 3
+
+
+def _sum_rows(*rows) -> dict:
+    out = {"impCnt": 0.0, "clkCnt": 0.0, "salesAmt": 0.0, "ccnt": 0.0, "convAmt": 0.0}
+    rk = 0.0
+    for r in rows:
+        if not r:
+            continue
+        for k in out:
+            out[k] += to_num(r.get(k))
+        rk += to_num(r.get("avgRnk")) * to_num(r.get("impCnt"))
+    out["avgRnk"] = rk / out["impCnt"] if out["impCnt"] else 0
+    return out
+
+
+def eff_backtest(items: list[Item], s: Settings, stats: list[dict] | None) -> dict | None:
+    import dataclasses
+    """{기준: {판정 수 · 감액 n/적중 · 증액 n/적중}}, 5토막(14일) 성과로 3쌍을 봄. 실패하면 None."""
+    import analyze as an
+    if not stats or len(stats) < 3:
+        return None
+    meta = {it.id: it for it in items if it.level == "keyword" and it.adgroup_id}
+
+    def build(rowmap):
+        xs = []
+        for i, base in meta.items():
+            r = rowmap.get(i)
+            if not r:
+                continue
+            it = Item(id=i, name=base.name, level="keyword", campaign=base.campaign, adgroup=base.adgroup)
+            it.adgroup_id = base.adgroup_id
+            it.imp, it.clk, it.cost = to_num(r.get("impCnt")), to_num(r.get("clkCnt")), to_num(r.get("salesAmt"))
+            it.rank = to_num(r.get("avgRnk"))
+            xs.append(it)
+        return xs
+
+    def group_avg(xs):
+        g: dict[str, list[float]] = {}
+        for x in xs:
+            a = g.setdefault(x.adgroup_id, [0.0, 0.0, 0.0])
+            a[0] += x.cost; a[1] += x.clk; a[2] += x.imp
+        return {k: (c / k_ if k_ else 0, k_ / i_ if i_ else 0) for k, (c, k_, i_) in g.items()}
+
+    res: dict[str, dict] = {}
+    saved = an.EFF_MIN_CLICKS
+    try:
+        for t in EFF_BT_THRESHOLDS:
+            acc = {"judged": 0, "down": 0, "down_ok": 0, "up": 0, "up_ok": 0}
+            for k in range(len(stats) - 2):
+                judge_rows = {i: _sum_rows(stats[k].get(i), stats[k + 1].get(i)) for i in meta}
+                xs = build(judge_rows)
+                an.EFF_MIN_CLICKS = t
+                an.judge_efficiency(xs, dataclasses.replace(s, min_clicks=max(t, 1)))
+                outs = {x.id: x for x in build(stats[k + 2])}
+                avg = group_avg(list(outs.values()))
+                for x in xs:
+                    if x.verdict not in ("감액", "증액"):
+                        continue
+                    acc["judged"] += 1
+                    o = outs.get(x.id)
+                    if not o or o.clk < EFF_BT_MIN_OUT:
+                        continue
+                    cpc, ctr = (o.cost / o.clk, o.clk / o.imp if o.imp else 0)
+                    g_cpc, g_ctr = avg.get(o.adgroup_id, (0, 0))
+                    if x.verdict == "감액":
+                        acc["down"] += 1
+                        acc["down_ok"] += bool(g_cpc and cpc > g_cpc)
+                    else:
+                        acc["up"] += 1
+                        acc["up_ok"] += bool(g_cpc and cpc <= g_cpc and ctr >= g_ctr)
+            res[str(t)] = acc
+    finally:
+        an.EFF_MIN_CLICKS = saved
+    return res
+
+
 # ───────── 과거 데이터 시뮬레이션 학습 ─────────
 # '그때 이 기준(증액선 · 중단선)으로 판정하고 따랐다면 다음 2주 이익이 얼마나 달라졌을까?'를 지난 10주 실제 숫자로
 # 여러 기준에 대해 계산해, 이 광고주에게 더 맞는 기준을 고릅니다. 조치 결과가 쌓이기 전(첫 주)부터 학습할 수 있게.
