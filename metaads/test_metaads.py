@@ -308,6 +308,20 @@ class PageTest(unittest.TestCase):
         fake.managed_pages.assert_called_once()
         fake.page_info.assert_called_once_with("p1")
 
+    def test_check_falls_back_to_visible_account(self):
+        fake = mock.MagicMock()
+        fake.ad_accounts.return_value = [{"id": "act_9", "account_status": 2}, {"id": "act_7", "account_status": 1}]
+        fake.account.return_value = {"id": "act_7", "account_status": 1, "currency": "KRW"}
+        fake.window_ad_rows.return_value = []
+        fake.managed_pages.return_value = []
+        fake.promoted_pages.side_effect = lambda a: [{"id": "p1"}] if a == "act_9" else []
+        fake.page_info.return_value = {"id": "p1", "fan_count": 5}
+        with mock.patch.dict(os.environ, {"META_ACCESS_TOKEN": "t", "META_AD_ACCOUNT_ID": "111"}), \
+                mock.patch.object(run.MetaAds, "from_env", return_value=fake):
+            self.assertEqual(run.main(["check"]), 0)
+        fake.account.assert_called_once_with("act_7")
+        fake.page_info.assert_called_once_with("p1")
+
 
 class ApplyTest(unittest.TestCase):
     NOW = dt.datetime(2026, 12, 13, tzinfo=dt.timezone.utc)
