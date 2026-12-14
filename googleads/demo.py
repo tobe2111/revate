@@ -110,7 +110,16 @@ def generate(until: dt.date | None = None, days: int = 28, seed: int = 11) -> di
         purchase_t[f"{cid}|{term}"] = {"conv": buys, "sales": round(buys * AOV)}
 
     account = {"id": "123-456-7890", "name": "연습용 가상 쇼핑몰 (구글)", "currency": "KRW", "demo": True}
-    return {"campaigns": campaigns, "keywords": keywords, "terms": terms,
+    # 캠페인 × 요일: 일반 키워드 캠페인(102)은 일요일에 거의 안 팔림 (요일 입찰 낮춤 제안 예시)
+    weekdays = []
+    days_en = ["MONDAY", "TUESDAY", "WEDNESDAY", "THURSDAY", "FRIDAY", "SATURDAY", "SUNDAY"]
+    for c in campaigns:
+        for i, dname in enumerate(days_en):
+            sales_w = 0.15 if (c["id"] == "102" and dname == "SUNDAY") else 1.0
+            share = 1 / 7
+            weekdays.append({"campaignId": c["id"], "day": dname, "cost": round(c["cost"] * share), "clk": round(c["clk"] * share),
+                             "conv": round(c["conv"] * share * sales_w, 1), "sales": round(c["sales"] * share * sales_w * 7 / (6 + (0.15 if c["id"] == "102" else 1)))})
+    return {"campaigns": campaigns, "keywords": keywords, "terms": terms, "weekdays": weekdays,
             "daily": [{k: (round(v, 1) if isinstance(v, float) else v) for k, v in d.items()} for d in sorted(daily.values(), key=lambda x: x["date"])],
             "purchase": {"campaign": purchase_c, "keyword": purchase_k, "term": purchase_t},
             "account": account, "since": start.isoformat(), "until": until.isoformat(), "days": days}
