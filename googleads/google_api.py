@@ -288,6 +288,16 @@ class GoogleAds:
             a["sales"] += num(m.get("conversionsValue"))
         return list(out.values())
 
+    def ads(self, cid: str, since: str, until: str) -> list[dict]:
+        """광고그룹 × 광고 문구 성과 (안 팔리는 문구 끄기 제안용). 반응형 검색 광고는 첫 제목을 이름으로."""
+        rows = self.search(cid, f"""
+            SELECT campaign.id, campaign.name, ad_group.id, ad_group.name, ad_group_ad.ad.id, ad_group_ad.status,
+                   ad_group_ad.ad.responsive_search_ad.headlines, metrics.cost_micros, metrics.impressions,
+                   metrics.clicks, metrics.conversions, metrics.conversions_value
+            FROM ad_group_ad
+            WHERE segments.date BETWEEN '{since}' AND '{until}' AND ad_group_ad.status != 'REMOVED'""")
+        return [normalize_ad(r) for r in rows]
+
     def daily(self, cid: str, since: str, until: str) -> list[dict]:
         rows = self.search(cid, f"""
             SELECT segments.date, metrics.cost_micros, metrics.clicks, metrics.conversions, metrics.conversions_value
@@ -357,6 +367,19 @@ def normalize_keyword(r: dict) -> dict:
         "criterionId": str(k.get("criterionId", "")), "text": kw.get("text", ""), "match": kw.get("matchType", ""),
         "status": k.get("status", ""), "bid": own or micros(k.get("effectiveCpcBidMicros")) or micros(g.get("cpcBidMicros")),
         "ownBid": bool(own), "qs": num((k.get("qualityInfo") or {}).get("qualityScore")),
+        **_metrics(m),
+    }
+
+
+def normalize_ad(r: dict) -> dict:
+    c, g, a, m = r.get("campaign") or {}, r.get("adGroup") or {}, r.get("adGroupAd") or {}, r.get("metrics") or {}
+    ad = a.get("ad") or {}
+    heads = ((ad.get("responsiveSearchAd") or {}).get("headlines") or [])
+    return {
+        "campaignId": str(c.get("id", "")), "campaign": c.get("name", ""),
+        "adgroupId": str(g.get("id", "")), "adgroup": g.get("name", ""),
+        "adId": str(ad.get("id", "")), "status": a.get("status", ""),
+        "title": (heads[0].get("text", "") if heads and isinstance(heads[0], dict) else "") or f"광고 {ad.get('id', '')}",
         **_metrics(m),
     }
 

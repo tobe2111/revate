@@ -436,3 +436,21 @@ class LogicTest(unittest.TestCase):
         self.assertFalse([p for p in nw if p["target"]["text"] in ("텀블러", "머그컵")])
         self.assertEqual(geff.scope({"op": "negative_word", "target": {"campaignId": "7", "text": "중고"}})[0], "search_term_view")
         self.assertEqual(geff.judge("negative_word", {"cost": 100}, {"cost": 10}, 0, 0), "좋아짐")
+
+    def test_ad_pause_weak_copy_only(self):
+        g = self._g()
+        s = Settings.from_dict({"margin": 35})
+        rep = ga.analyze(g["campaigns"], g["keywords"], g["terms"], g["daily"], s, days=28, purchase=g["purchase"], ads=g["ads"])
+        ap = [p for p in rep["proposals"] if p["op"] == "ad_pause"]
+        self.assertEqual(len(ap), 1)                       # 비슷하게 파는 다른 광고그룹 문구는 그대로
+        self.assertEqual(ap[0]["name"], "텀블러 · 텀블러 최저가 모음")
+        self.assertEqual((ap[0]["before"], ap[0]["after"]), ("ENABLED", "PAUSED"))
+        # 켜진 문구가 하나뿐이면 끄지 않음 (광고그룹이 멈춤)
+        gid = ap[0]["target"]["adgroupId"]
+        for a in g["ads"]:
+            if a["adgroupId"] == gid and a["adId"] != ap[0]["target"]["adId"]:
+                a["status"] = "PAUSED"
+        rep = ga.analyze(g["campaigns"], g["keywords"], g["terms"], g["daily"], s, days=28, purchase=g["purchase"], ads=g["ads"])
+        self.assertFalse([p for p in rep["proposals"] if p["op"] == "ad_pause"])
+        self.assertTrue(ga.cooldown_key("ad_pause", ap[0]["target"]).startswith("kw:ad"))
+        self.assertEqual(geff.scope({"op": "ad_pause", "target": {"campaignId": "7", "adgroupId": "8", "adId": "9"}}), ("ad_group", "ad_group.id = 8"))
