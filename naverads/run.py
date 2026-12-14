@@ -389,18 +389,7 @@ def main() -> None:
                                   creative_ai=mode == "test" or bool(conf.get("autopilot") and conf.get("autopilotPlus")))
             report.setdefault("diagnostics", []).extend(pre_diags)
             save_hourly(client["id"], report.pop("hourlyRaw", None))
-            # 네이버 설정 '모양'(키 이름만, 값 없음)은 한 번만 실행 기록에, 시간대 가중치 · 확장소재 자동 적용을 만들 때 필요.
-            # 고객 이름 · 번호 · 금액은 들어가지 않음 (collect.shape_probe 가 키 이름과 형식만 남김)
-            for d in report.get("diagnostics") or []:
-                if isinstance(d, str) and d.startswith("모양 ") and d not in shapes_logged:
-                    shapes_logged.add(d)
-                    log(d[:300])
-            # 부가 분석이 실패하면 리포트 안에만 적히고 실행 기록에는 안 남아, 며칠씩 조용히 빠져도 몰랐음.
-            # 무엇이 · 어떤 오류로 실패했는지만 (업체 · 숫자는 가림)
-            fails = sorted({re.sub(r"[0-9][0-9,]*", "#", d)[:80] for d in report.get("diagnostics") or []
-                            if isinstance(d, str) and " 실패" in d and not d.startswith("모양 ")})
-            if fails:
-                log("  부가 분석 실패: " + " / ".join(fails[:5]))
+            log_diagnostics(report, shapes_logged)
             report["settings"]["refund"] = s.refund
             attach_channels(report, conf, s, store=store, store_fetched=True)   # 메타·구글·스마트스토어
             if conf.get("startedAt"):
@@ -460,13 +449,7 @@ def main() -> None:
                     report["weeklyMemo"] = memo
                     lines = ["📌 이번 주 우선순위 (AI 마케터)"] + memo.splitlines() + [""] + list(lines)
             log(f"{n}번째: 분석 완료 (항목 {report['itemCount']}개, API {api.calls - before}회, AI {'O' if comment else 'X'})")
-            if report.get("mode") == "efficiency":    # 전환 추적 없는 계정: AI 검색 의도 판단이 실제로 돌았는지 (개수만)
-                it = report.get("intent") or {}
-                fail = any(isinstance(d, str) and d.startswith("검색 의도 점수 실패") for d in report.get("diagnostics") or [])
-                n_sc = int(it.get("scored") or 0)
-                log("  검색 의도: 실패" if fail else f"  검색 의도: {n_sc}개 점수")
-            if conf.get("autopilot"):     # 자동 운영 업체: 판정 분포(개수만), '왜 바꿀 게 없나'를 숫자로 보려고
-                log("  키워드 판정: " + verdict_counts(report))
+            log_counts(report, conf)
 
             if mode == "dry-run":
                 results.append(f"{n}번째: 미리보기 OK, 항목 {report['itemCount']}개")
@@ -914,6 +897,45 @@ def send_alimtalk(dash, cid: str, conf: dict, mode: str, kind: str, title: str, 
     if res.get("ok"):
         return " · 알림톡"
     return f" · 알림톡 안 보냄({res.get('reason', '알 수 없음')})"
+
+
+def _quiet(fn):
+    """실행 기록만 남기는 부분: 여기서 무슨 오류가 나도 고객 처리(리포트 올리기 · 자동 운영 · 메일)는 계속.
+    12-14: 기록 한 줄의 오류로 투모로우 리포트가 통째로 실패했음."""
+    def wrap(*a, **k):
+        try:
+            return fn(*a, **k)
+        except Exception as e:  # noqa: BLE001
+            log(f"  (기록 남기기 실패 {fn.__name__}: {type(e).__name__}, 고객 처리는 계속)")
+    wrap.__name__ = fn.__name__
+    return wrap
+
+
+@_quiet
+def log_counts(report: dict, conf: dict) -> None:
+    if report.get("mode") == "efficiency":    # 전환 추적 없는 계정: AI 검색 의도 판단이 실제로 돌았는지 (개수만)
+        it = report.get("intent") or {}
+        fail = any(isinstance(d, str) and d.startswith("검색 의도 점수 실패") for d in report.get("diagnostics") or [])
+        n_sc = int(it.get("scored") or 0)
+        log("  검색 의도: 실패" if fail else f"  검색 의도: {n_sc}개 점수")
+    if conf.get("autopilot"):     # 자동 운영 업체: 판정 분포(개수만), '왜 바꿀 게 없나'를 숫자로 보려고
+        log("  키워드 판정: " + verdict_counts(report))
+
+
+@_quiet
+def log_diagnostics(report: dict, shapes_logged: set) -> None:
+    # 네이버 설정 '모양'(키 이름만, 값 없음)은 한 번만 실행 기록에, 시간대 가중치 · 확장소재 자동 적용을 만들 때 필요.
+    # 고객 이름 · 번호 · 금액은 들어가지 않음 (collect.shape_probe 가 키 이름과 형식만 남김)
+    for d in report.get("diagnostics") or []:
+        if isinstance(d, str) and d.startswith("모양 ") and d not in shapes_logged:
+            shapes_logged.add(d)
+            log(d[:300])
+    # 부가 분석이 실패하면 리포트 안에만 적히고 실행 기록에는 안 남아, 며칠씩 조용히 빠져도 몰랐음.
+    # 무엇이 · 어떤 오류로 실패했는지만 (업체 · 숫자는 가림)
+    fails = sorted({re.sub(r"[0-9][0-9,]*", "#", d)[:80] for d in report.get("diagnostics") or []
+                    if isinstance(d, str) and " 실패" in d and not d.startswith("모양 ")})
+    if fails:
+        log("  부가 분석 실패: " + " / ".join(fails[:5]))
 
 
 def verdict_counts(report: dict) -> str:
