@@ -53,6 +53,7 @@ def payload(rep: dict) -> dict:
                     if rep.get("leads") else None),
         "예산옮기기": rep["budgetMoves"],
         "알림": rep["insights"],
+        "광고하는페이지": [{"이름": p.get("name", ""), "팔로워": p.get("followers", 0)} for p in rep.get("pages") or []],
     }
 
 
@@ -158,6 +159,15 @@ def _plan(rep: dict) -> str:
             "한 번에 10건까지 · 바꾸기 전 값을 기록해 되돌릴 수 있음.</p>")
 
 
+def _pages(rep: dict) -> str:
+    """광고하는 페이지 줄 (pages_read_engagement 로 읽은 이름 · 팔로워 수)."""
+    pages = rep.get("pages") or []
+    if not pages:
+        return ""
+    items = " · ".join(f"{_e(p.get('name', ''))} (팔로워 {int(p.get('followers') or 0):,}명)" for p in pages)
+    return f"<div class=sub>광고하는 페이지: {items}</div>"
+
+
 def build_html(rep: dict, comment_lines: list[str], ai_used: bool) -> str:
     t, acct = rep["totals"], rep.get("account") or {}
     demo = "<div class=demo>연습용 가상 데이터입니다. 실제 광고 성과가 아닙니다.</div>" if acct.get("demo") else ""
@@ -197,7 +207,7 @@ th,td{{padding:9px 8px;border-bottom:1px solid #f1f5f9;text-align:left;vertical-
 .scroll{{overflow-x:auto}}
 </style></head><body><div class=wrap>
 <h1>메타 광고 리포트 · {_e(acct.get('name', ''))}</h1>
-<div class=sub>{_e(rep['period']['since'])} ~ {_e(rep['period']['until'])} ({rep['period']['days']}일) · {'제안 + 적용' if rep.get('plan') is not None else '광고 설정은 바꾸지 않고 추천만 합니다'}</div>
+{_pages(rep)}<div class=sub>{_e(rep['period']['since'])} ~ {_e(rep['period']['until'])} ({rep['period']['days']}일) · {'제안 + 적용' if rep.get('plan') is not None else '광고 설정은 바꾸지 않고 추천만 합니다'}</div>
 {demo}<div class=kpis>{kpi_html}</div>{gap}
 <h2>{'AI 코멘트' if ai_used else '요약'}</h2><div class=card>{comment}</div>
 <h2>꼭 볼 것</h2><ul>{ins or '<li>특별한 알림이 없습니다.</li>'}</ul>

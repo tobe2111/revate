@@ -16,10 +16,13 @@
 | `ads_management` (고급 액세스) | ✅ 신청 | 제안 적용: 손해 광고세트·소재 끄기, 광고세트 하루 예산 ±20% (`apply.py`). 고객사가 "승인 후 적용" 또는 "자동"을 고른 경우만 |
 | `leads_retrieval` | ❌ 지금은 안 함 | 상담 신청 **건수**는 `ads_read`로 나옴. 신청자 이름·연락처를 가져오는 기능이 생기면 그때 추가 심사 |
 | `business_management` | ❌ 지금은 안 함 | 업체 계정 연결은 비즈니스 관리자 화면에서 사람이 직접 함 |
-| `pages_show_list`, `pages_read_engagement` | ❌ 지금은 안 함 | 페이지 데이터를 쓰지 않음 |
+| `pages_show_list` | ✅ 신청 (2026-12-14) | 메타 규칙상 `ads_management` 에 필요. 직원이 맡은 페이지 목록으로 고객 광고 계정과 페이지를 짝지음 (`managed_pages`) |
+| `pages_read_engagement` | ✅ 신청 (2026-12-14) | 메타 규칙상 `ads_management` 에 필요. 리포트 머리의 "광고하는 페이지: 이름 (팔로워 N명)" 표시 (`page_info`). 게시물·댓글·사람 정보는 안 읽음 |
+| `pages_manage_ads` | ❌ 안 함 | 페이지 이름으로 광고를 새로 만들지 않음 |
 
 > 이미 "표준(Standard) 액세스"로 받아 둔 권한은 그대로 두면 됩니다. 지우지 않아도 됩니다.
-> **고급 액세스 심사는 `ads_read` 하나만** 올리세요.
+> 고급 액세스 심사: `ads_read`, `ads_management`, `pages_read_engagement`, `pages_show_list` 네 개 (2026-12-14 대표님 결정).
+> `run.py check` 를 돌리면 네 권한 모두 API 호출 기록이 남습니다 (토큰에 네 권한이 다 있어야 함).
 
 ---
 
@@ -96,6 +99,22 @@ We use ads_management only to apply the optimization suggestions from our daily 
 The app makes only three kinds of changes: pause an ad set that keeps losing money, pause an ad that keeps losing money, and raise or lower an ad set's daily budget by at most 20% per run. It never creates ads, never edits targeting, bids or creatives, and never turns on anything that was off (except to undo its own change).
 
 Safety rules: only ACTIVE objects are touched; objects changed in the last 3 days are skipped; budgets never go below the account minimum; at most 10 changes per run; the total budget increase is capped. Every change is logged with its previous value and can be undone. The screencast shows these calls on a sandbox ad account, followed by the undo.
+```
+
+### pages_show_list 칸에 붙여넣기 (English)
+
+```
+UR-TEAM staff manage client ad accounts that clients shared with our business portfolio through Business Manager partner access. Many clients also give our staff a task on their Facebook Page so we can run ads for that Page.
+
+We use pages_show_list only to list the Pages that the signed-in UR-TEAM staff member can work on (GET /me/accounts, fields id and name). The app matches this list against the Pages that each client ad account promotes, so the daily report shows which Page the ads run from and whether our staff can access it. We do not change Pages, post content, or read any personal information. The screencast shows the "check" step listing the Pages and the report header that names the Page.
+```
+
+### pages_read_engagement 칸에 붙여넣기 (English)
+
+```
+We use pages_read_engagement only to read basic metadata of the Page that a client's ads run from: the Page name, follower count and link (GET /{page-id}?fields=id,name,followers_count,fan_count,link). The daily ad report shows this in its header ("Advertising Page: name, followers") so the client and our staff can confirm the report covers the right Page and see its audience size next to ad results.
+
+We do not read posts, comments, messages, or any information about people who follow or interact with the Page, and we do not store anything beyond the Page name and follower count in the report. The screencast shows the report header with the Page name and follower count.
 ```
 
 ---

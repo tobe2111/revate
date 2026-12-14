@@ -1,0 +1,356 @@
+"""구글 광고 성과 → 실제 이익 · 판정 · '승인 대기' 제안 목록.
+
+판정 기준은 네이버 리포트(naverads/analyze.py)와 같습니다.
+  실제 이익     = 인정 매출 × (1 − 자연구매%) × (1 − 반품%) × 마진율 − 광고비(부가세 포함 선택)
+  손익분기 ROAS = 1 ÷ 마진율
+
+구글에서 다른 점
+  - 실제로 친 검색어: 등록 키워드와 다른 검색어에도 광고가 나갑니다. 돈만 쓰고 안 팔린 검색어를 '제외 키워드'로 제안합니다.
+  - 구글 자동 입찰 캠페인: 입찰가를 구글이 정하므로 키워드 입찰가 대신 '목표 광고 수익률(tROAS)'이나 예산을 조정합니다.
+  - 실적 최대화(PMax) · 쇼핑: 키워드가 없어 캠페인 단위로만 판단합니다.
+  - 구매 전환만: 구글 '전환'에 회원가입 · 문의가 섞여 있으면 구매로 분류된 전환만 셉니다.
+
+여기서 만든 제안(proposals)은 광고를 바꾸지 않습니다. 유어팀 홈페이지 운영사 화면에 '승인 대기'로 뜨고,
+운영사가 '전 → 후'를 보고 확인을 눌러야 구글 광고에 반영됩니다 (website: cloudflare/src/googleAds.js).
+"""
+
+from __future__ import annotations
+
+import math
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "naverads"))
+
+from analyze import Item, Settings, VERDICT_ORDER, evaluate, judge_efficiency, set_verdict  # noqa: E402
+
+MAX_STEP = 0.3            # 입찰가 · 예산은 한 번에 30% 넘게 바꾸지 않음 (홈페이지도 같은 한도로 다시 확인)
+TROAS_STEP = 0.15         # 목표 광고 수익률은 한 번에 15% 까지 (크게 바꾸면 구글이 학습을 다시 시작)
+BID_FLOOR = 10            # 구글 원화 최소 입찰 단위
+NEG_MIN_CLICKS = 15       # 검색어를 제외하자고 하려면 클릭이 이만큼은 있어야
+NEG_MIN_COST = 10_000     # 그리고 이만큼은 써야 (몇 천 원짜리 검색어는 지켜봄)
+NEG_POOR_RATIO = 0.3      # 팔리긴 해도 실제 ROAS 가 손익분기의 30% 아래면 제외 후보
+BUDGET_LOST_MIN = 0.1     # 예산 부족으로 놓친 노출이 10% 넘어야 '예산이 모자람'
+MAX_PROPOSALS = 60
+TARGET_CPC_SHARE = 0.75   # 목표 클릭 단가 = 클릭당 이익의 75%
+
+MANUAL = {"MANUAL_CPC", "ENHANCED_CPC", "MANUAL_CPM", "MANUAL_CPV"}
+VALUE_BASED = {"TARGET_ROAS", "MAXIMIZE_CONVERSION_VALUE"}
+NO_KEYWORDS = {"PERFORMANCE_MAX", "SHOPPING", "DEMAND_GEN", "DISPLAY", "VIDEO", "SMART", "LOCAL", "APP"}
+# 구매가 목적이 아닌 캠페인 (알리기 · 동영상 조회), 구매 이익으로 판단하면 늘 '중단'이 나와 판단하지 않음
+AWARENESS_BIDDING = {"TARGET_IMPRESSION_SHARE", "MANUAL_CPM", "MANUAL_CPV", "TARGET_CPM"}
+
+CHANNEL_KO = {"SEARCH": "검색", "PERFORMANCE_MAX": "실적 최대화", "SHOPPING": "쇼핑", "DISPLAY": "디스플레이",
+              "VIDEO": "유튜브", "DEMAND_GEN": "디맨드젠", "SMART": "스마트", "LOCAL": "지역", "APP": "앱"}
+BIDDING_KO = {"MANUAL_CPC": "수동 입찰", "ENHANCED_CPC": "향상된 수동 입찰", "TARGET_ROAS": "목표 광고 수익률",
+              "MAXIMIZE_CONVERSION_VALUE": "전환 가치 극대화", "MAXIMIZE_CONVERSIONS": "전환수 최대화",
+              "TARGET_CPA": "목표 전환당 비용", "TARGET_SPEND": "클릭수 최대화", "MAXIMIZE_CLICKS": "클릭수 최대화",
+              "TARGET_IMPRESSION_SHARE": "목표 노출 점유율", "MANUAL_CPM": "수동 CPM", "MANUAL_CPV": "수동 CPV"}
+
+OPS = {"bid_down": "입찰가 낮춤", "bid_up": "입찰가 올림", "pause": "키워드 끔", "negative": "제외 키워드 등록",
+       "budget_up": "하루 예산 올림", "budget_down": "하루 예산 줄임",
+       "troas_up": "목표 광고 수익률 올림", "troas_down": "목표 광고 수익률 낮춤"}
+
+
+# 전 → 후 값의 단위. won · roas 는 숫자(원, 배수 3.5 = 350%), status · text 는 글자
+UNIT = {"bid_down": "won", "bid_up": "won", "budget_up": "won", "budget_down": "won",
+        "troas_up": "roas", "troas_down": "roas", "pause": "status", "negative": "text"}
+
+
+def show(unit: str, v) -> str:
+    """화면에 보일 값: 1,200원 · 350% · 켜짐."""
+    if unit == "won":
+        return f"{round(float(v)):,}원"
+    if unit == "roas":
+        return f"{float(v) * 100:.0f}%"
+    return {"ENABLED": "켜짐", "PAUSED": "꺼짐"}.get(str(v), str(v))
+
+
+def round_to(v: float, unit: int) -> float:
+    return float(round(v / unit) * unit)
+
+
+def bounded(before: float, factor: float, unit: int, floor: float = 0, limit: float = MAX_STEP) -> float:
+    """지금 값 × factor 를 unit 단위로. 반올림해도 ±limit 를 넘지 않게."""
+    lo = max(floor, math.ceil(before * (1 - limit) / unit) * unit)
+    hi = max(lo, math.floor(before * (1 + limit) / unit) * unit)
+    return float(min(hi, max(lo, round_to(before * factor, unit))))
+
+
+def is_smart(c: dict) -> bool:
+    return c.get("bidding", "") not in MANUAL
+
+
+def _apply_purchase(rows: list[dict], purchase: dict[str, dict] | None, key) -> None:
+    if purchase is None:
+        return
+    for r in rows:
+        p = purchase.get(key(r)) or {"conv": 0.0, "sales": 0.0}
+        r["googleConv"], r["googleSales"] = r["conv"], r["sales"]
+        r["conv"], r["sales"] = p["conv"], p["sales"]
+
+
+def _item(row: dict, *, id: str, name: str, level: str) -> Item:
+    it = Item(id=id, name=name, level=level, campaign=row.get("campaign", row.get("name", "")),
+              adgroup=row.get("adgroup", ""), campaign_id=row.get("campaignId", row.get("id", "")),
+              adgroup_id=row.get("adgroupId", ""))
+    it.imp, it.clk, it.cost, it.conv, it.sales = row["imp"], row["clk"], row["cost"], row["conv"], row["sales"]
+    it.bid = row.get("bid", 0)
+    it.extra["googleSales"] = row.get("googleSales", row["sales"])
+    return it
+
+
+def value_per_click(it: Item, s: Settings) -> float:
+    if it.clk <= 0 or it.cost <= 0:
+        return 0.0
+    return it.real / it.clk * s.margin_for(it) / 100
+
+
+def google_break_even(s: Settings) -> float:
+    """구글 화면 기준 손익분기 ROAS. 구글의 목표 광고 수익률은 '구글이 센 전환 가치 ÷ 광고비(부가세 없음)'라,
+    우리 손익분기(실제 매출 · 부가세 포함)를 구글 기준으로 바꿔야 합니다."""
+    m = s.margin / 100
+    keep = (1 - s.organic / 100) * (1 - s.refund / 100)
+    return (1 / m) * (1.1 if s.vat else 1) / max(keep, 0.05)
+
+
+def analyze(campaigns: list[dict], keywords: list[dict], terms: list[dict], daily: list[dict], s: Settings, *,
+            since: str = "", until: str = "", days: int = 28, account: dict | None = None,
+            purchase: dict | None = None, brand_terms: list[str] | None = None) -> dict:
+    """campaigns/keywords/terms/daily: google_api 의 normalize_* 행.
+    purchase: {"campaign": {...}, "keyword": {...}, "term": {...}} 구매 전환만의 값 (없으면 구글 '전환' 그대로)."""
+    basis = "all"
+    if purchase and s.conv_basis != "all" and sum(v["sales"] for v in purchase.get("campaign", {}).values()) > 0:
+        basis = "purchase"
+        _apply_purchase(campaigns, purchase.get("campaign"), lambda r: r["id"])
+        _apply_purchase(keywords, purchase.get("keyword"), lambda r: f"{r['adgroupId']}~{r['criterionId']}")
+        _apply_purchase(terms, purchase.get("term"), lambda r: f"{r['campaignId']}|{r['term']}")
+
+    days = max(1, days)
+    camp_by_id = {c["id"]: c for c in campaigns}
+    camps = [_item(c, id=f"cmp:{c['id']}", name=c["name"], level="campaign") for c in campaigns if c["cost"] > 0 or c["status"] == "ENABLED"]
+    kws = [_item(k, id=f"kw:{k['adgroupId']}~{k['criterionId']}", name=k["text"], level="keyword") for k in keywords if k["cost"] > 0]
+    has_conv = any(i.sales > 0 for i in camps)
+    for it in camps + kws:
+        evaluate(it, s)
+    if not has_conv:
+        judge_efficiency(kws, s)
+        for it in camps:
+            set_verdict(it, "판단 보류", s, "전환(구매)이 잡히지 않아 캠페인 이익을 판단할 수 없음")
+    for it in camps:
+        c = camp_by_id[it.id[4:]]
+        it.extra.update(channel=c["channel"], bidding=c["bidding"], budget=c["budget"], lostBudget=c["lostBudget"],
+                        targetRoas=c["targetRoas"], status=c["status"])
+        if c["bidding"] in AWARENESS_BIDDING:
+            set_verdict(it, "판단 보류", s, "알리기 · 노출 목적 캠페인이라 구매 이익으로 판단하지 않음")
+    for it in kws:
+        c = camp_by_id.get(it.campaign_id) or {}
+        if is_smart(c):
+            it.note = " · ".join(x for x in (it.note, f"{BIDDING_KO.get(c.get('bidding'), '자동 입찰')} 캠페인: 입찰가는 구글이 정함") if x)
+
+    proposals: list[dict] = []
+
+    def propose(op, it_name, target, before, after, reason, *, level, campaign="", adgroup="", per_day=0.0, verdict="", key=""):
+        proposals.append({"id": key, "op": op, "label": OPS[op], "unit": UNIT[op], "level": level, "name": it_name,
+                          "campaign": campaign, "adgroup": adgroup, "target": target,
+                          "before": before, "after": after, "reason": reason,
+                          "perDayCost": round(per_day), "verdict": verdict})
+
+    # ── 1. 키워드: 수동 입찰 캠페인은 입찰가, 어느 캠페인이든 손해가 큰 키워드는 끄기 ──
+    kw_rows = {f"kw:{k['adgroupId']}~{k['criterionId']}": k for k in keywords}
+    for it in kws:
+        k = kw_rows[it.id]
+        c = camp_by_id.get(it.campaign_id) or {}
+        target = {"campaignId": k["campaignId"], "adgroupId": k["adgroupId"], "criterionId": k["criterionId"]}
+        per_day = it.cost / days
+        if k["status"] != "ENABLED":
+            continue
+        if it.verdict == "중단 검토" and has_conv:
+            propose("pause", it.name, target, "ENABLED", "PAUSED",
+                    f"{days}일 동안 광고비 {round(it.cost):,}원, 실제 ROAS {it.real_roas * 100:.0f}% (손익분기 {it.be * 100:.0f}%)",
+                    level="keyword", campaign=it.campaign, adgroup=it.adgroup, per_day=per_day, verdict=it.verdict, key=f"{it.id}:pause")
+            continue
+        if is_smart(c) or not k["bid"]:
+            continue
+        vpc = value_per_click(it, s) * TARGET_CPC_SHARE if has_conv else 0
+        if it.verdict == "감액":
+            after = bounded(k["bid"], 1 - s.step, 10, BID_FLOOR)
+            if vpc and k["bid"] * (1 - MAX_STEP) <= vpc < after:
+                after = bounded(k["bid"], vpc / k["bid"], 10, BID_FLOOR)
+            if after < k["bid"]:
+                why = (f"실제 ROAS {it.real_roas * 100:.0f}% 로 손익분기({it.be * 100:.0f}%) 아래" if has_conv
+                       else (it.note or "같은 그룹보다 비싸게 사는 클릭"))
+                propose("bid_down", it.name, target, round(k["bid"]), round(after), why, level="keyword",
+                        campaign=it.campaign, adgroup=it.adgroup, per_day=per_day, verdict=it.verdict, key=f"{it.id}:bid_down")
+        elif it.verdict == "증액" and has_conv:
+            lost = c.get("lostBudget", 0)
+            if lost >= BUDGET_LOST_MIN:
+                continue          # 예산이 모자란 캠페인은 입찰가를 올려도 클릭이 늘지 않음 → 예산 제안으로
+            after = bounded(k["bid"], 1 + s.step, 10, BID_FLOOR)
+            if vpc and after > vpc:
+                after = math.floor(vpc / 10) * 10
+            if after > k["bid"]:
+                propose("bid_up", it.name, target, round(k["bid"]), round(after),
+                        f"실제 ROAS {it.real_roas * 100:.0f}%, 손익분기의 {it.real_roas / it.be:.1f}배. 노출을 더 사도 남음",
+                        level="keyword", campaign=it.campaign, adgroup=it.adgroup, per_day=per_day, verdict=it.verdict, key=f"{it.id}:bid_up")
+
+    # ── 2. 검색어: 돈만 쓰고 안 팔린 검색어를 제외 키워드로 ──
+    own = {k["text"].replace(" ", "").lower() for k in keywords}
+    brands = [b.replace(" ", "").lower() for b in (brand_terms or []) if len(b.replace(" ", "")) >= 2]
+    waste = []
+    by_term: dict[tuple, dict] = {}
+    for t in terms:
+        if t["status"] in ("EXCLUDED", "ADDED_EXCLUDED"):
+            continue
+        a = by_term.setdefault((t["campaignId"], t["term"]), {**t, "cost": 0.0, "clk": 0.0, "imp": 0.0, "conv": 0.0, "sales": 0.0})
+        for f in ("cost", "clk", "imp", "conv", "sales"):
+            a[f] += t[f]
+    m = s.margin / 100
+    for (cid, term), t in by_term.items():
+        c = camp_by_id.get(cid) or {}
+        if c.get("channel") not in ("SEARCH", ""):
+            continue
+        norm = term.replace(" ", "").lower()
+        if norm in own or any(b in norm for b in brands):
+            continue        # 내 키워드 · 업체명 검색어는 막지 않음
+        cost = t["cost"] * (1.1 if s.vat else 1)
+        real = t["sales"] * (1 - s.organic / 100) * (1 - s.refund / 100)
+        roas = real / cost if cost else 0
+        if t["clk"] < NEG_MIN_CLICKS or cost < NEG_MIN_COST or not has_conv:
+            continue
+        if real <= 0:
+            why = f"클릭 {round(t['clk'])}번 · 광고비 {round(cost):,}원 동안 구매 0건"
+        elif roas < (1 / m) * NEG_POOR_RATIO:
+            why = f"광고비 {round(cost):,}원에 실제 ROAS {roas * 100:.0f}% (손익분기 {100 / m:.0f}%의 30% 미만)"
+        else:
+            continue
+        waste.append({"term": term, "campaign": t["campaign"], "campaignId": cid, "adgroup": t["adgroup"],
+                      "clk": round(t["clk"]), "cost": round(cost), "sales": round(t["sales"]), "reason": why})
+        propose("negative", term, {"campaignId": cid, "text": term, "match": "EXACT"}, "", f"[{term}]",
+                why, level="term", campaign=t["campaign"], adgroup=t["adgroup"], per_day=cost / days,
+                verdict="중단 검토", key=f"neg:{cid}|{term}")
+    waste.sort(key=lambda x: -x["cost"])
+
+    # ── 3. 캠페인: 예산 · 목표 광고 수익률 ──
+    gbe = google_break_even(s)
+    for it in camps:
+        c = camp_by_id[it.id[4:]]
+        if c["status"] != "ENABLED" or not has_conv or it.verdict == "판단 보류":
+            continue
+        per_day = it.cost / days
+        ctarget = {"campaignId": c["id"]}
+        name = f"{it.name} ({CHANNEL_KO.get(c['channel'], c['channel'])})"
+        value_based = c["bidding"] in VALUE_BASED and c["targetRoas"] > 0 and not c["portfolio"]
+        if value_based and it.verdict in ("감액", "중단 검토"):
+            cur = c["targetRoas"]
+            # 손익분기에서 멀수록 크게 (한 번에 15% 까지), 조금 모자라면 8%
+            after = round(cur * (1 + (TROAS_STEP if it.real_roas < it.be * s.down_ratio else 0.08)), 2)
+            if gbe * 1.1 > after:
+                after = round(min(cur * (1 + TROAS_STEP), gbe * 1.1), 2)
+            if after > cur:
+                propose("troas_up", name, ctarget, cur, after,
+                        f"실제 ROAS {it.real_roas * 100:.0f}% 로 손익분기 아래. 목표를 올리면 구글이 덜 남는 클릭을 덜 삼 (광고비가 줄 수 있음)",
+                        level="campaign", campaign=it.name, per_day=per_day, verdict=it.verdict, key=f"{it.id}:troas_up")
+                continue
+        if value_based and it.verdict == "증액" and c["lostBudget"] < BUDGET_LOST_MIN:
+            cur = c["targetRoas"]
+            after = round(max(cur * 0.9, gbe * 1.3), 2)     # 낮출 때는 10% 씩, 구글 기준 손익분기의 1.3배 밑으로는 안 내림
+            if after < cur:
+                propose("troas_down", name, ctarget, cur, after,
+                        f"실제 ROAS {it.real_roas * 100:.0f}%, 손익분기의 {it.real_roas / it.be:.1f}배. 목표를 조금 낮추면 더 많이 팔 수 있음 (광고비가 늘 수 있음)",
+                        level="campaign", campaign=it.name, per_day=per_day, verdict=it.verdict, key=f"{it.id}:troas_down")
+                continue
+        if c["sharedBudget"] or not c["budget"]:
+            continue
+        btarget = {"campaignId": c["id"], "budget": c["budgetResource"]}
+        limited = c["lostBudget"] >= BUDGET_LOST_MIN or (c["channel"] in NO_KEYWORDS and per_day >= c["budget"] * 0.9)
+        if it.verdict == "증액" and limited:
+            after = bounded(c["budget"], 1 + s.step, 100)
+            propose("budget_up", name, btarget, round(c["budget"]), round(after),
+                    f"실제 ROAS {it.real_roas * 100:.0f}% 로 남는 캠페인인데 예산이 모자라 노출 {c['lostBudget'] * 100:.0f}% 를 놓침"
+                    if c["lostBudget"] else f"실제 ROAS {it.real_roas * 100:.0f}% 로 남는 캠페인이 매일 예산을 거의 다 씀",
+                    level="campaign", campaign=it.name, per_day=per_day, verdict=it.verdict, key=f"{it.id}:budget_up")
+        elif it.verdict in ("감액", "중단 검토") and (is_smart(c) or c["channel"] in NO_KEYWORDS):
+            after = bounded(c["budget"], 1 - s.step, 100, 1000)
+            if after < c["budget"]:
+                propose("budget_down", name, btarget, round(c["budget"]), round(after),
+                        f"실제 ROAS {it.real_roas * 100:.0f}% 로 손익분기({it.be * 100:.0f}%) 아래. 자동 입찰 캠페인이라 예산으로 줄임",
+                        level="campaign", campaign=it.name, per_day=per_day, verdict=it.verdict, key=f"{it.id}:budget_down")
+
+    # 아끼는 제안(줄이기 · 끄기 · 제외)을 먼저, 같은 종류는 광고비가 큰 것부터
+    save_first = {"negative": 0, "pause": 0, "bid_down": 1, "budget_down": 1, "troas_up": 1, "bid_up": 2, "budget_up": 2, "troas_down": 2}
+    proposals.sort(key=lambda p: (save_first[p["op"]], -p["perDayCost"]))
+    proposals = proposals[:MAX_PROPOSALS]
+
+    # ── 합계 · 알림 ──
+    cost = sum(i.cost for i in camps)
+    gsales = sum(i.extra["googleSales"] for i in camps)
+    real = sum(i.real for i in camps)
+    profit = sum(i.profit for i in camps) if has_conv else 0
+    insights = []
+    if basis == "purchase":
+        mixed = sum(c.get("googleConv", c["conv"]) for c in campaigns) - sum(c["conv"] for c in campaigns)
+        if mixed > 0.5:
+            insights.append({"type": "conv", "title": "구매가 아닌 전환은 뺐습니다",
+                             "detail": f"구글 '전환' {round(mixed):,}건은 회원가입 · 문의 같은 다른 목표라 이익 계산에서 뺐습니다."})
+    if not has_conv:
+        insights.append({"type": "tracking", "title": "구매 전환이 잡히지 않습니다",
+                         "detail": "구글 태그(전환 추적)나 GA4 구매 전환을 연결해야 이익을 계산할 수 있습니다. 지금은 클릭 효율로만 봤습니다."})
+    if waste:
+        insights.append({"type": "waste", "title": f"돈만 쓰는 검색어 {len(waste)}개 (광고비 {sum(w['cost'] for w in waste):,}원)",
+                         "detail": "등록한 키워드와 다른 검색어에도 광고가 나갑니다. 안 팔린 검색어를 제외 키워드로 막는 것을 제안합니다: "
+                                   + ", ".join(w["term"] for w in waste[:5])})
+    pmax = [i for i in camps if i.extra.get("channel") == "PERFORMANCE_MAX"]
+    if pmax:
+        insights.append({"type": "pmax", "title": "실적 최대화 캠페인은 캠페인 단위로만 판단합니다",
+                         "detail": "구글이 검색 · 유튜브 · 지도 등에 알아서 내보내는 캠페인이라 키워드별 성과가 보이지 않습니다. "
+                                   "예산과 목표 광고 수익률로만 조정합니다."})
+    portfolio = [c["name"] for c in campaigns if c["portfolio"] and c["status"] == "ENABLED"]
+    if portfolio:
+        insights.append({"type": "portfolio", "title": "여러 캠페인이 함께 쓰는 입찰 전략은 화면에서 바꿔 주세요",
+                         "detail": "포트폴리오 입찰 전략을 쓰는 캠페인은 목표를 바꾸면 다른 캠페인도 같이 바뀌어 자동 제안에서 뺐습니다: "
+                                   + ", ".join(portfolio[:5])})
+
+    def rows(items):
+        out = []
+        for i in sorted(items, key=lambda x: (VERDICT_ORDER.index(x.verdict), -x.cost)):
+            d = i.to_dict()
+            d["googleSales"] = round(i.extra.get("googleSales", 0))
+            for k in ("channel", "bidding", "budget", "lostBudget", "targetRoas", "status"):
+                if k in i.extra:
+                    d[k] = i.extra[k]
+            if "channel" in d:
+                d["channelKo"] = CHANNEL_KO.get(d["channel"], d["channel"])
+                d["biddingKo"] = BIDDING_KO.get(d["bidding"], d["bidding"])
+            out.append(d)
+        return out
+
+    daily_out = []
+    for d in daily:
+        sales = d["sales"]
+        c = d["cost"] * (1.1 if s.vat else 1)
+        daily_out.append({"date": d["date"], "cost": round(c), "sales": round(sales),
+                          "profit": round(sales * (1 - s.organic / 100) * (1 - s.refund / 100) * m - c) if has_conv else 0})
+
+    return {
+        "channel": "google",
+        "account": account or {},
+        "period": {"since": since or (daily[0]["date"] if daily else ""), "until": until or (daily[-1]["date"] if daily else ""), "days": days},
+        "mode": "profit" if has_conv else "efficiency",
+        "settings": {"margin": s.margin, "organic": s.organic, "vat": s.vat, "minClicks": s.min_clicks,
+                     "refund": s.refund, "basis": basis, "step": s.step},
+        "breakEvenRoas": round(1 / m, 3),
+        "googleBreakEvenRoas": round(gbe, 3),
+        "totals": {"cost": round(cost), "imp": round(sum(i.imp for i in camps)), "clk": round(sum(i.clk for i in camps)),
+                   "googleSales": round(gsales), "sales": round(real), "profit": round(profit),
+                   "googleRoas": round(gsales / cost, 3) if cost else 0, "realRoas": round(real / cost, 3) if cost else 0},
+        "byVerdict": {v: sum(1 for i in kws if i.verdict == v) for v in VERDICT_ORDER},
+        "lossCost": round(sum(i.cost for i in kws if i.verdict in ("중단 검토", "감액"))),
+        "wasteCost": sum(w["cost"] for w in waste),
+        "campaigns": rows(camps),
+        "keywords": rows(kws),
+        "wasteTerms": waste[:50],
+        "proposals": proposals,
+        "insights": insights,
+        "daily": daily_out,
+    }

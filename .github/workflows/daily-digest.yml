@@ -1,0 +1,55 @@
+name: 하루 한 통 보고 모음
+
+# 지난 24시간 동안 온 자동 보고 메일(유어딜 · 광고 리포트 · 제휴 제안 메일 등)을 한 통으로 묶어 대표님께 보냄.
+# 급한 알림(광고 자동화 고장, 결제 문제)은 원래대로 따로 가고, 모음에는 건수만 적음.
+# 대표님 확인(2026-12-14 '이대로 켜기')으로 켜져 있음. 끄려면 저장소 변수 DAILY_DIGEST 를 off 로.
+#   DIGEST_URGENT_ADS = separate(기본, 광고 긴급 알림은 따로) | merge(모음에 합침)
+#   DIGEST_ARCHIVE    = on(기본): 모음에 담은 원래 메일을 받은편지함에서 빼고 '보고모음' 라벨로 옮김(지우지 않음). off 면 그대로 둠
+# 공개 저장소라 실행 기록에는 건수만 남김. 고객에게는 아무것도 보내지 않음.
+on:
+  schedule:
+    - cron: "30 0 * * *"   # 한국시간 매일 09:30
+  push:                    # 바뀌면 시험 실행(메일함 읽기만, 보내지 않음)으로 확인
+    branches: [main]
+    paths: [ops/daily_digest.py, .github/workflows/daily-digest.yml]
+  workflow_dispatch:
+    inputs:
+      send:
+        description: "실제로 메일 보내기 (끄면 시험 실행: 모으기만 하고 보내지 않음)"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+  actions: write   # 60일 무활동 시 예약 꺼짐 방지
+
+concurrency:
+  group: daily-digest
+  cancel-in-progress: false
+
+jobs:
+  digest:
+    if: github.repository == 'tobe2111/revate' && (github.event_name != 'schedule' || vars.DAILY_DIGEST != 'off')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: ops
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: 보고 모으기 · 보내기
+        env:
+          SMTP_USER: ${{ secrets.SMTP_USER }}
+          SMTP_PASS: ${{ secrets.SMTP_PASS }}
+          REPORT_TO: ${{ secrets.DIGEST_TO || secrets.REPORT_TO }}
+          DIGEST_DRY_RUN: ${{ (github.event_name == 'schedule' || inputs.send) && 'off' || 'on' }}
+          DIGEST_URGENT_ADS: ${{ vars.DIGEST_URGENT_ADS || 'separate' }}
+          DIGEST_ARCHIVE: ${{ vars.DIGEST_ARCHIVE || 'on' }}
+        run: python ops/daily_digest.py
+      - name: 예약 유지 (60일 무활동 꺼짐 방지)
+        if: always() && github.event_name == 'schedule'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh api -X PUT "repos/${{ github.repository }}/actions/workflows/daily-digest.yml/enable" || true

@@ -1,0 +1,116 @@
+"""연습용 가상 구글 광고 성과.
+
+구글 개발자 토큰이 승인되기 전에는 실제 광고주 계정을 볼 수 없고, 테스트 계정은 광고가 나가지 않아 숫자가 0입니다.
+그래서 흔한 상황을 담은 가상 쇼핑몰 데이터로 리포트 · 승인 화면 전체를 미리 확인합니다.
+  - 잘 되는데 예산이 모자란 검색 캠페인 (예산 올림)
+  - 수동 입찰 키워드: 잘 되는 것(입찰가 올림), 손해(입찰가 낮춤), 클릭만 많고 안 팔림(끄기)
+  - 돈만 쓰는 검색어 '무료 · 중고 · 만들기' (제외 키워드)
+  - 손익분기 아래인 '목표 광고 수익률' 캠페인 (목표 올림)
+  - 실적 최대화(PMax) 캠페인 (캠페인 단위로만)
+  - 회원가입 전환이 섞인 계정 (구매만 따로 셈)
+숫자는 매번 똑같이 나오도록 고정된 씨앗(seed)으로 만듭니다.
+"""
+
+from __future__ import annotations
+
+import datetime as dt
+import random
+
+AOV = 48_000   # 평균 주문 금액 (원)
+
+# 캠페인: (번호, 이름, 채널, 입찰 방식, 목표 수익률, 하루 예산, 예산 부족으로 놓친 노출, 클릭당 비용, 하루 클릭, 구매율, 회원가입 전환 비율)
+CAMPAIGNS = [
+    ("101", "검색_브랜드", "SEARCH", "MANUAL_CPC", 0, 30_000, 0.0, 250, 90, 0.09, 0.3),
+    ("102", "검색_일반키워드", "SEARCH", "MANUAL_CPC", 0, 120_000, 0.05, 620, 160, 0.022, 0.4),
+    ("103", "검색_선물_목표수익률", "SEARCH", "TARGET_ROAS", 3.5, 80_000, 0.02, 700, 105, 0.012, 0.2),
+    ("104", "실적최대화_전체상품", "PERFORMANCE_MAX", "MAXIMIZE_CONVERSION_VALUE", 4.0, 100_000, 0.0, 380, 250, 0.03, 0.1),
+    ("105", "검색_시즌특가", "SEARCH", "MAXIMIZE_CONVERSION_VALUE", 0, 50_000, 0.35, 450, 108, 0.04, 0.1),
+]
+
+# 키워드 (캠페인, 광고그룹, 키워드, 일치 유형, 입찰가, 클릭 비중, 구매율 배수)
+KEYWORDS = [
+    ("101", "브랜드", "유어몰", "EXACT", 300, 0.7, 1.2),
+    ("101", "브랜드", "유어몰 쿠폰", "PHRASE", 280, 0.3, 0.6),
+    ("102", "텀블러", "보온 텀블러", "PHRASE", 700, 0.30, 1.6),
+    ("102", "텀블러", "텀블러 추천", "BROAD", 650, 0.25, 0.25),
+    ("102", "텀블러", "스텐 텀블러 대용량", "PHRASE", 600, 0.15, 1.2),
+    ("102", "머그컵", "머그컵", "BROAD", 680, 0.20, 0.0),
+    ("102", "머그컵", "예쁜 머그컵", "PHRASE", 520, 0.10, 0.9),
+    ("103", "선물", "집들이 선물", "PHRASE", 0, 0.6, 0.7),
+    ("103", "선물", "커플 선물", "BROAD", 0, 0.4, 0.4),
+    ("105", "특가", "텀블러 특가", "PHRASE", 0, 1.0, 1.0),
+]
+
+# 실제로 친 검색어 (캠페인, 광고그룹, 검색어, 28일 클릭, 구매 수)
+TERMS = [
+    ("102", "텀블러", "텀블러 무료 나눔", 48, 0),
+    ("102", "텀블러", "중고 텀블러", 36, 0),
+    ("102", "머그컵", "머그컵 만들기", 64, 0),
+    ("102", "텀블러", "보온 텀블러 500ml", 120, 9),
+    ("102", "텀블러", "텀블러 세척 방법", 22, 0),
+    ("103", "선물", "집들이 선물 추천", 90, 2),
+    ("101", "브랜드", "유어몰", 1500, 210),
+    ("102", "머그컵", "머그컵", 70, 1),
+]
+
+
+def generate(until: dt.date | None = None, days: int = 28, seed: int = 11) -> dict:
+    """{campaigns, keywords, terms, daily, purchase, account}: google_api 의 normalize_* 와 같은 모양."""
+    rnd = random.Random(seed)
+    until = until or (dt.date.today() - dt.timedelta(days=1))
+    start = until - dt.timedelta(days=days - 1)
+    campaigns, purchase_c = [], {}
+    daily: dict[str, dict] = {}
+    for cid, name, ch, bid, troas, budget, lost, cpc, clk_day, cvr, signup in CAMPAIGNS:
+        clk = cost = buys = val = 0.0
+        for n in range(days):
+            d = (start + dt.timedelta(days=n)).isoformat()
+            c = clk_day * rnd.uniform(0.85, 1.15)
+            k = c * cpc * rnd.uniform(0.9, 1.1)
+            if ch == "PERFORMANCE_MAX" or lost >= 0.1:
+                k = min(k, budget * rnd.uniform(0.95, 1.02))
+            b = c * cvr * rnd.uniform(0.7, 1.3)
+            v = b * AOV * rnd.uniform(0.9, 1.1)
+            clk += c; cost += k; buys += b; val += v
+            a = daily.setdefault(d, {"date": d, "cost": 0.0, "clk": 0.0, "conv": 0.0, "sales": 0.0})
+            a["cost"] += k; a["clk"] += c; a["conv"] += b; a["sales"] += v
+        campaigns.append({
+            "id": cid, "name": name, "status": "ENABLED", "channel": ch, "bidding": bid, "portfolio": False,
+            "targetRoas": troas, "targetCpa": 0.0, "budgetResource": f"customers/1234567890/campaignBudgets/9{cid}",
+            "budget": float(budget), "sharedBudget": False, "lostBudget": lost, "impShare": 0.6,
+            "cost": round(cost), "imp": round(clk * 18), "clk": round(clk),
+            "conv": round(buys * (1 + signup), 1), "sales": round(val), })
+        purchase_c[cid] = {"conv": round(buys, 1), "sales": round(val)}
+
+    cby = {c["id"]: c for c in campaigns}
+    keywords, purchase_k = [], {}
+    for i, (cid, grp, text, match, bid, share, mult) in enumerate(KEYWORDS):
+        c = cby[cid]
+        gid = f"20{cid}{sum(map(ord, grp)) % 97:02d}"
+        crit = str(3000 + i)
+        clk = c["clk"] * share
+        cost = c["cost"] * share * (bid / max(1, CAMPAIGNS[[x[0] for x in CAMPAIGNS].index(cid)][7]) if bid else 1)
+        cvr = CAMPAIGNS[[x[0] for x in CAMPAIGNS].index(cid)][9] * mult
+        buys = clk * cvr
+        val = buys * AOV
+        keywords.append({"campaignId": cid, "campaign": c["name"], "adgroupId": gid, "adgroup": grp, "criterionId": crit,
+                         "text": text, "match": match, "status": "ENABLED", "bid": float(bid or 0), "ownBid": bool(bid),
+                         "qs": 7.0, "cost": round(cost), "imp": round(clk * 18), "clk": round(clk),
+                         "conv": round(buys * 1.3, 1), "sales": round(val)})
+        purchase_k[f"{gid}~{crit}"] = {"conv": round(buys, 1), "sales": round(val)}
+
+    terms, purchase_t = [], {}
+    for cid, grp, term, clk, buys in TERMS:
+        c = cby[cid]
+        cpc = c["cost"] / c["clk"]
+        gid = f"20{cid}{sum(map(ord, grp)) % 97:02d}"
+        terms.append({"campaignId": cid, "campaign": c["name"], "adgroupId": gid, "adgroup": grp, "term": term,
+                      "status": "NONE", "cost": round(clk * cpc), "imp": clk * 15, "clk": clk,
+                      "conv": buys + (2 if buys == 0 and clk > 40 else 0), "sales": round(buys * AOV)})
+        purchase_t[f"{cid}|{term}"] = {"conv": buys, "sales": round(buys * AOV)}
+
+    account = {"id": "123-456-7890", "name": "연습용 가상 쇼핑몰 (구글)", "currency": "KRW", "demo": True}
+    return {"campaigns": campaigns, "keywords": keywords, "terms": terms,
+            "daily": [{k: (round(v, 1) if isinstance(v, float) else v) for k, v in d.items()} for d in sorted(daily.values(), key=lambda x: x["date"])],
+            "purchase": {"campaign": purchase_c, "keyword": purchase_k, "term": purchase_t},
+            "account": account, "since": start.isoformat(), "until": until.isoformat(), "days": days}
