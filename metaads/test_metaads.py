@@ -147,6 +147,27 @@ class AnalyzeTest(unittest.TestCase):
         buys = [x for x in rep["ads"] + rep["adsets"] if not x.get("isLead")]
         self.assertFalse([x for x in buys if x["verdict"] in ("감액", "중단 검토")])
 
+    def test_spike_alert_holds_increase(self):
+        self.assertEqual(self.rep["alerts"], [])
+        d, r, p, a = demo.generate()
+        last = max(x["date"] for x in d)
+        for x in d:
+            if x["date"] == last:
+                x["spend"] *= 3                             # 어제 광고비가 평소의 3배
+        rep = analyze(d, r, p, self.s, account=a)
+        self.assertEqual([x["type"] for x in rep["alerts"]], ["spike"])
+        self.assertGreater(rep["heldGrow"], 0)
+        self.assertFalse([x for x in rep["ads"] + rep["adsets"] if x["verdict"] == "증액"])
+        self.assertTrue([x for x in rep["ads"] + rep["adsets"] if x["verdict"] in ("감액", "중단 검토")])   # 줄이기는 그대로
+        self.assertFalse([m for m in rep["budgetMoves"]])                                                    # 옮겨 받을 곳도 없음
+
+    def test_stopped_alert_counts_missing_day_as_zero(self):
+        from analyze_meta import find_alerts
+        rows = [{"date": f"2026-12-{k:02d}", "spend": 30_000, "link_clk": 50} for k in range(1, 9)]
+        self.assertEqual(find_alerts(rows, "2026-12-08"), [])
+        self.assertEqual([x["type"] for x in find_alerts(rows, "2026-12-09")], ["stopped"])   # 어제 행이 아예 없음 = 0원
+        self.assertEqual(find_alerts(rows[:1], ""), [])
+
     def test_basis_all_counts_view(self):
         d, r, p, a = demo.generate()
         rep = analyze(d, r, p, self.s, basis="all", account=a)
