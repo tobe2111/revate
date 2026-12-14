@@ -130,7 +130,23 @@ def generate(until: dt.date | None = None, days: int = 28, seed: int = 11) -> di
             norm = 0.7 + 0.3 * pc_w
             devices.append({"campaignId": c["id"], "device": dev, "cost": round(c["cost"] * share), "clk": round(c["clk"] * share),
                             "conv": round(c["conv"] * share * w / norm, 1), "sales": round(c["sales"] * share * w / norm)})
-    return {"campaigns": campaigns, "keywords": keywords, "terms": terms, "weekdays": weekdays, "devices": devices,
+    # 광고그룹 × 광고 문구: 광고그룹마다 문구 2개. '텀블러' 광고그룹의 두 번째 문구는 클릭은 받는데 거의 못 팜
+    ads, by_g = [], {}
+    for k in keywords:
+        a = by_g.setdefault(k["adgroupId"], {"campaignId": k["campaignId"], "campaign": k["campaign"], "adgroup": k["adgroup"],
+                                             "cost": 0.0, "clk": 0.0, "conv": 0.0, "sales": 0.0})
+        for f in ("cost", "clk", "conv", "sales"):
+            a[f] += k[f]
+    for n, (gid, a) in enumerate(sorted(by_g.items())):
+        weak = a["adgroup"] == "텀블러" and a["campaignId"] == "102"
+        for j, (title, share, sw) in enumerate(((f"{a['adgroup']} 오늘 출발", 0.55, 0.92 if weak else 1.0),
+                                                 (f"{a['adgroup']} 최저가 모음", 0.45, 0.1 if weak else 1.0))):
+            ads.append({"campaignId": a["campaignId"], "campaign": a["campaign"], "adgroupId": gid, "adgroup": a["adgroup"],
+                        "adId": str(7000 + n * 2 + j), "status": "ENABLED", "title": title,
+                        "cost": round(a["cost"] * share), "imp": round(a["clk"] * share * 18), "clk": round(a["clk"] * share),
+                        "conv": round(a["conv"] * share * sw / (0.55 * (0.92 if weak else 1) + 0.45 * (0.1 if weak else 1)), 1),
+                        "sales": round(a["sales"] * share * sw / (0.55 * (0.92 if weak else 1) + 0.45 * (0.1 if weak else 1)))})
+    return {"campaigns": campaigns, "keywords": keywords, "terms": terms, "weekdays": weekdays, "devices": devices, "ads": ads,
             "daily": [{k: (round(v, 1) if isinstance(v, float) else v) for k, v in d.items()} for d in sorted(daily.values(), key=lambda x: x["date"])],
             "purchase": {"campaign": purchase_c, "keyword": purchase_k, "term": purchase_t},
             "account": account, "since": start.isoformat(), "until": until.isoformat(), "days": days}

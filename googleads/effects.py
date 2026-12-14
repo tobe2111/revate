@@ -72,6 +72,8 @@ def scope(action: dict) -> tuple[str, str] | None:
             return "keyword_view", f"ad_group.id = {ag} AND ad_group_criterion.criterion_id = {cr}"
     elif op in CAMPAIGN_OPS and camp:
         return "campaign", f"campaign.id = {camp}"
+    elif op == "ad_pause" and _digits(t.get("adgroupId")):
+        return "ad_group", f"ad_group.id = {_digits(t.get('adgroupId'))}"      # 문구 하나가 아니라 광고그룹 전체 이익으로 봄
     elif op in ("schedule_down", "device_down") and camp:
         return "campaign", f"campaign.id = {camp}"
     elif op == "budget_move" and camp and _digits(t.get("toCampaignId")):
