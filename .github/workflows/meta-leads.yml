@@ -1,0 +1,35 @@
+name: 메타 상담 신청자 확인 (개수만)
+
+# 잠재고객 양식 광고의 신청자를 메타에서 읽어 '몇 명' 인지만 적습니다.
+# 공개 저장소라 이름 · 연락처는 실행 기록 · 결과 파일에 남기지 않습니다.
+# 연락처를 받을 곳(메일 · 시트 등)이 정해지면 그쪽으로 보내는 단계를 붙입니다.
+on:
+  workflow_dispatch:
+    inputs:
+      hours:
+        description: "최근 몇 시간 신청자"
+        required: false
+        default: "24"
+
+permissions:
+  contents: read
+
+jobs:
+  run:
+    if: github.repository == 'tobe2111/revate'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: metaads
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: 실행
+        env:
+          META_ACCESS_TOKEN: ${{ secrets.META_ACCESS_TOKEN }}
+          META_APP_SECRET: ${{ secrets.META_APP_SECRET }}
+          META_AD_ACCOUNT_ID: ${{ secrets.META_AD_ACCOUNT_ID }}
+          HOURS: ${{ inputs.hours }}
+        run: python metaads/leads.py --hours "${HOURS:-24}" --to count
