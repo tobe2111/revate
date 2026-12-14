@@ -61,6 +61,33 @@ def _item(key: str, name: str, level: str, rows: list[dict], basis: str) -> Item
     return it
 
 
+TRACK_DAYS = 4            # 구매 추적 고장 의심: 최근 이만큼의 클릭당 매출을 평소와 견줌 (구글과 같은 기준)
+TRACK_MIN_CLICKS = 150
+TRACK_DROP = 0.2
+
+
+def tracking_check(daily: list[dict], basis: str = "click") -> dict:
+    """클릭은 평소대로인데 최근 며칠 구매 매출이 거의 0 이면, 장사가 아니라 픽셀 · 결제 페이지 고장일 수 있음.
+    그 상태로 판단하면 모든 광고를 '손해'로 보고 줄이자고 하게 되므로 알아차려서 멈춤. 상담 신청 광고는 보지 않음."""
+    by: dict[str, list[float]] = {}
+    for r in daily:
+        d = by.setdefault(r["date"], [0.0, 0.0])
+        d[0] += r["link_clk"]
+        d[1] += r["value_click"] + (r["value_view"] if basis == "all" else 0)
+    days = [by[k] for k in sorted(by)]
+    info = {"suspect": False}
+    if len(days) <= TRACK_DAYS + 7:
+        return info
+    old, new = days[:-TRACK_DAYS], days[-TRACK_DAYS:]
+    oc, os_ = sum(x[0] for x in old), sum(x[1] for x in old)
+    rc, rs = sum(x[0] for x in new), sum(x[1] for x in new)
+    if rc < TRACK_MIN_CLICKS or oc <= 0 or os_ <= 0:
+        return info
+    ratio = (rs / rc) / (os_ / oc)
+    info.update(ratio=round(ratio, 3), recentClicks=round(rc), since=sorted(by)[-TRACK_DAYS], suspect=ratio < TRACK_DROP)
+    return info
+
+
 def is_lead(it: Item) -> bool:
     """상담 신청 광고인지: 캠페인 목적이 '잠재 고객'이거나, 구매는 없고 신청만 있음."""
     if it.extra.get("objective") in LEAD_OBJECTIVES:
@@ -176,6 +203,15 @@ def analyze(daily: list[dict], recent: list[dict], prior: list[dict], s: Setting
         else:
             it.note = " · ".join(x for x in (it.note, f"7일 빈도 {f['freq']}회 — 피로 조짐 지켜보기") if x)
 
+    # 구매 추적 고장 의심이면 구매 광고의 '줄이기 · 끄기' 판단을 보류 (고친 뒤 다시 판단). 예산 옮기기도 이 판정을 따라 멈춤
+    track = tracking_check(daily, basis) if has_conv else {"suspect": False}
+    held = 0
+    if track["suspect"]:
+        for it in ads + sets:
+            if not it.extra.get("isLead") and it.verdict in ("감액", "중단 검토"):
+                set_verdict(it, "판단 보류", s, "구매가 갑자기 거의 잡히지 않아 추적 고장일 수 있음, 고친 뒤 다시 판단")
+                held += 1
+
     pstep = round(min(s.step, BUDGET_STEP_MAX) * 100)
     for it in ads + sets:
         it.action = ACTION[it.level][it.verdict].format(p=pstep)
@@ -203,6 +239,11 @@ def analyze(daily: list[dict], recent: list[dict], prior: list[dict], s: Setting
     view_share = view_sales / meta_sales if meta_sales else 0
 
     insights = []
+    if track["suspect"]:
+        insights.append({"type": "tracking_drop", "title": "구매가 갑자기 거의 잡히지 않습니다. 픽셀 · 결제 페이지를 먼저 확인해 주세요",
+                         "detail": f"{track['since']} 부터 최근 {TRACK_DAYS}일 클릭은 {track['recentClicks']:,}번으로 평소대로인데, 클릭당 매출이 평소의 "
+                                   f"{track['ratio'] * 100:.0f}% 입니다. 메타 픽셀 · 전환 API · 결제 완료 페이지 · 품절을 확인해 주세요. "
+                                   f"잘못된 숫자로 줄이지 않도록 줄이기 · 끄기 판단 {held}건을 보류했습니다."})
     if has_conv and view_share >= VIEW_SHARE_WARN:
         insights.append({"type": "view", "title": f"메타 매출의 {round(view_share * 100)}%는 '보기만 하고 산' 구매",
                          "detail": "광고를 누르지 않고 보기만 한 뒤 하루 안에 산 구매도 메타는 광고 덕으로 셉니다. "
@@ -281,5 +322,7 @@ def analyze(daily: list[dict], recent: list[dict], prior: list[dict], s: Setting
         "budgetMoves": moves,
         "fatigue": [{"name": t.name, "adset": t.adgroup, **t.extra["fatigue"]} for t in tired],
         "insights": insights,
+        "tracking": track,
+        "held": held,
         "daily": daily_out,
     }
