@@ -55,6 +55,8 @@ DAY_CAMP_MIN_CLICKS = 400 # 캠페인 전체 클릭도 이만큼은
 DAY_PRIOR_CLICKS = 60     # 요일 수익률을 캠페인 평균 쪽으로 당기는 세기
 DAY_BAD_RATIO = 0.65      # 보정한 요일 수익률이 캠페인 평균의 이 비율 아래이고 손익분기 아래면 낮춤
 DAY_MAX_PER_CAMP = 2
+EXHAUST_SHARE = 0.9       # 예산 소진 시각: 하루 광고비의 90% 를 쓴 시각
+EXHAUST_EARLY_HOUR = 19   # 이보다 이르면 '일찍 바닥남'
 LEARN_MIN = 3             # 지난 성적: 같은 종류 변경을 이만큼은 재 봐야 판단
 LEARN_WORSE_SHARE = 0.4   # 그중 나빠짐이 이 비율 이상이고 좋아짐보다 많으면 이 계정에서는 폭을 절반으로
 AD_MIN_CLICKS = 150       # 광고 문구 끔: 끌 문구도, 견줄 잘 되는 문구도 클릭이 이만큼은
@@ -192,6 +194,19 @@ def tracking_check(daily: list[dict]) -> dict:
     return info
 
 
+def exhaust_hour(rows: list[dict]) -> int | None:
+    """하루 광고비의 90% 를 다 쓰는 시각(그 시간이 끝나는 시, 1~24). 광고비가 없으면 None."""
+    total = sum(r["cost"] for r in rows)
+    if total <= 0:
+        return None
+    run = 0.0
+    for r in sorted(rows, key=lambda x: x["hour"]):
+        run += r["cost"]
+        if run >= total * EXHAUST_SHARE:
+            return r["hour"] + 1
+    return 24
+
+
 def learn(effects: list[dict] | None) -> dict:
     """변경 종류별 지난 성적 {op: {n, better, worse, careful}}. '비슷'은 판단에서 빼지 않고 n 에 셈."""
     out: dict[str, dict] = {}
@@ -261,13 +276,14 @@ def analyze(campaigns: list[dict], keywords: list[dict], terms: list[dict], dail
             actions: list[dict] | None = None, today: dt.date | None = None,
             history: dict[str, dict] | None = None, weekdays: list[dict] | None = None,
             devices: list[dict] | None = None, ads: list[dict] | None = None,
-            effects: list[dict] | None = None) -> dict:
+            effects: list[dict] | None = None, hours: list[dict] | None = None) -> dict:
     """campaigns/keywords/terms/daily: google_api 의 normalize_* 행.
     purchase: {"campaign": {...}, "keyword": {...}, "term": {...}} 구매 전환만의 값 (없으면 구글 '전환' 그대로).
     actions · today: 홈페이지에서 받은 '반영한 변경'. 최근에 바꾼 곳은 쉬는 기간 동안 다시 제안하지 않음.
     history: 판정 기간 바로 앞 4주의 키워드별 {clk, sales} ("광고그룹~키워드" 키). 통계 보정에 반쯤 보탬.
     weekdays: 캠페인 × 요일 성과 (google_api.weekdays). 수동 입찰 검색 캠페인의 안 팔리는 요일 입찰 낮춤에 씀.
     devices: 캠페인 × 기기 성과 (google_api.devices). 같은 방식으로 손해 나는 기기(모바일 · PC) 입찰 낮춤에 씀.
+    hours: 캠페인 × 시간대 성과 (google_api.hours). 예산이 일찍 바닥나 놓치는 저녁 시간을 알림.
     effects: 지난번 반영한 변경의 앞뒤 성적 (effects.measure). 이 계정에서 자주 나빠진 종류는 폭을 줄여 제안.
     ads: 광고 문구별 성과 (google_api.ads). 같은 광고그룹에서 클릭은 받는데 못 파는 문구 끄기에 씀."""
     basis = "all"
@@ -639,6 +655,26 @@ def analyze(campaigns: list[dict], keywords: list[dict], terms: list[dict], dail
                         level="ad", campaign=it.name, adgroup=a["adgroup"], per_day=a["cost"] * vat_ / max(1, days), verdict="중단 검토",
                         key=f"ad:{gid}~{a['adId']}")
 
+    # 예산 소진 시각: 예산 때문에 노출을 놓치는 캠페인이 하루 광고비를 일찍 다 쓰면, 그 뒤 시간(손님이 사는 시간일 수 있음)엔 광고가 안 나감
+    exhausted = []
+    if hours:
+        acct_sales = sum(r["sales"] for r in hours)
+        by_h: dict[str, list[dict]] = {}
+        for r in hours:
+            by_h.setdefault(r["campaignId"], []).append(r)
+        for cid, rows in by_h.items():
+            c = camp_by_id.get(cid) or {}
+            if c.get("status") != "ENABLED" or c.get("lostBudget", 0) < BUDGET_LOST_MIN:
+                continue
+            h = exhaust_hour(rows)
+            if h is None or h > EXHAUST_EARLY_HOUR - 1:
+                continue
+            late = sum(r["sales"] for r in hours if r["hour"] >= h) / acct_sales if acct_sales > 0 else 0
+            exhausted.append({"campaignId": cid, "campaign": c.get("name", ""), "hour": h, "lateShare": round(late, 3)})
+            for p in proposals:
+                if p["op"] == "budget_up" and p["target"].get("campaignId") == cid:
+                    p["reason"] += f". 예산이 보통 {h}시쯤 바닥나, 계정 매출의 {late * 100:.0f}% 가 나는 그 뒤 시간엔 광고가 꺼져 있음"
+
     # 지난 성적 되먹이기: 이 계정에서 같은 종류 변경이 자주 나빠졌으면, 이번 제안은 바꾸는 폭을 절반으로 (상태 · 글자 제안은 안내만)
     record = learn(effects)
     careful = {op for op, r in record.items() if r["careful"]}
@@ -687,6 +723,10 @@ def analyze(campaigns: list[dict], keywords: list[dict], terms: list[dict], dail
         if mixed > 0.5:
             insights.append({"type": "conv", "title": "구매가 아닌 전환은 뺐습니다",
                              "detail": f"구글 '전환' {round(mixed):,}건은 회원가입 · 문의 같은 다른 목표라 이익 계산에서 뺐습니다."})
+    if exhausted:
+        insights.append({"type": "exhaust", "title": "하루 예산이 일찍 바닥나는 캠페인이 있습니다",
+                         "detail": " · ".join(f"{x['campaign']} {x['hour']}시쯤 (그 뒤 시간에 계정 매출 {x['lateShare'] * 100:.0f}%)" for x in exhausted[:5])
+                                   + ". 남는 캠페인이면 예산을 올리고, 아니면 입찰을 낮춰 하루 종일 나가게 하는 편이 낫습니다."})
     if careful:
         lines = ", ".join(f"{OPS[op]} {record[op]['worse']}/{record[op]['n']}건" for op in sorted(careful))
         insights.append({"type": "learned", "title": "지난 적용 성적을 반영했습니다",
@@ -757,6 +797,7 @@ def analyze(campaigns: list[dict], keywords: list[dict], terms: list[dict], dail
         "lag": lag,
         "tracking": track,
         "held": len(held),
+        "exhausted": exhausted,
         "learned": {op: r for op, r in record.items()},
         "resting": len(rested),
         "breakEvenRoas": round(1 / m, 3),

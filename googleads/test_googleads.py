@@ -501,3 +501,48 @@ class LogicTest(unittest.TestCase):
         rep = ga.analyze(g["campaigns"], g["keywords"], g["terms"], g["daily"], s, days=28, purchase=g["purchase"], effects=ok)
         self.assertEqual(next(p for p in rep["proposals"] if p["id"] == bd["id"])["after"], bd["after"])
         self.assertFalse(ga.learn([{"op": "pause", "verdict": "나빠짐"}] * 2)["pause"]["careful"])     # 2건으로는 판단 안 함
+
+    def test_budget_exhaust_hour(self):
+        g = self._g()
+        s = Settings.from_dict({"margin": 35})
+        rep = ga.analyze(g["campaigns"], g["keywords"], g["terms"], g["daily"], s, days=28, purchase=g["purchase"], hours=g["hours"])
+        self.assertEqual([(x["campaignId"], x["hour"]) for x in rep["exhausted"]], [("105", 15)])
+        up = next(p for p in rep["proposals"] if p["op"] == "budget_up")
+        self.assertIn("15시쯤 바닥나", up["reason"])
+        self.assertTrue(any(i["type"] == "exhaust" for i in rep["insights"]))
+        self.assertEqual(ga.exhaust_hour([{"hour": h, "cost": 1} for h in range(24)]), 22)     # 고르게 쓰면 밤까지
+        self.assertIsNone(ga.exhaust_hour([{"hour": 3, "cost": 0}]))
+
+
+class DryRunTest(unittest.TestCase):
+    def test_dry_run_reports_each_query_and_writes_nothing(self):
+        run = _load("g_run4", "run.py")
+        g = gdemo.generate(until=dt.date.today() - dt.timedelta(days=1))
+
+        class Api:
+            calls = []
+
+            def __getattr__(self, name):
+                def f(*a, **k):
+                    self.calls.append(name)
+                    if name == "ads":
+                        raise run.GoogleAdsError(400, "INVALID_ARGUMENT", "x")
+                    if name == "account":
+                        return g["account"] | {"test": False}
+                    if name == "purchase_values":
+                        return g["purchase"][a[3]]
+                    if name == "search":
+                        return []
+                    return g.get({"keywords": "keywords", "search_terms": "terms", "daily": "daily", "campaigns": "campaigns",
+                                  "weekdays": "weekdays", "devices": "devices", "hours": "hours"}.get(name, ""), [])
+                return f
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            ok = run.dry_run(Api(), "1234567890")
+        text = out.getvalue()
+        self.assertFalse(ok)                                   # 문구 질문 하나가 실패하면 알림
+        self.assertIn("❌ 광고 문구별 성과 실패", text)
+        self.assertIn("✅ 시간대별 성과", text)
+        self.assertIn("시험 분석: 제안", text)
+        self.assertIn("아무것도 바꾸지 않았습니다", text)
+        self.assertFalse([c for c in Api.calls if c in ("mutate", "call")])
