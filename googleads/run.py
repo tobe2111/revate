@@ -146,9 +146,29 @@ def build(api: GoogleAds, cid: str, s: Settings, today: dt.date, brand_terms=Non
             purchase = {lvl: api.purchase_values(cid, a, b, lvl) for lvl in ("campaign", "keyword", "term")}
         except GoogleAdsError as e:      # 구매 분류를 못 읽으면 구글 '전환' 그대로
             summary(f"⚠️ 구매 전환만 따로 읽지 못해 전체 전환으로 계산합니다 ({e.code})")
-    rep = analyze(camps, kws, terms, daily, s, since=a, until=b, days=PERIOD_DAYS, account=info,
+    history = keyword_history(api, cid, since, purchase is not None)
+    rep = analyze(camps, kws, terms, daily, s, since=a, until=b, days=PERIOD_DAYS, account=info, history=history,
                   purchase=purchase, brand_terms=brand_terms, actions=actions, today=today)
     return finish(rep)
+
+
+def keyword_history(api: GoogleAds, cid: str, since: dt.date, purchase: bool) -> dict:
+    """판정 기간 바로 앞 4주의 키워드별 클릭 · 매출 (통계 보정에 반쯤 보탬). 못 읽으면 빈 값."""
+    hb = since - dt.timedelta(days=1)
+    ha = hb - dt.timedelta(days=PERIOD_DAYS - 1)
+    try:
+        rows = api.keywords(cid, ha.isoformat(), hb.isoformat())
+        pv = api.purchase_values(cid, ha.isoformat(), hb.isoformat(), "keyword") if purchase else None
+    except GoogleAdsError as e:
+        summary(f"⚠️ 지난 기간 키워드 성과를 읽지 못해 이번 기간만으로 판단합니다 ({e.code})")
+        return {}
+    out = {}
+    for r in rows:
+        key = f"{r['adgroupId']}~{r['criterionId']}"
+        sales = (pv.get(key) or {}).get("sales", 0.0) if pv is not None else r["sales"]
+        if r["clk"] > 0:
+            out[key] = {"clk": r["clk"], "sales": sales}
+    return out
 
 
 def add_effects(api: GoogleAds, acts: list[dict], cid: str, rep: dict, s: Settings) -> None:

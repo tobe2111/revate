@@ -35,6 +35,7 @@ NEG_POOR_RATIO = 0.3      # 팔리긴 해도 실제 ROAS 가 손익분기의 30%
 BUDGET_LOST_MIN = 0.1     # 예산 부족으로 놓친 노출이 10% 넘어야 '예산이 모자람'
 MAX_PROPOSALS = 60
 TARGET_CPC_SHARE = 0.75   # 목표 클릭 단가 = 클릭당 이익의 75%
+WIN_MIN_CONV = 3          # 새 키워드 후보: 구매가 이만큼은 난 검색어만 (한두 건은 우연)
 NEG_CPA_MULT = 1.5        # 구매 0건 검색어를 막으려면, 그 캠페인에서 구매 1건에 드는 광고비의 이만큼은 써야 (평소대로면 1.5건이 났을 돈, 우연히 0건일 확률 약 22%)
 LAG_DAYS = 2              # 구매는 클릭 뒤 며칠 늦게 잡힘. 최근 이만큼은 덜 잡힌 비율만큼 키워서 봄 (네이버와 같은 'correct' 방식)
 LAG_MIN_CLICKS = 100      # 최근 클릭이 이보다 적으면 보정하지 않음 (표본이 작아 비율이 흔들림)
@@ -180,10 +181,12 @@ def google_break_even(s: Settings) -> float:
 def analyze(campaigns: list[dict], keywords: list[dict], terms: list[dict], daily: list[dict], s: Settings, *,
             since: str = "", until: str = "", days: int = 28, account: dict | None = None,
             purchase: dict | None = None, brand_terms: list[str] | None = None,
-            actions: list[dict] | None = None, today: dt.date | None = None) -> dict:
+            actions: list[dict] | None = None, today: dt.date | None = None,
+            history: dict[str, dict] | None = None) -> dict:
     """campaigns/keywords/terms/daily: google_api 의 normalize_* 행.
     purchase: {"campaign": {...}, "keyword": {...}, "term": {...}} 구매 전환만의 값 (없으면 구글 '전환' 그대로).
-    actions · today: 홈페이지에서 받은 '반영한 변경'. 최근에 바꾼 곳은 쉬는 기간 동안 다시 제안하지 않음."""
+    actions · today: 홈페이지에서 받은 '반영한 변경'. 최근에 바꾼 곳은 쉬는 기간 동안 다시 제안하지 않음.
+    history: 판정 기간 바로 앞 4주의 키워드별 {clk, sales} ("광고그룹~키워드" 키). 통계 보정에 반쯤 보탬."""
     basis = "all"
     if purchase and s.conv_basis != "all" and sum(v["sales"] for v in purchase.get("campaign", {}).values()) > 0:
         basis = "purchase"
@@ -205,6 +208,10 @@ def analyze(campaigns: list[dict], keywords: list[dict], terms: list[dict], dail
     has_conv = any(i.sales > 0 for i in camps)
     for it in camps + kws:
         evaluate(it, s)
+    for it in kws:
+        h = (history or {}).get(it.id[3:])
+        if h:
+            it.extra["histClk"], it.extra["histSales"] = h.get("clk", 0), h.get("sales", 0)
     if has_conv:
         # 통계 보정: 클릭이 적은 키워드는 같은 광고그룹 · 캠페인 평균 쪽으로 당겨서 판정 (네이버와 같은 방식).
         # 큰 주문 한 건이나 우연한 0건으로 입찰가를 크게 흔들지 않게 함.
@@ -323,6 +330,24 @@ def analyze(campaigns: list[dict], keywords: list[dict], terms: list[dict], dail
                 verdict="중단 검토", key=f"neg:{cid}|{term}")
     waste.sort(key=lambda x: -x["cost"])
 
+    # 잘 팔리는데 키워드로 등록하지 않은 검색어: 키워드로 따로 넣으면 입찰가 · 문구를 그 검색어에 맞출 수 있음
+    winners = []
+    if has_conv:
+        for (cid, term), t in by_term.items():
+            c = camp_by_id.get(cid) or {}
+            norm = term.replace(" ", "").lower()
+            if c.get("channel") not in ("SEARCH", "") or norm in own or any(b in norm for b in brands):
+                continue
+            cost = t["cost"] * (1.1 if s.vat else 1)
+            real = t["sales"] * (1 - s.organic / 100) * (1 - s.refund / 100)
+            if cost <= 0 or t["conv"] < WIN_MIN_CONV:
+                continue
+            roas = real / cost
+            if roas * m >= s.up_line:
+                winners.append({"term": term, "campaign": t["campaign"], "adgroup": t["adgroup"], "clk": round(t["clk"]),
+                                "conv": round(t["conv"], 1), "cost": round(cost), "realRoas": round(roas, 3)})
+        winners.sort(key=lambda x: -x["conv"])
+
     # ── 3. 캠페인: 예산 · 목표 광고 수익률 ──
     gbe = google_break_even(s)
     for it in camps:
@@ -406,6 +431,10 @@ def analyze(campaigns: list[dict], keywords: list[dict], terms: list[dict], dail
         insights.append({"type": "waste", "title": f"돈만 쓰는 검색어 {len(waste)}개 (광고비 {sum(w['cost'] for w in waste):,}원)",
                          "detail": "등록한 키워드와 다른 검색어에도 광고가 나갑니다. 안 팔린 검색어를 제외 키워드로 막는 것을 제안합니다: "
                                    + ", ".join(w["term"] for w in waste[:5])})
+    if winners:
+        insights.append({"type": "winners", "title": f"잘 팔리는데 키워드로 등록 안 된 검색어 {len(winners)}개",
+                         "detail": "손님이 실제로 친 말 중 손익분기를 넉넉히 넘긴 것입니다. 정확히 맞는 키워드로 따로 넣으면 입찰가와 광고 문구를 맞출 수 있습니다: "
+                                   + ", ".join(f"{w['term']}(구매 {w['conv']:g}건)" for w in winners[:5])})
     pmax = [i for i in camps if i.extra.get("channel") == "PERFORMANCE_MAX"]
     if pmax:
         insights.append({"type": "pmax", "title": "실적 최대화 캠페인은 캠페인 단위로만 판단합니다",
@@ -458,6 +487,7 @@ def analyze(campaigns: list[dict], keywords: list[dict], terms: list[dict], dail
         "campaigns": rows(camps),
         "keywords": rows(kws),
         "wasteTerms": waste[:50],
+        "winnerTerms": winners[:30],
         "proposals": proposals,
         "insights": insights,
         "daily": daily_out,
