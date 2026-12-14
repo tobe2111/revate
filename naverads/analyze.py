@@ -284,6 +284,7 @@ def has_conversion_data(items: list[Item]) -> bool:
 EFF_UP = True
 EFF_UP_CTR = 2.0
 EFF_DOWN_CPC = 1.5    # 클릭당 비용이 그룹 평균의 이 배수 넘고 클릭률은 평균 아래 → 감액
+EFF_MIN_CLICKS = None   # 효율 모드에서 판단에 필요한 최소 클릭 (None = 고객 설정 min_clicks 그대로, 기본 30)
 EFF_TOP_RANK = 1.5    # 평균 순위가 이보다 위(숫자 작음)인데 클릭당 비용이 평균 넘으면 → 감액      # 시뮬레이션(전환 추적 없는 시장 · 120개): 1.5배보다 2배가 두 시장 모두 조금 나음
 
 
@@ -293,18 +294,19 @@ def judge_efficiency(items: list[Item], s: Settings) -> None:
     clk = sum(it.clk for it in items)
     imp = sum(it.imp for it in items)
     cost = sum(it.cost for it in items)
+    min_clk = min(s.min_clicks, EFF_MIN_CLICKS) if EFF_MIN_CLICKS else s.min_clicks
     acct_cpc = cost / clk if clk else 0
     acct_ctr = clk / imp if imp else 0
     # 비교 기준: 같은 광고그룹(같은 검색 의도)의 평균. 계정 평균은 싼 브랜드 · 지역 키워드에 끌려 내려가
     # 일반 키워드가 모두 '비싸다'로 보이기 쉬움. 그룹에 판단할 만한 키워드가 3개 · 클릭이 충분히 있을 때만 그룹 기준.
     grp: dict[str, list[Item]] = {}
     for it in items:
-        if it.level == "keyword" and it.adgroup_id and it.clk >= s.min_clicks:
+        if it.level == "keyword" and it.adgroup_id and it.clk >= min_clk:
             grp.setdefault(it.adgroup_id, []).append(it)
     base = {}
     for gid, xs in grp.items():
         gc, gi, gk = sum(x.clk for x in xs), sum(x.imp for x in xs), sum(x.cost for x in xs)
-        if len(xs) >= 3 and gc >= s.min_clicks * 3:
+        if len(xs) >= 3 and gc >= min_clk * 3:
             base[gid] = (gk / gc if gc else 0, gc / gi if gi else 0)
     for it in items:
         avg_cpc, avg_ctr = base.get(it.adgroup_id, (acct_cpc, acct_ctr))
@@ -314,7 +316,7 @@ def judge_efficiency(items: list[Item], s: Settings) -> None:
         it.real_roas = 0
         it.be = 1 / (s.margin / 100)
         notes = []
-        if it.cost <= 0 or it.clk < s.min_clicks:
+        if it.cost <= 0 or it.clk < min_clk:
             it.verdict = "판단 보류"
         elif avg_cpc and cpc > avg_cpc * EFF_DOWN_CPC and ctr < avg_ctr:
             it.verdict = "감액"

@@ -90,14 +90,14 @@ def make_market(rng: random.Random) -> list[Kw]:
         camp = f"cmp-{c}"
         for g in range(ABLATE.get("groups", 3)):    # 실험용: 광고그룹 수를 늘려 큰 계정 흉내
             grp = f"grp-{c}-{g}"
-            for _ in range(rng.randint(3, 6)):
+            for _ in range(rng.randint(ABLATE.get("kw_lo", 3), ABLATE.get("kw_hi", 6))):   # 실험용: 키워드가 많은 계정
                 n += 1
                 kind = rng.random()
                 p_buy = rng.uniform(0.005, 0.06)
                 q = rng.uniform(0, 0.02) if kind < 0.8 else rng.uniform(0.03, 0.08)   # 20%는 회원가입이 많은 키워드
                 kws.append(Kw(
                     id=f"nkw-{n}", name=f"키워드{n}", group=grp, camp=camp,
-                    volume=math.exp(rng.uniform(math.log(80), math.log(6000))),
+                    volume=math.exp(rng.uniform(math.log(ABLATE.get("vol_lo", 80)), math.log(ABLATE.get("vol_hi", 6000)))),   # 실험용: 검색이 적은 키워드가 대부분인 계정
                     base_ctr=rng.uniform(0.02, 0.08), p_buy=p_buy, aov=rng.uniform(20000, 90000),
                     q_signup=q, comp=rng.uniform(300, 2500), bid=rng.choice([300, 500, 700, 1000, 1500]),
                 ))
