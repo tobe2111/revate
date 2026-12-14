@@ -132,6 +132,21 @@ class AnalyzeTest(unittest.TestCase):
         self.assertEqual(t["metaSales"], t["clickSales"] + t["viewSales"])
         self.assertTrue(any(i["type"] == "view" for i in self.rep["insights"]))
 
+    def test_tracking_break_holds_cuts(self):
+        self.assertFalse(self.rep["tracking"]["suspect"])
+        d, r, p, a = demo.generate()
+        last = sorted({x["date"] for x in d})[-4:]
+        for x in d:
+            if x["date"] in last:
+                x["value_click"] = x["value_view"] = 0      # 클릭은 그대로, 최근 4일 구매 0 (픽셀 고장)
+                x["conv_click"] = x["conv_view"] = 0
+        rep = analyze(d, r, p, self.s, account=a)
+        self.assertTrue(rep["tracking"]["suspect"])
+        self.assertGreater(rep["held"], 0)
+        self.assertEqual(rep["insights"][0]["type"], "tracking_drop")
+        buys = [x for x in rep["ads"] + rep["adsets"] if not x.get("isLead")]
+        self.assertFalse([x for x in buys if x["verdict"] in ("감액", "중단 검토")])
+
     def test_basis_all_counts_view(self):
         d, r, p, a = demo.generate()
         rep = analyze(d, r, p, self.s, basis="all", account=a)
