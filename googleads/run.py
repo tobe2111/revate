@@ -132,7 +132,7 @@ def settings_of(a: dict | None, args=None) -> Settings:
     return Settings.from_dict(d)
 
 
-def build(api: GoogleAds, cid: str, s: Settings, today: dt.date, brand_terms=None) -> dict:
+def build(api: GoogleAds, cid: str, s: Settings, today: dt.date, brand_terms=None, actions=None) -> dict:
     since, until = periods(today)
     a, b = since.isoformat(), until.isoformat()
     info = api.account(cid)
@@ -147,14 +147,13 @@ def build(api: GoogleAds, cid: str, s: Settings, today: dt.date, brand_terms=Non
         except GoogleAdsError as e:      # 구매 분류를 못 읽으면 구글 '전환' 그대로
             summary(f"⚠️ 구매 전환만 따로 읽지 못해 전체 전환으로 계산합니다 ({e.code})")
     rep = analyze(camps, kws, terms, daily, s, since=a, until=b, days=PERIOD_DAYS, account=info,
-                  purchase=purchase, brand_terms=brand_terms)
+                  purchase=purchase, brand_terms=brand_terms, actions=actions, today=today)
     return finish(rep)
 
 
-def add_effects(api: GoogleAds, dash, cid: str, rep: dict, s: Settings) -> None:
+def add_effects(api: GoogleAds, acts: list[dict], cid: str, rep: dict, s: Settings) -> None:
     """승인해 반영한 변경의 앞뒤 성과(effects.py). 못 재도 리포트는 그대로 올린다."""
     try:
-        acts = dash.actions(cid) if dash else []
         if not acts:
             return
         eff = effects.measure(api, cid, acts, s, dt.date.today(), purchase=s.conv_basis != "all")
@@ -303,8 +302,13 @@ def cmd_sync(args) -> int:
         cid = a.get("customerId", "")
         try:
             s = settings_of(a.get("settings"))
-            rep = build(api, cid, s, dt.date.today(), brand_terms=(a.get("settings") or {}).get("brandTerms"))
-            add_effects(api, dash, cid, rep, s)
+            try:
+                acts = dash.actions(cid)        # 반영한 변경: 쉬는 기간 · 효과 재기에 씀
+            except Exception as e:     # noqa: BLE001
+                acts = []
+                summary(f"⚠️ 바꾼 기록을 받지 못해 쉬는 기간 없이 제안합니다 ({type(e).__name__})")
+            rep = build(api, cid, s, dt.date.today(), brand_terms=(a.get("settings") or {}).get("brandTerms"), actions=acts)
+            add_effects(api, acts, cid, rep, s)
             res = dash.put_report(cid, rep)
             if not res.get("ok"):
                 raise RuntimeError(res.get("error", "홈페이지가 리포트를 받지 않음"))

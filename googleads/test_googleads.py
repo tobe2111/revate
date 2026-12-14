@@ -256,3 +256,60 @@ class EffectsTest(unittest.TestCase):
         self.assertEqual(sm["measured"], 2)
         self.assertEqual(sm["negSaved"], 30000)
         self.assertEqual(sm["profitGain"], (150000 * 0.4 - 50000) - (100000 * 0.4 - 80000))
+
+
+class LogicTest(unittest.TestCase):
+    """성과를 지키는 규칙: 전환 지연 보정 · 쉬는 기간 · 검색어 제외 근거 · 통계 보정."""
+
+    def _g(self):
+        return gdemo.generate(until=dt.date(2026, 12, 12))
+
+    def test_lag_factor_fills_recent_days_only_when_enough_clicks(self):
+        old = [{"clk": 100, "sales": 100000}] * 10
+        info = ga.lag_factor(old + [{"clk": 100, "sales": 50000}] * 2)
+        self.assertEqual(info["completeness"], 0.5)
+        self.assertGreater(info["factor"], 1)
+        self.assertEqual(ga.lag_factor(old + [{"clk": 20, "sales": 0}] * 2)["factor"], 1.0)   # 최근 클릭 40번: 보정 안 함
+        self.assertEqual(ga.lag_factor(old + [{"clk": 100, "sales": 0}] * 2)["completeness"], 0.4)   # 0.4 아래로는 안 내림
+
+    def test_recently_changed_items_rest(self):
+        g = self._g()
+        s = Settings.from_dict({"margin": 35})
+        base = ga.analyze(g["campaigns"], g["keywords"], g["terms"], g["daily"], s, days=28, purchase=g["purchase"])
+        p = next(p for p in base["proposals"] if p["op"] in ("bid_down", "pause"))
+        acts = [{"op": "bid_down", "target": p["target"], "doneAt": "2026-12-05T01:00:00Z"}]
+        g = self._g()
+        rep = ga.analyze(g["campaigns"], g["keywords"], g["terms"], g["daily"], s, days=28, purchase=g["purchase"],
+                         actions=acts, today=dt.date(2026, 12, 13))
+        self.assertNotIn(p["id"], {x["id"] for x in rep["proposals"]})
+        self.assertEqual(rep["resting"], 1)
+        self.assertTrue(any(i["type"] == "cooldown" for i in rep["insights"]))
+        g = self._g()       # 14일이 지나면 다시 판단
+        rep2 = ga.analyze(g["campaigns"], g["keywords"], g["terms"], g["daily"], s, days=28, purchase=g["purchase"],
+                          actions=acts, today=dt.date(2026, 12, 19))
+        self.assertIn(p["id"], {x["id"] for x in rep2["proposals"]})
+
+    def test_zero_sale_term_needs_enough_spend_before_blocking(self):
+        rep = demo_report(brandTerms=None)
+        negs = {p["name"]: p for p in rep["proposals"] if p["op"] == "negative"}
+        self.assertIn("중고 텀블러", negs)                 # 캠페인 구매 1건 값의 1.5배 넘게 쓰고 0건
+        self.assertIn("배를 씀", negs["중고 텀블러"]["reason"])
+        self.assertNotIn("텀블러 세척 방법", negs)          # 1건 값도 안 씀, 더 지켜봄
+
+
+    def test_brand_keyword_bid_never_raised(self):
+        g = self._g()
+        rep = ga.analyze(g["campaigns"], g["keywords"], g["terms"], g["daily"], Settings.from_dict({"margin": 35}),
+                         days=28, purchase=g["purchase"], brand_terms=["유어몰"])
+        self.assertFalse([p for p in rep["proposals"] if p["op"] == "bid_up" and "유어몰" in p["name"]])
+
+    def test_few_clicks_big_order_is_pulled_toward_average(self):
+        g = self._g()
+        k = next(k for k in g["keywords"] if k["text"] == "예쁜 머그컵")
+        key = f"{k['adgroupId']}~{k['criterionId']}"
+        k["clk"], k["cost"] = 35, 35 * 600
+        g["purchase"]["keyword"][key] = {"conv": 3, "sales": 900000}
+        rep = ga.analyze(g["campaigns"], g["keywords"], g["terms"], g["daily"], Settings.from_dict({"margin": 35}),
+                         days=28, purchase=g["purchase"])
+        row = next(r for r in rep["keywords"] if r["name"] == "예쁜 머그컵")
+        self.assertLess(row["realRoas"], row["rawRoas"] * 0.7)     # 큰 주문 몇 건에 휘둘리지 않음
