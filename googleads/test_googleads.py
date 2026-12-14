@@ -393,3 +393,16 @@ class LogicTest(unittest.TestCase):
         self.assertEqual(geff.scope({"op": "schedule_down", "target": {"campaignId": "7", "day": "SUNDAY"}})[0], "campaign")
         self.assertIn("IN (7, 9)", geff.scope({"op": "budget_move", "target": {"campaignId": "7", "toCampaignId": "9"}})[1])
         self.assertIn("'a\\'b'", geff.scope({"op": "add_keyword", "target": {"campaignId": "7", "text": "a'b"}})[1])
+
+    def test_tracking_break_holds_cuts(self):
+        g = self._g()
+        for d in g["daily"][-4:]:
+            d["sales"], d["conv"] = 0, 0          # 클릭은 그대로, 최근 4일 매출 0 (태그 고장)
+        s = Settings.from_dict({"margin": 35})
+        rep = ga.analyze(g["campaigns"], g["keywords"], g["terms"], g["daily"], s, days=28, purchase=g["purchase"], weekdays=g["weekdays"])
+        self.assertTrue(rep["tracking"]["suspect"])
+        self.assertGreater(rep["held"], 0)
+        self.assertFalse([p for p in rep["proposals"] if p["op"] in ga.CUT_OPS])
+        self.assertEqual(rep["insights"][0]["type"], "tracking_drop")
+        # 평소대로면 의심하지 않음
+        self.assertFalse(ga.tracking_check(self._g()["daily"])["suspect"])
