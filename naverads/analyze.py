@@ -536,6 +536,12 @@ def rule_summary(result: dict, s: Settings, label: str = "항목") -> list[str]:
 
 
 INTENT_LOW, INTENT_HIGH = 30, 80
+# 의도가 약한(30 미만) 키워드는 클릭이 이만큼만 있어도 '판단 보류'를 넘어 감액. 키워드 뜻은 클릭 수와 상관없이 읽히므로.
+# 투모로우(키워드 262개 중 259개가 클릭이 모자라 판단 보류)처럼 클릭이 흩어진 계정에서 손을 못 대던 것.
+# 시뮬레이션(전환 추적 없는 계정, 키워드 많고 클릭 적은 계정 · 보통 계정 × 관리 안 됨 · 잘 관리됨 × 시장 2 × 40개, AI 점수 잡음 15 · 25 · 35):
+#   관리 안 된 클릭 적은 계정 8주 이익 +56만 ~ +79만(모두 95% 범위가 0 위), 새 40개로 다시 +61만 · +69만.
+#   잘 관리된 계정 · 보통 계정은 −14만 ~ +11만으로 어느 것도 확실히 나빠지지 않음 (SIMULATION.md)
+INTENT_LOW_MIN_CLICKS = 5
 INTENT_HIGH_KEEP = 0.5    # 의도가 강한 키워드의 감액은 원래 줄이려던 폭의 이 비율만 (0 이면 감액 취소)
 
 
@@ -558,7 +564,10 @@ def apply_intent(items: list[Item], scores: dict[str, int], s: Settings) -> dict
             low_cost += it.cost
         cpc = it.cost / it.clk if it.clk else 0
         # 의도가 약해도 싸게 사는 클릭이면 그대로, 계정 평균의 80% 이상 값을 치를 때만 감액
-        if it.verdict == "유지" and sc < INTENT_LOW and it.clk >= s.min_clicks and it.cost > 0 and avg_cpc and cpc >= avg_cpc * 0.8:
+        low_ok = it.verdict == "유지" and it.clk >= s.min_clicks
+        if INTENT_LOW_MIN_CLICKS and it.verdict == "판단 보류" and it.clk >= INTENT_LOW_MIN_CLICKS:
+            low_ok = True
+        if low_ok and sc < INTENT_LOW and it.cost > 0 and avg_cpc and cpc >= avg_cpc * 0.8:
             set_verdict(it, "감액", s, f"검색 의도가 약함 (AI 점수 {sc}), 손님이 될 클릭이 적음", "전환 추적이 없어 효율 · 의도로 판단")
         elif it.verdict == "감액" and sc >= INTENT_HIGH:
             # 예전엔 '유지'로 되돌렸는데, 시뮬레이션(전환 추적 없는 계정 · 2개 시장 × 100개)에서 돈 새는 계정이 그대로 새서 나빠짐.

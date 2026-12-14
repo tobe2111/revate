@@ -4932,3 +4932,23 @@ class EffBacktestTest(unittest.TestCase):
         self.assertGreater(r["10"]["down"], 0)
         self.assertEqual(r["10"]["down_ok"], r["10"]["down"])              # 늘 비싼 키워드는 다음 기간에도 비쌈
         self.assertIsNone(eff_backtest(items, Settings(), None))
+
+
+class IntentLowHeldTest(unittest.TestCase):
+    def test_low_intent_cuts_even_when_held_but_needs_a_few_clicks(self):
+        # 클릭이 적어 '판단 보류'인 키워드도 검색 의도가 약하고 비싸게 사면 감액 (클릭 5번 이상). 의도가 강하거나 싸면 그대로
+        from analyze import apply_intent, INTENT_LOW_MIN_CLICKS
+        s = Settings(min_clicks=30)
+
+        def kw(name, clk, cost, verdict="판단 보류"):
+            it = Item(id=f"nkw-{name}", name=name, level="keyword", campaign="c")
+            it.clk, it.cost, it.verdict, it.bid = clk, cost, verdict, 500
+            return it
+        a, b, c, d = kw("무료 도안", 8, 8000), kw("침대 가격", 8, 8000), kw("뜻", 3, 3000), kw("싼말", 8, 2000)
+        base = kw("기준", 200, 100000, "유지")                       # 계정 평균 클릭당 약 500원
+        apply_intent([a, b, c, d, base], {"무료 도안": 10, "침대 가격": 90, "뜻": 10, "싼말": 10}, s)
+        self.assertEqual(INTENT_LOW_MIN_CLICKS, 5)
+        self.assertEqual(a.verdict, "감액")          # 의도 약함 · 클릭 8 · 비쌈
+        self.assertEqual(b.verdict, "판단 보류")     # 의도 강함
+        self.assertEqual(c.verdict, "판단 보류")     # 클릭 3번은 너무 적음
+        self.assertEqual(d.verdict, "판단 보류")     # 싸게 사는 클릭
