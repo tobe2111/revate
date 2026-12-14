@@ -15,6 +15,7 @@ MIN_DAYS = 7
 MAX_DAYS = 14
 MAX_ACTIONS = 30
 KEYWORD_OPS = ("bid_down", "bid_up", "pause")
+NEG_OPS = ("negative", "negative_word")
 CAMPAIGN_OPS = ("budget_up", "budget_down", "troas_up", "troas_down")
 
 
@@ -77,6 +78,8 @@ def scope(action: dict) -> tuple[str, str] | None:
         return "campaign", f"campaign.id IN ({camp}, {_digits(t.get('toCampaignId'))})"     # 두 캠페인 합쳐서 봄
     elif op == "add_keyword" and camp and str(t.get("text") or "").strip():
         return "search_term_view", f"campaign.id = {camp} AND search_term_view.search_term = '{_q(str(t['text']).strip())}'"
+    elif op == "negative_word" and camp and str(t.get("text") or "").strip():
+        return "search_term_view", f"campaign.id = {camp} AND search_term_view.search_term LIKE '%{_q(str(t['text']).strip()).replace("%", "").replace("_", "")}%'"
     elif op == "negative" and camp and str(t.get("text") or "").strip():
         return "search_term_view", f"campaign.id = {camp} AND search_term_view.search_term = '{_q(str(t['text']).strip())}'"
     return None
@@ -89,7 +92,7 @@ def profit(x: dict, s) -> float:
 
 def judge(op: str, before: dict, after: dict, pb: float, pa: float) -> str:
     """좋아짐 · 나빠짐 · 비슷. 기준은 실제 이익. 제외 키워드는 막은 검색어에 쓰던 돈이 줄었는지."""
-    if op == "negative":
+    if op in NEG_OPS:
         return "좋아짐" if after["cost"] < before["cost"] * 0.5 else "비슷"
     gap = pa - pb
     scale = max(abs(pb), before["cost"], 10000.0)
@@ -123,7 +126,7 @@ def measure(api, cid: str, actions: list[dict], s, today: dt.date, purchase: boo
 
 def summarize(effects: list[dict]) -> dict:
     """화면 · 메일 맨 위 한 줄: 잰 변경 수, 좋아짐 수, 이익 차이 합(제외 키워드는 아낀 광고비)."""
-    gain = sum(e["after"]["profit"] - e["before"]["profit"] for e in effects if e["op"] != "negative")
-    saved = sum(max(0, e["before"]["cost"] - e["after"]["cost"]) for e in effects if e["op"] == "negative")
+    gain = sum(e["after"]["profit"] - e["before"]["profit"] for e in effects if e["op"] not in NEG_OPS)
+    saved = sum(max(0, e["before"]["cost"] - e["after"]["cost"]) for e in effects if e["op"] in NEG_OPS)
     return {"measured": len(effects), "better": sum(1 for e in effects if e["verdict"] == "좋아짐"),
             "worse": sum(1 for e in effects if e["verdict"] == "나빠짐"), "profitGain": round(gain), "negSaved": round(saved)}

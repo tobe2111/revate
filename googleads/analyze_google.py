@@ -36,6 +36,10 @@ BUDGET_LOST_MIN = 0.1     # 예산 부족으로 놓친 노출이 10% 넘어야 '
 MAX_PROPOSALS = 60
 TARGET_CPC_SHARE = 0.75   # 목표 클릭 단가 = 클릭당 이익의 75%
 WIN_MIN_CONV = 3          # 새 키워드 후보: 구매가 이만큼은 난 검색어만 (한두 건은 우연)
+NEG_WORD_MIN_TERMS = 3    # 단어 제외: 그 단어가 든 서로 다른 검색어가 이만큼은 있고
+NEG_WORD_MIN_CLICKS = 40  # 합친 클릭이 이만큼은 있고
+NEG_WORD_CPA_MULT = 2.0   # 합친 광고비가 구매 1건 비용의 이만큼은 넘어야 (여러 검색어를 한꺼번에 막으므로 하나보다 엄하게)
+NEG_WORD_MAX = 5
 NEG_CPA_MULT = 1.5        # 구매 0건 검색어를 막으려면, 그 캠페인에서 구매 1건에 드는 광고비의 이만큼은 써야 (평소대로면 1.5건이 났을 돈, 우연히 0건일 확률 약 22%)
 LAG_DAYS = 2              # 구매는 클릭 뒤 며칠 늦게 잡힘. 최근 이만큼은 덜 잡힌 비율만큼 키워서 봄 (네이버와 같은 'correct' 방식)
 LAG_MIN_CLICKS = 100      # 최근 클릭이 이보다 적으면 보정하지 않음 (표본이 작아 비율이 흔들림)
@@ -71,13 +75,13 @@ BIDDING_KO = {"MANUAL_CPC": "수동 입찰", "ENHANCED_CPC": "향상된 수동 �
 OPS = {"bid_down": "입찰가 낮춤", "bid_up": "입찰가 올림", "pause": "키워드 끔", "negative": "제외 키워드 등록",
        "budget_up": "하루 예산 올림", "budget_down": "하루 예산 줄임",
        "troas_up": "목표 광고 수익률 올림", "troas_down": "목표 광고 수익률 낮춤",
-       "add_keyword": "새 키워드 등록", "budget_move": "예산 옮기기", "schedule_down": "요일 입찰 낮춤", "device_down": "기기 입찰 낮춤"}
+       "add_keyword": "새 키워드 등록", "budget_move": "예산 옮기기", "schedule_down": "요일 입찰 낮춤", "device_down": "기기 입찰 낮춤", "negative_word": "제외 단어 등록"}
 
 
 # 전 → 후 값의 단위. won · roas 는 숫자(원, 배수 3.5 = 350%), status · text 는 글자
 UNIT = {"bid_down": "won", "bid_up": "won", "budget_up": "won", "budget_down": "won",
         "troas_up": "roas", "troas_down": "roas", "pause": "status", "negative": "text",
-        "add_keyword": "text", "budget_move": "won", "schedule_down": "mod", "device_down": "mod"}
+        "add_keyword": "text", "budget_move": "won", "schedule_down": "mod", "device_down": "mod", "negative_word": "text"}
 
 
 def show(unit: str, v) -> str:
@@ -162,7 +166,7 @@ def lag_factor(daily: list[dict], lag: int = LAG_DAYS) -> dict:
 TRACK_DAYS = 4            # 전환 추적 고장 의심: 최근 이만큼의 클릭당 매출을 평소와 견줌
 TRACK_MIN_CLICKS = 150    # 최근 클릭이 이보다 적으면 판단하지 않음
 TRACK_DROP = 0.2          # 평소의 20% 아래로 떨어지면 고장 의심
-CUT_OPS = {"bid_down", "pause", "negative", "budget_down", "troas_up", "schedule_down", "budget_move", "device_down"}
+CUT_OPS = {"bid_down", "pause", "negative", "budget_down", "troas_up", "schedule_down", "budget_move", "device_down", "negative_word"}
 
 
 def tracking_check(daily: list[dict]) -> dict:
@@ -386,6 +390,50 @@ def analyze(campaigns: list[dict], keywords: list[dict], terms: list[dict], dail
                 verdict="중단 검토", key=f"neg:{cid}|{term}")
     waste.sort(key=lambda x: -x["cost"])
 
+    # 단어 제외: 안 팔리는 검색어에 같은 단어(예: 중고 · 무료)가 되풀이되면, 하나씩 막는 대신 그 단어를 '구문 일치'로 한 번에 막음.
+    # 앞으로 새로 생길 '중고 ○○' 검색어도 미리 막힘. 내 키워드 · 업체명에 든 단어는 절대 고르지 않음 (내 광고까지 막힘).
+    kw_words = {w.lower() for k in keywords for w in k["text"].split()}
+    word_props = []
+    if has_conv:
+        by_cw: dict[tuple, dict] = {}
+        for (cid, term), t in by_term.items():
+            c = camp_by_id.get(cid) or {}
+            if c.get("channel") not in ("SEARCH", ""):
+                continue
+            norm = term.replace(" ", "").lower()
+            if norm in own or any(b in norm for b in brands):
+                continue
+            for w in {x.lower() for x in term.split()}:
+                if len(w) < 2 or w.isdigit() or w in kw_words or any(w in b or b in w for b in brands):
+                    continue
+                a = by_cw.setdefault((cid, w), {"terms": [], "cost": 0.0, "clk": 0.0, "sales": 0.0})
+                a["terms"].append(term)
+                a["cost"] += t["cost"] * vat
+                a["clk"] += t["clk"]
+                a["sales"] += t["sales"] * (1 - s.organic / 100) * (1 - s.refund / 100)
+        covered: set[tuple] = set()
+        for (cid, w), a in sorted(by_cw.items(), key=lambda x: -x[1]["cost"]):
+            left = [x for x in a["terms"] if (cid, x) not in covered]
+            if len(left) < NEG_WORD_MIN_TERMS or len(word_props) >= NEG_WORD_MAX:
+                continue
+            cpa = cpa_of(cid)
+            roas = a["sales"] / a["cost"] if a["cost"] else 0
+            if a["clk"] < NEG_WORD_MIN_CLICKS or (cpa and a["cost"] < cpa * NEG_WORD_CPA_MULT) or a["cost"] < NEG_MIN_COST * 2:
+                continue
+            if roas >= (1 / m) * NEG_POOR_RATIO:
+                continue
+            covered.update((cid, x) for x in a["terms"])
+            c = camp_by_id.get(cid) or {}
+            sample = ", ".join(sorted(a["terms"], key=len)[:3])
+            why = (f"'{w}' 이 든 검색어 {len(a['terms'])}개 ({sample} 등)에 클릭 {round(a['clk'])}번 · 광고비 {round(a['cost']):,}원, "
+                   + (f"실제 ROAS {roas * 100:.0f}%" if a["sales"] > 0 else "구매 0건")
+                   + ". 하나씩 막는 대신 이 단어가 들어간 검색어를 모두 막음")
+            word_props.append(w)
+            propose("negative_word", f"{c.get('name', '')} · {w}", {"campaignId": cid, "text": w, "match": "PHRASE"}, "", w,
+                    why, level="term", campaign=c.get("name", ""), per_day=a["cost"] / days, verdict="중단 검토", key=f"negw:{cid}|{w}")
+        if covered:     # 단어로 막히는 검색어는 따로 막자고 하지 않음
+            proposals[:] = [p for p in proposals if not (p["op"] == "negative" and (p["target"]["campaignId"], p["target"]["text"]) in covered)]
+
     # 잘 팔리는데 키워드로 등록하지 않은 검색어: 키워드로 따로 넣으면 입찰가 · 문구를 그 검색어에 맞출 수 있음
     winners = []
     if has_conv:
@@ -539,7 +587,7 @@ def analyze(campaigns: list[dict], keywords: list[dict], terms: list[dict], dail
         proposals = [p for p in proposals if p not in rested]
 
     # 아끼는 제안(줄이기 · 끄기 · 제외)을 먼저, 같은 종류는 광고비가 큰 것부터
-    save_first = {"negative": 0, "pause": 0, "bid_down": 1, "budget_down": 1, "troas_up": 1, "schedule_down": 1, "budget_move": 1, "device_down": 1,
+    save_first = {"negative": 0, "pause": 0, "bid_down": 1, "budget_down": 1, "troas_up": 1, "schedule_down": 1, "budget_move": 1, "device_down": 1, "negative_word": 0,
                   "bid_up": 2, "budget_up": 2, "troas_down": 2, "add_keyword": 2}
     proposals.sort(key=lambda p: (save_first[p["op"]], -p["perDayCost"]))
     proposals = proposals[:MAX_PROPOSALS]

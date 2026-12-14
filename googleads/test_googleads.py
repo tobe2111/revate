@@ -81,7 +81,7 @@ class AnalyzeTest(unittest.TestCase):
     def test_negative_never_blocks_own_keyword_or_brand(self):
         rep = demo_report(brandTerms=None)
         negs = {p["name"] for p in rep["proposals"] if p["op"] == "negative"}
-        self.assertIn("중고 텀블러", negs)
+        self.assertIn("머그컵 만들기", negs)
         self.assertNotIn("유어몰", negs)          # 등록 키워드와 같은 검색어
         self.assertNotIn("머그컵", negs)
         g = gdemo.generate(until=dt.date(2026, 12, 12))
@@ -293,8 +293,8 @@ class LogicTest(unittest.TestCase):
     def test_zero_sale_term_needs_enough_spend_before_blocking(self):
         rep = demo_report(brandTerms=None)
         negs = {p["name"]: p for p in rep["proposals"] if p["op"] == "negative"}
-        self.assertIn("중고 텀블러", negs)                 # 캠페인 구매 1건 값의 1.5배 넘게 쓰고 0건
-        self.assertIn("배를 씀", negs["중고 텀블러"]["reason"])
+        self.assertIn("머그컵 만들기", negs)               # 캠페인 구매 1건 값의 1.5배 넘게 쓰고 0건
+        self.assertIn("배를 씀", negs["머그컵 만들기"]["reason"])
         self.assertNotIn("텀블러 세척 방법", negs)          # 1건 값도 안 씀, 더 지켜봄
 
 
@@ -421,3 +421,18 @@ class LogicTest(unittest.TestCase):
         # 기기 자료가 없으면 제안 없음
         rep = ga.analyze(g["campaigns"], g["keywords"], g["terms"], g["daily"], s, days=28, purchase=g["purchase"])
         self.assertFalse([p for p in rep["proposals"] if p["op"] == "device_down"])
+
+    def test_negative_word_groups_waste_terms(self):
+        g = self._g()
+        s = Settings.from_dict({"margin": 35})
+        rep = ga.analyze(g["campaigns"], g["keywords"], g["terms"], g["daily"], s, days=28, purchase=g["purchase"])
+        nw = [p for p in rep["proposals"] if p["op"] == "negative_word"]
+        self.assertEqual([p["target"] for p in nw], [{"campaignId": "102", "text": "중고", "match": "PHRASE"}])
+        self.assertIn("검색어 3개", nw[0]["reason"])
+        # '중고' 가 든 검색어는 따로 막자고 하지 않음, 다른 손해 검색어는 그대로
+        neg = [p["target"]["text"] for p in rep["proposals"] if p["op"] == "negative"]
+        self.assertFalse([t for t in neg if "중고" in t])
+        # 내 키워드에 든 단어(텀블러 · 머그컵)는 고르지 않음
+        self.assertFalse([p for p in nw if p["target"]["text"] in ("텀블러", "머그컵")])
+        self.assertEqual(geff.scope({"op": "negative_word", "target": {"campaignId": "7", "text": "중고"}})[0], "search_term_view")
+        self.assertEqual(geff.judge("negative_word", {"cost": 100}, {"cost": 10}, 0, 0), "좋아짐")
