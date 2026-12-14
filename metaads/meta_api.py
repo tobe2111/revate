@@ -5,7 +5,8 @@
 표준 라이브러리 HTTP 만 씁니다. 테스트에서는 opener 로 가짜 응답을 넣습니다.
 
 필요한 값
-  META_ACCESS_TOKEN   메타 앱의 접속 토큰 (읽기 ads_read · 적용 ads_management)
+  META_ACCESS_TOKEN   메타 앱의 접속 토큰 (읽기 ads_read · 적용 ads_management ·
+                      광고하는 페이지 표시 pages_show_list · pages_read_engagement)
   META_APP_SECRET     (선택) 앱 시크릿 — 있으면 요청마다 'appsecret_proof' 서명을 붙여 더 안전하게
   META_API_VERSION    (선택) 기본 v26.0
 """
@@ -165,6 +166,21 @@ class MetaAds:
     def account(self, account_id: str) -> dict:
         return self.get(account_path(account_id),
                         {"fields": "id,name,account_status,currency,timezone_name,amount_spent,min_daily_budget"})
+
+    # ───── 페이지 ─────
+    def managed_pages(self) -> list[dict]:
+        """직원 토큰으로 맡고 있는 페이스북 페이지 목록 (pages_show_list).
+        고객 광고 계정이 어느 페이지로 광고하는지 짝지어 보여 주는 데만 씁니다."""
+        return list(self.pages("me/accounts", {"fields": "id,name", "limit": 100}))
+
+    def promoted_pages(self, account_id: str) -> list[dict]:
+        """이 광고 계정이 광고를 내는 페이지 (광고 계정 정보 · ads_read)."""
+        return list(self.pages(f"{account_path(account_id)}/promote_pages", {"fields": "id,name", "limit": 50}))
+
+    def page_info(self, page_id: str) -> dict:
+        """페이지 이름 · 팔로워 수 · 주소 (pages_read_engagement). 리포트 머리의 '광고하는 페이지'에 표시.
+        게시물 · 댓글 · 사람 정보는 읽지 않습니다."""
+        return self.get(str(page_id), {"fields": "id,name,followers_count,fan_count,link"})
 
     # ───── 성과 ─────
     def _insights(self, account_id: str, params: dict) -> list[dict]:
