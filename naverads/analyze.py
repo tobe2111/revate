@@ -287,6 +287,7 @@ EFF_DOWN_CPC = 1.5    # 클릭당 비용이 그룹 평균의 이 배수 넘고 �
 EFF_POOL_HISTORY = False   # 실험: 클릭이 모자란 키워드는 그 앞 4주 성과까지 합쳐(8주) 판단 (기준은 그대로, 데이터를 더 모음)
                            # "auto" = 클릭이 모자란 키워드가 광고비의 EFF_POOL_SHARE 이상인 계정에서만
 EFF_POOL_SHARE = 0.5
+EFF_DOWN_MIN_CLICKS = 20   # 효율 모드 '감액'만 클릭 20번부터 (증액 · 유지는 min_clicks 그대로, 시뮬레이션 120개로 채택 2026-12-15, SIMULATION.md)
 EFF_MIN_CLICKS = None   # 효율 모드에서 판단에 필요한 최소 클릭 (None = 고객 설정 min_clicks 그대로, 기본 30)
 EFF_TOP_RANK = 1.5    # 평균 순위가 이보다 위(숫자 작음)인데 클릭당 비용이 평균 넘으면 → 감액      # 시뮬레이션(전환 추적 없는 시장 · 120개): 1.5배보다 2배가 두 시장 모두 조금 나음
 
@@ -331,7 +332,11 @@ def judge_efficiency(items: list[Item], s: Settings) -> None:
         it.real_roas = 0
         it.be = 1 / (s.margin / 100)
         notes = []
-        if it.cost <= 0 or jc < min_clk:
+        thin_down = bool(EFF_DOWN_MIN_CLICKS) and it.cost > 0 and EFF_DOWN_MIN_CLICKS <= jc < min_clk
+        if thin_down and avg_cpc and cpc > avg_cpc * EFF_DOWN_CPC and ctr < avg_ctr:
+            it.verdict = "감액"
+            notes.append(f"클릭 {jc:.0f}번뿐이지만 클릭당 {round(cpc):,}원 (평균 {round(avg_cpc):,}원)인데 클릭률은 평균보다 낮음")
+        elif it.cost <= 0 or jc < min_clk:
             it.verdict = "판단 보류"
         elif avg_cpc and cpc > avg_cpc * EFF_DOWN_CPC and ctr < avg_ctr:
             it.verdict = "감액"
