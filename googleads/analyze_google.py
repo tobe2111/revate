@@ -951,3 +951,36 @@ def analyze(campaigns: list[dict], keywords: list[dict], terms: list[dict], dail
         "insights": insights,
         "daily": daily_out,
     }
+
+
+# ───────── 구매 추적 점검 (홈페이지 승인 화면의 '구매 추적 점검표') ─────────
+# 구글 광고가 '구매'를 세려면: ① 구매 전환 액션이 있고 ② 켜져 있고 ③ 실제로 잡혀야 합니다.
+# 홈페이지에 태그가 있는지는 홈페이지가 직접 봅니다(이쪽은 광고 계정 쪽만).
+CONV_HOW = {"WEBPAGE": "홈페이지 태그", "WEBPAGE_CODELESS": "홈페이지 태그", "GOOGLE_ANALYTICS_4_PURCHASE": "GA4 구매",
+            "GOOGLE_ANALYTICS_4_CUSTOM": "GA4 이벤트", "UPLOAD_CLICKS": "파일 올리기", "UPLOAD_CALLS": "파일 올리기",
+            "AD_CALL": "전화", "WEBSITE_CALL": "전화", "CLICK_TO_CALL": "전화", "STORE_SALES": "매장 판매"}
+CONV_KIND = {"PURCHASE": "구매", "SUBMIT_LEAD_FORM": "문의", "CONTACT": "문의", "PHONE_CALL_LEAD": "전화", "IMPORTED_LEAD": "문의",
+             "SIGNUP": "회원가입", "ADD_TO_CART": "장바구니", "BEGIN_CHECKOUT": "결제 시작", "PAGE_VIEW": "페이지 방문", "BOOK_APPOINTMENT": "예약"}
+
+
+def conversion_check(cs: dict | None) -> dict | None:
+    """conversion_setup 결과 → {status, title, detail, purchase, recent, actions}. 못 읽었으면 None."""
+    if not isinstance(cs, dict):
+        return None
+    acts = [a for a in cs.get("actions") or [] if a.get("status") != "REMOVED"]
+    on = [a for a in acts if a.get("status") == "ENABLED"]
+    buy = [a for a in on if a.get("category") == "PURCHASE"]
+    known = [a for a in buy if a.get("recent") is not None]
+    recent = round(sum(a["recent"] for a in known), 1) if known else None
+    if not on:
+        st, title, detail = "none", "구글 광고에 전환 액션이 하나도 없습니다", "구매가 몇 건인지 구글이 셀 방법이 없습니다. 구매 전환을 만들고 결제 완료 페이지에 태그를 붙여야 합니다."
+    elif not buy:
+        st, title, detail = "no_purchase", "구매 전환이 없습니다 (다른 전환만 있음)", "문의 · 페이지 방문 같은 전환만 있어 매출을 알 수 없습니다. '구매' 종류의 전환을 하나 만들어 주세요."
+    elif recent == 0:
+        st, title, detail = "silent", "구매 전환은 있는데 최근 30일 동안 한 건도 잡히지 않았습니다", "결제 완료 페이지에 태그가 빠졌거나, 태그는 있는데 구매 신호(이벤트)가 안 나가는 경우가 많습니다."
+    else:
+        st, title, detail = "ok", "구매 전환이 잡히고 있습니다", ""
+    return {"status": st, "title": title, "detail": detail, "trackingStatus": cs.get("status", ""),
+            "purchase": len(buy), "recent": recent,
+            "actions": [{"name": a.get("name", ""), "category": a.get("category", ""), "kind": CONV_KIND.get(a.get("category", ""), "기타"), "how": CONV_HOW.get(a.get("type", ""), "기타"),
+                         "on": a.get("status") == "ENABLED", "primary": bool(a.get("primary")), "recent": a.get("recent")} for a in acts[:12]]}

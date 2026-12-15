@@ -170,6 +170,21 @@ class ApiTest(unittest.TestCase):
         self.assertEqual(body["language"], "languageConstants/1012")
         self.assertEqual(body["geoTargetConstants"], ["geoTargetConstants/2410"])
 
+    def test_conversion_setup_request(self):
+        calls = []
+        responses = [{"access_token": "at"},
+                     {"results": [{"customer": {"conversionTrackingSetting": {"conversionTrackingStatus": "CONVERSION_TRACKING_MANAGED_BY_SELF"}}}]},
+                     {"results": [{"conversionAction": {"id": "7", "name": "구매", "status": "ENABLED", "category": "PURCHASE", "type": "WEBPAGE", "primaryForGoal": True}},
+                                  {"conversionAction": {"id": "8", "name": "문의", "status": "ENABLED", "category": "SUBMIT_LEAD_FORM", "type": "WEBPAGE"}}]},
+                     {"results": [{"segments": {"conversionAction": "customers/1/conversionActions/7"}, "metrics": {"allConversions": 3}},
+                                  {"segments": {"conversionAction": "customers/1/conversionActions/7"}, "metrics": {"allConversions": 2.5}}]}]
+        api = gapi.GoogleAds("dev", "cid", "sec", "ref", opener=self.opener(responses, calls))
+        cs = api.conversion_setup("123-456-7890")
+        self.assertEqual(cs["status"], "CONVERSION_TRACKING_MANAGED_BY_SELF")
+        self.assertEqual(cs["actions"][0], {"id": "7", "name": "구매", "status": "ENABLED", "category": "PURCHASE", "type": "WEBPAGE", "primary": True, "recent": 5.5})
+        self.assertEqual(cs["actions"][1]["recent"], 0.0)
+        self.assertIn("FROM conversion_action", json.loads(calls[2].data)["query"])
+
     def test_error_hint(self):
         body = json.dumps({"error": {"code": 403, "message": "x", "details": [{"errors": [{"errorCode": {"authorizationError": "DEVELOPER_TOKEN_NOT_APPROVED"}, "message": "m"}]}]}}).encode()
         err = urllib.error.HTTPError("u", 403, "x", {}, io.BytesIO(body))
@@ -719,3 +734,30 @@ class SetupTest(unittest.TestCase):
         self.assertTrue(run.setup_due({"business": "치과"}, [], today))                         # 캠페인 없는 새 계정
         self.assertTrue(run.setup_due({"business": "치과", "at": "2026-12-13"}, live, today))   # 다시 짜기, 요청 직후
         self.assertFalse(run.setup_due({"business": "치과", "at": "2026-12-01"}, live, today))
+
+
+class ConversionCheckTest(unittest.TestCase):
+    def act(self, **k):
+        return {"id": "1", "name": "x", "status": "ENABLED", "category": "PURCHASE", "type": "WEBPAGE", "primary": True, "recent": 3.0, **k}
+
+    def test_states(self):
+        self.assertIsNone(ga.conversion_check(None))
+        self.assertEqual(ga.conversion_check({"actions": []})["status"], "none")
+        self.assertEqual(ga.conversion_check({"actions": [self.act(status="PAUSED")]})["status"], "none")
+        self.assertEqual(ga.conversion_check({"actions": [self.act(category="SUBMIT_LEAD_FORM")]})["status"], "no_purchase")
+        silent = ga.conversion_check({"actions": [self.act(recent=0.0)]})
+        self.assertEqual(silent["status"], "silent")
+        self.assertIn("결제 완료", silent["detail"])
+        ok = ga.conversion_check({"actions": [self.act(), self.act(type="GOOGLE_ANALYTICS_4_PURCHASE", recent=0.0)]})
+        self.assertEqual((ok["status"], ok["purchase"], ok["recent"]), ("ok", 2, 3.0))
+        self.assertEqual(ok["actions"][1]["how"], "GA4 구매")
+        # 최근 수를 못 읽었으면 '안 잡힘'으로 단정하지 않음
+        self.assertEqual(ga.conversion_check({"actions": [self.act(recent=None)]})["status"], "ok")
+
+    def test_demo_and_report(self):
+        c = ga.conversion_check(gdemo.CONVERSION_SETUP)
+        self.assertEqual(c["status"], "ok")
+        html = greport._conv({"conversionSetup": c})
+        self.assertIn("문의", html)
+        self.assertIn("GA4 구매", html)
+        self.assertNotIn("\u2014", html)

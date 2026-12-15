@@ -114,6 +114,17 @@ def _setup(rep: dict) -> str:
     return "".join(out)
 
 
+def _conv(rep: dict) -> str:
+    """구매 추적 점검: 구글 광고 쪽 전환 액션 상태."""
+    c = rep.get("conversionSetup") or {}
+    if not c:
+        return ""
+    rows = "".join(f"<tr><td>{_e(a['name'])}</td><td>{_e(a['kind'])}</td><td>{_e(a['how'])}</td>"
+                   f"<td>{'켜짐' if a['on'] else '꺼짐'}</td><td class=n>{'-' if a['recent'] is None else _e(a['recent'])}</td></tr>" for a in c.get("actions") or [])
+    head = f"<p><b>{'✅' if c['status'] == 'ok' else '⚠️'} {_e(c['title'])}</b><br><span class=sub>{_e(c.get('detail', ''))}</span></p>"
+    return head + (f"<table><thead><tr><th>전환 이름</th><th>종류</th><th>방식</th><th>상태</th><th>최근 30일</th></tr></thead><tbody>{rows}</tbody></table>" if rows else "")
+
+
 def _proposals(rep: dict) -> str:
     if not rep["proposals"]:
         return "<p class=sub>이번에는 바꿀 것을 제안하지 않습니다.</p>"
@@ -157,6 +168,7 @@ th,td{{padding:9px 8px;border-bottom:1px solid #f1f5f9;text-align:left;vertical-
 <h2>{'AI 코멘트' if ai_used else '요약'}</h2><div class=card>{comment}</div>
 <h2>꼭 볼 것</h2><ul>{ins or '<li>특별한 알림이 없습니다.</li>'}</ul>
 {'<h2>처음 세팅안</h2>' + _setup(rep) if rep.get('setupPlan') else ''}
+{'<h2>구매 추적 점검</h2>' + _conv(rep) if rep.get('conversionSetup') else ''}
 <h2>승인 대기 제안 ({len(rep['proposals'])}건)</h2><div class=scroll>{_proposals(rep)}</div>
 <h2>캠페인</h2><div class=scroll>{_table(rep['campaigns'], '캠페인', 'biddingKo')}</div>
 <h2>키워드</h2><div class=scroll>{_table(rep['keywords'], '키워드', 'campaign')}</div>
