@@ -343,7 +343,7 @@ def apply_weights(rep: dict) -> int:
             if day and key in last and (day - last[key]).days < ABLATE.get("weight_rest", 14):
                 continue
             live = GW.get(key, 100)
-            after = max(50, math.ceil(live * 0.7 / 10) * 10, w)
+            after = max(ABLATE.get("weight_floor", 50), math.ceil(live * 0.7 / 10) * 10, w)   # weight_floor 100 = 올려 둔 비중만 되돌림
             if after < live:
                 GW[key] = after
                 last[key] = day
