@@ -185,3 +185,21 @@ def effects(today: dt.date) -> list[dict]:
             {"cost": 610000, "clk": 1400, "conv": 52, "sales": 3100000, "profit": 320000},
             {"cost": 690000, "clk": 1580, "conv": 55, "sales": 3240000, "profit": 282000}, "비슷"),
     ]
+
+
+# 처음 세팅안 연습용: 구글 키워드 도구가 돌려주는 모양 (새로 맡은 '강남 치과'를 가정)
+SETUP_BRIEF = {"business": "치과", "region": "강남", "url": "https://example.com", "budget": 50000}
+SETUP_IDEAS = [
+    {"keyword": "강남 치과", "monthly": 9000, "comp": "HIGH", "low": 1200, "high": 5200},
+    {"keyword": "강남역 치과", "monthly": 3000, "comp": "HIGH", "low": 900, "high": 3900},
+    {"keyword": "강남 임플란트 치과", "monthly": 1200, "comp": "HIGH", "low": 2500, "high": 9000},
+    {"keyword": "치과 임플란트", "monthly": 20000, "comp": "HIGH", "low": 2000, "high": 9000},
+    {"keyword": "치과 스케일링", "monthly": 6000, "comp": "MEDIUM", "low": 600, "high": 2500},
+    {"keyword": "치과 추천", "monthly": 4000, "comp": "MEDIUM", "low": 700, "high": 2800},
+]
+
+
+class SetupIdeas:
+    """setup_google.build_setup 에 넣는 가짜 키워드 도구."""
+    def keyword_ideas(self, cid, seeds, url=""):
+        return [dict(x) for x in SETUP_IDEAS]
