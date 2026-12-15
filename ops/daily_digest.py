@@ -192,6 +192,26 @@ def build(items: list[dict], now: dt.datetime) -> tuple[str, str]:
     return subject, "\n".join(out)
 
 
+def imap_name(name: str) -> str:
+    """메일함 이름을 IMAP 이 받는 모양(수정 UTF-7, RFC 3501)으로, 따옴표까지. 한글 라벨을 그대로 보내면 imaplib 가 멈춤 (12-16)."""
+    import base64
+    out, buf = [], []
+
+    def flush():
+        if buf:
+            b = base64.b64encode("".join(buf).encode("utf-16-be")).decode().rstrip("=").replace("/", ",")
+            out.append(f"&{b}-")
+            buf.clear()
+    for ch in name:
+        if 0x20 <= ord(ch) <= 0x7E:
+            flush()
+            out.append("&-" if ch == "&" else ch)
+        else:
+            buf.append(ch)
+    flush()
+    return '"' + "".join(out).replace("\\", "\\\\").replace('"', '\\"') + '"'
+
+
 def archive(user: str, password: str, items: list[dict]) -> int:
     """모음에 담은(급하지 않은) 원래 메일을 받은편지함에서 빼고 라벨을 붙임. 메일 자체는 지우지 않음."""
     mids = {i["mid"] for i in items if not i["urgent"]}
@@ -201,7 +221,8 @@ def archive(user: str, password: str, items: list[dict]) -> int:
     imap = imaplib.IMAP4_SSL(IMAP_HOST, IMAP_PORT)
     try:
         imap.login(user, password)
-        imap.create(ARCHIVE_LABEL)  # 이미 있으면 오류 응답만 오고 넘어감
+        label = imap_name(ARCHIVE_LABEL)
+        imap.create(label)  # 이미 있으면 오류 응답만 오고 넘어감
         if imap.select("INBOX")[0] != "OK":
             return 0
         typ, data = imap.uid("SEARCH", None, "SINCE", (dt.datetime.now(KST) - dt.timedelta(days=2)).strftime("%d-%b-%Y"))
@@ -210,7 +231,7 @@ def archive(user: str, password: str, items: list[dict]) -> int:
             if typ != "OK" or not rows or not isinstance(rows[0], tuple):
                 continue
             mid = (email.message_from_bytes(rows[0][1]).get("Message-ID") or "").strip()
-            if mid in mids and imap.uid("COPY", uid, ARCHIVE_LABEL)[0] == "OK":
+            if mid in mids and imap.uid("COPY", uid, label)[0] == "OK":
                 imap.uid("STORE", uid, "+FLAGS", r"(\Deleted)")  # Gmail: 받은편지함에서만 빠짐(보관)
                 moved += 1
         imap.expunge()
@@ -236,7 +257,10 @@ def main() -> None:
         return
     mail(subject, text)
     if os.environ.get("DIGEST_ARCHIVE", "off") == "on":
-        log(f"받은편지함에서 '{ARCHIVE_LABEL}' 라벨로 옮긴 원래 메일 {archive(user, pw, items)}통")
+        try:      # 모음 메일은 이미 보냈으니, 정리가 실패해도 실행 전체를 실패로 만들지 않음 (원래 메일은 받은편지함에 그대로)
+            log(f"받은편지함에서 '{ARCHIVE_LABEL}' 라벨로 옮긴 원래 메일 {archive(user, pw, items)}통")
+        except Exception as e:  # noqa: BLE001
+            log(f"원래 메일 정리 실패 ({type(e).__name__}), 받은편지함에 그대로 둠")
 
 
 if __name__ == "__main__":

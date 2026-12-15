@@ -79,3 +79,11 @@ class Build(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ImapName(unittest.TestCase):
+    def test_korean_label_is_modified_utf7(self):
+        # RFC 3501 예: 한글은 &...- 로, & 는 &- 로. imaplib 는 ASCII 만 보낼 수 있음
+        self.assertEqual(d.imap_name("보고모음"), '"&vPSs4Lqox0w-"')
+        self.assertEqual(d.imap_name("A&B"), '"A&-B"')
+        d.imap_name(d.ARCHIVE_LABEL).encode("ascii")
