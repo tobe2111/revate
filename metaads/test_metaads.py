@@ -512,6 +512,7 @@ class SyncTest(unittest.TestCase):
         self.assertTrue(rep["comment"])
         self.assertIn("generatedAt", rep)
         for x in rep["plan"]:
+            self.assertRegex(x["id"], r"^\d{5,25}$", "홈페이지는 숫자 번호만 받음")
             if not x["skip"] and x["kind"] == "budget":
                 self.assertLessEqual(abs(x["after"]["daily_budget"] - x["before"]["daily_budget"]), x["before"]["daily_budget"] * 0.21)
 
@@ -572,3 +573,75 @@ def _parse(argv):
 def contextlib_redirect():
     import contextlib
     return contextlib.redirect_stdout(io.StringIO())
+
+
+class EffectsTest(unittest.TestCase):
+    def test_windows_and_judge(self):
+        import effects
+        today = dt.date(2026, 12, 20)
+        self.assertIsNone(effects.windows("2026-12-15T01:00:00Z", today), "7일이 안 되면 안 잼")
+        w = effects.windows("2026-12-05T01:00:00Z", today)
+        self.assertEqual(w, ("2026-11-21", "2026-12-04", "2026-12-06", "2026-12-19", 14))
+        s = run.settings(_parse(["sync"]))
+        s.margin, s.vat = 40.0, False
+        # 이익 모드: 예산 올린 뒤 매출이 광고비보다 덜 늘면 '나빠짐'
+        g, v = effects.judge("budget", {"cost": 100000, "sales": 400000, "clk": 300}, {"cost": 120000, "sales": 410000, "clk": 330}, s, True)
+        self.assertEqual(v, "나빠짐")
+        self.assertLess(g, 0)
+        g, v = effects.judge("pause", {"cost": 50000, "sales": 0, "clk": 100}, {"cost": 0, "sales": 0, "clk": 0}, s, True)
+        self.assertEqual((g, v), (50000, "좋아짐"))
+        # 구매가 안 잡히는 계정: 예산은 클릭당 광고비로
+        g, v = effects.judge("budget", {"cost": 100000, "sales": 0, "clk": 1000}, {"cost": 120000, "sales": 0, "clk": 1000}, s, False)
+        self.assertEqual(v, "나빠짐")
+        self.assertEqual(effects.judge("budget", {"cost": 100000, "sales": 0, "clk": 1000}, {"cost": 120000, "sales": 0, "clk": 1150}, s, False)[1], "비슷")
+
+    def test_sync_adds_effects_from_site_actions(self):
+        import effects
+        calls = []
+
+        class Api:
+            def object_window(self, obj, since, until, basis="click"):
+                calls.append((obj, since, until))
+                return {"cost": 90000.0, "sales": 400000.0, "clk": 300.0} if since < "2026-12-05" else {"cost": 108000.0, "sales": 380000.0, "clk": 320.0}
+
+        class Dash:
+            def actions(self, acct):
+                return [{"id": 7, "objId": "23850011", "kind": "budget", "level": "adset", "name": "세트", "before": 10000, "after": 12000, "doneAt": "2026-12-05T01:00:00Z"},
+                        {"id": 8, "objId": "23850012", "kind": "pause", "level": "ad", "name": "새것", "before": "ACTIVE", "after": "PAUSED", "doneAt": "2026-12-18T01:00:00Z"}]
+        rep = {"mode": "profit"}
+        a = _parse(["sync"])
+        with contextlib_redirect():
+            run.add_effects(Api(), Dash(), "1234567", rep, a, today=dt.date(2026, 12, 20))
+        self.assertEqual(len(rep["effects"]), 1, "7일 안 된 변경은 아직 안 잼")
+        e = rep["effects"][0]
+        self.assertEqual((e["actionId"], e["from"], e["to"], e["days"], e["verdict"]), (7, 10000, 12000, 14, "나빠짐"))
+        self.assertEqual(calls[0], ("23850011", "2026-11-21", "2026-12-04"))
+        self.assertEqual(rep["effectsSummary"]["worse"], 1)
+        # 홈페이지가 기록을 못 주면 조용히 건너뜀
+        class Bad:
+            def actions(self, acct):
+                raise RuntimeError("x")
+        r2 = {"mode": "profit"}
+        run.add_effects(Api(), Bad(), "1", r2, a, today=dt.date(2026, 12, 20))
+        self.assertNotIn("effects", r2)
+        self.assertTrue(effects.MAX_DAYS == 14)
+
+    def test_dashboard_actions_path(self):
+        calls = []
+
+        class R:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+            def read(self):
+                return b'{"actions": [{"id": 1}]}'
+
+        def opener(req, timeout=60):
+            calls.append((req.get_method(), req.full_url))
+            return R()
+        d = run.Dashboard("https://site.example/", "tk", opener=opener)
+        self.assertEqual(d.actions("act_1234567"), [{"id": 1}])
+        self.assertEqual(calls[0], ("GET", "https://site.example/ads/api/meta/actions/1234567"))
