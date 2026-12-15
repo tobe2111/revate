@@ -132,7 +132,23 @@ def settings_of(a: dict | None, args=None) -> Settings:
     return Settings.from_dict(d)
 
 
-def build(api: GoogleAds, cid: str, s: Settings, today: dt.date, brand_terms=None, actions=None, past=None, margin_rules=None) -> dict:
+SETUP_DAYS = 3        # 세팅안을 요청한 뒤 이만큼은 매일 새로 만듦 (그 뒤엔 캠페인이 없는 계정만)
+
+
+def setup_due(brief, camps: list[dict], today: dt.date) -> bool:
+    """세팅안을 만들 때인지: 업종이 적혀 있고, 요청한 지 며칠 안 됐거나 돌고 있는 캠페인이 없을 때."""
+    if not isinstance(brief, dict) or not str(brief.get("business", "")).strip():
+        return False
+    if not any(c.get("cost", 0) > 0 or c.get("status") == "ENABLED" for c in camps):
+        return True
+    try:
+        at = dt.date.fromisoformat(str(brief.get("at", ""))[:10])
+    except ValueError:
+        return False
+    return (today - at).days <= SETUP_DAYS
+
+
+def build(api: GoogleAds, cid: str, s: Settings, today: dt.date, brand_terms=None, actions=None, past=None, margin_rules=None, setup=None) -> dict:
     since, until = periods(today)
     a, b = since.isoformat(), until.isoformat()
     info = api.account(cid)
@@ -169,6 +185,15 @@ def build(api: GoogleAds, cid: str, s: Settings, today: dt.date, brand_terms=Non
         summary(f"⚠️ 광고 문구별 성과를 읽지 못해 문구 제안은 건너뜁니다 ({e.code})")
     rep = analyze(camps, kws, terms, daily, s, since=a, until=b, days=PERIOD_DAYS, account=info, history=history, weekdays=weekdays, devices=devices, ads=ads, effects=past, hours=hours, margin_rules=margin_rules,
                   purchase=purchase, brand_terms=brand_terms, actions=actions, today=today)
+    if setup_due(setup, camps, today):
+        try:
+            from setup_google import build_setup
+            plan = build_setup(api, cid, setup, {k["text"].replace(" ", "").lower() for k in kws})
+            if plan:
+                rep["setupPlan"] = plan
+        except GoogleAdsError as e:     # 키워드 도구는 '기본 접근' 이상 개발자 토큰이 있어야 함
+            rep.setdefault("diagnostics", []).append(f"세팅안 실패: {e.code}")
+            summary(f"⚠️ 세팅안을 만들지 못했습니다 ({e.code}) → {e.hint}")
     return finish(rep)
 
 
@@ -230,6 +255,8 @@ def demo_report(args) -> dict:
                   since=g["since"], until=g["until"], days=g["days"], account=g["account"], purchase=g["purchase"], weekdays=g["weekdays"], devices=g["devices"], ads=g["ads"], hours=g["hours"])
     rep["effects"] = demo_data.effects(dt.date.today())
     rep["effectsSummary"] = effects.summarize(rep["effects"])
+    from setup_google import build_setup
+    rep["setupPlan"] = build_setup(demo_data.SetupIdeas(), "0", demo_data.SETUP_BRIEF)
     return finish(rep)
 
 
@@ -411,6 +438,7 @@ def cmd_sync(args) -> int:
                 summary(f"⚠️ 바꾼 기록을 받지 못해 쉬는 기간 없이 제안합니다 ({type(e).__name__})")
             eff = measure_effects(api, acts, cid, s)       # 먼저 재서, 자주 나빠진 종류는 이번 제안에서 폭을 줄임
             rep = build(api, cid, s, dt.date.today(), brand_terms=(a.get("settings") or {}).get("brandTerms"), actions=acts, past=eff,
+                        setup=(a.get("settings") or {}).get("setup"),
                         margin_rules=(a.get("settings") or {}).get("marginRules"))
             add_effects(rep, eff)
             res = dash.put_report(cid, rep)

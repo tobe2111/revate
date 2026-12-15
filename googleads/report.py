@@ -101,6 +101,19 @@ def _table(rows: list[dict], label: str, sub_key: str) -> str:
             f"<th>실제 ROAS</th><th>실제 이익</th><th>판정</th></tr></thead><tbody>{body}</tbody></table>")
 
 
+def _setup(rep: dict) -> str:
+    """처음 세팅안 (새 업체 · 다시 짜기): 광고그룹 · 키워드 · 시작 입찰가 · 광고 문구."""
+    p = rep.get("setupPlan") or {}
+    if not p.get("groups"):
+        return f"<p class=sub>{_e(p.get('note', ''))}</p>" if p else ""
+    out = [f"<p class=sub>키워드 {p.get('keywordCount', 0)}개 · 예상 하루 광고비 {p.get('estDaily', 0):,}원 · 하루 예산 {p.get('budget', 0):,}원. {_e(p.get('note', ''))}</p>"]
+    for g in p["groups"]:
+        kws = ", ".join(f"{_e(k['keyword'])}({k['bid']:,}원)" for k in g["keywords"][:30])
+        out.append(f"<div class=card><b>{_e(g['name'])}</b> · 키워드 {len(g['keywords'])}개 · 예상 하루 {g['estDaily']:,}원<br>{kws}"
+                   f"<br><small>제목: {_e(' / '.join(g['headlines']))}<br>설명: {_e(' / '.join(g['descriptions']))}</small></div>")
+    return "".join(out)
+
+
 def _proposals(rep: dict) -> str:
     if not rep["proposals"]:
         return "<p class=sub>이번에는 바꿀 것을 제안하지 않습니다.</p>"
@@ -143,6 +156,7 @@ th,td{{padding:9px 8px;border-bottom:1px solid #f1f5f9;text-align:left;vertical-
 {demo}<div class=kpis>{kpi_html}</div>
 <h2>{'AI 코멘트' if ai_used else '요약'}</h2><div class=card>{comment}</div>
 <h2>꼭 볼 것</h2><ul>{ins or '<li>특별한 알림이 없습니다.</li>'}</ul>
+{'<h2>처음 세팅안</h2>' + _setup(rep) if rep.get('setupPlan') else ''}
 <h2>승인 대기 제안 ({len(rep['proposals'])}건)</h2><div class=scroll>{_proposals(rep)}</div>
 <h2>캠페인</h2><div class=scroll>{_table(rep['campaigns'], '캠페인', 'biddingKo')}</div>
 <h2>키워드</h2><div class=scroll>{_table(rep['keywords'], '키워드', 'campaign')}</div>

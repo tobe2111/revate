@@ -157,6 +157,19 @@ class ApiTest(unittest.TestCase):
         self.assertEqual(calls[1].get_header("Developer-token"), "dev")
         self.assertEqual(json.loads(calls[2].data)["pageToken"], "p2")
 
+    def test_keyword_ideas_request(self):
+        calls = []
+        responses = [{"access_token": "at"}, {"results": [{"text": "강남 치과", "keywordIdeaMetrics": {
+            "avgMonthlySearches": "9000", "competition": "HIGH", "lowTopOfPageBidMicros": "1200000000", "highTopOfPageBidMicros": "5200000000"}}]}]
+        api = gapi.GoogleAds("dev", "cid", "sec", "ref", opener=self.opener(responses, calls))
+        rows = api.keyword_ideas("123-456-7890", ["치과", "강남 치과"], "https://ex.com")
+        self.assertEqual(rows, [{"keyword": "강남 치과", "monthly": 9000, "comp": "HIGH", "low": 1200.0, "high": 5200.0}])
+        self.assertIn("/customers/1234567890:generateKeywordIdeas", calls[1].full_url)
+        body = json.loads(calls[1].data)
+        self.assertEqual(body["keywordAndUrlSeed"], {"url": "https://ex.com", "keywords": ["치과", "강남 치과"]})
+        self.assertEqual(body["language"], "languageConstants/1012")
+        self.assertEqual(body["geoTargetConstants"], ["geoTargetConstants/2410"])
+
     def test_error_hint(self):
         body = json.dumps({"error": {"code": 403, "message": "x", "details": [{"errors": [{"errorCode": {"authorizationError": "DEVELOPER_TOKEN_NOT_APPROVED"}, "message": "m"}]}]}}).encode()
         err = urllib.error.HTTPError("u", 403, "x", {}, io.BytesIO(body))
@@ -627,3 +640,82 @@ class DryRunTest(unittest.TestCase):
         rep = ga.analyze(g["campaigns"], g["keywords"], g["terms"], g["daily"], s, days=28, purchase=g["purchase"],
                          effects=[{"op": "negative", "verdict": "나빠짐"}] * 3)
         self.assertFalse([p for p in rep["proposals"] if p.get("auto")])
+
+
+gsetup = _load("g_setup", "setup_google.py")
+
+
+class FakeIdeas:
+    def __init__(self, rows):
+        self.rows, self.calls = rows, []
+
+    def keyword_ideas(self, cid, seeds, url=""):
+        self.calls.append((cid, list(seeds), url))
+        return self.rows
+
+
+IDEAS = [
+    {"keyword": "강남 치과", "monthly": 9000, "comp": "HIGH", "low": 1200, "high": 5200},
+    {"keyword": "강남역 치과", "monthly": 3000, "comp": "HIGH", "low": 900, "high": 3900},
+    {"keyword": "치과 임플란트", "monthly": 20000, "comp": "HIGH", "low": 2000, "high": 9000},
+    {"keyword": "치과 추천", "monthly": 4000, "comp": "MEDIUM", "low": 0, "high": 0},
+    {"keyword": "치과", "monthly": 50000, "comp": "HIGH", "low": 800, "high": 3000},
+    {"keyword": "강아지 미용", "monthly": 8000, "comp": "LOW", "low": 300, "high": 900},     # 업종 · 지역 낱말 없음
+    {"keyword": "치과 야간진료", "monthly": 5, "comp": "LOW", "low": 300, "high": 900},     # 검색수 적음
+]
+
+
+class SetupTest(unittest.TestCase):
+    def test_width_counts_korean_as_two(self):
+        self.assertEqual(gsetup.width("abc"), 3)
+        self.assertEqual(gsetup.width("치과"), 4)
+        self.assertEqual(gsetup.fit("가" * 20, 30), "가" * 15)
+        self.assertEqual(gsetup.fit("  강남   치과 ", 30), "강남 치과")
+
+    def test_build_setup_without_ai(self):
+        api = FakeIdeas(IDEAS)
+        plan = gsetup.build_setup(api, "123", {"business": "치과", "region": "강남", "url": "https://ex.com"}, existing={"치과"})
+        self.assertEqual(api.calls[0][1][:2], ["치과", "강남 치과"])
+        self.assertEqual(api.calls[0][2], "https://ex.com")
+        names = [k["keyword"] for g in plan["groups"] for k in g["keywords"]]
+        self.assertNotIn("치과", names)                      # 이미 계정에 있음
+        self.assertNotIn("강아지 미용", names)
+        self.assertNotIn("치과 야간진료", names)
+        self.assertEqual(plan["groups"][0]["name"], "지역 키워드")
+        self.assertEqual([k["keyword"] for k in plan["groups"][0]["keywords"]], ["강남 치과", "강남역 치과"])
+        for g in plan["groups"]:
+            self.assertGreaterEqual(len(g["headlines"]), 3)
+            self.assertGreaterEqual(len(g["descriptions"]), 2)
+            self.assertTrue(all(gsetup.width(h) <= 30 for h in g["headlines"]))
+            self.assertTrue(all(gsetup.width(d) <= 90 for d in g["descriptions"]))
+            self.assertEqual(len(set(g["headlines"])), len(g["headlines"]))
+        k = plan["groups"][0]["keywords"][0]
+        self.assertEqual(k["bid"], 2200)                    # 1200 + (5200-1200)*0.25
+        no_bid = next(k for g in plan["groups"] for k in g["keywords"] if k["keyword"] == "치과 추천")
+        self.assertEqual(no_bid["bid"], gsetup.DEFAULT_BID)
+        self.assertGreater(plan["estDaily"], 0)
+        self.assertNotIn("—", json.dumps(plan, ensure_ascii=False))
+
+    def test_budget_lowers_bids_and_local_less(self):
+        full = gsetup.build_setup(FakeIdeas([dict(x) for x in IDEAS]), "1", {"business": "치과", "region": "강남", "url": "u"})
+        cut = gsetup.build_setup(FakeIdeas([dict(x) for x in IDEAS]), "1", {"business": "치과", "region": "강남", "url": "u", "budget": 30000})
+        self.assertLess(cut["estDaily"], full["estDaily"])
+        self.assertEqual(cut["budget"], 30000)
+        bid = lambda p, w: next(k["bid"] for g in p["groups"] for k in g["keywords"] if k["keyword"] == w)
+        self.assertGreater(bid(cut, "강남 치과") / bid(full, "강남 치과"), bid(cut, "치과 임플란트") / bid(full, "치과 임플란트"))
+
+    def test_no_url_and_no_keywords(self):
+        p = gsetup.build_setup(FakeIdeas(IDEAS), "1", {"business": "치과", "region": "강남"})
+        self.assertIn("홈페이지 주소가 없어", p["note"])
+        self.assertEqual(gsetup.build_setup(FakeIdeas([]), "1", {"business": "치과"})["groups"], [])
+        self.assertIsNone(gsetup.build_setup(FakeIdeas(IDEAS), "1", {"business": " "}))
+
+    def test_setup_due(self):
+        run = _load("g_run_setup", "run.py")
+        today = dt.date(2026, 12, 15)
+        live = [{"cost": 100, "status": "ENABLED"}]
+        self.assertFalse(run.setup_due(None, [], today))
+        self.assertFalse(run.setup_due({"business": ""}, [], today))
+        self.assertTrue(run.setup_due({"business": "치과"}, [], today))                         # 캠페인 없는 새 계정
+        self.assertTrue(run.setup_due({"business": "치과", "at": "2026-12-13"}, live, today))   # 다시 짜기, 요청 직후
+        self.assertFalse(run.setup_due({"business": "치과", "at": "2026-12-01"}, live, today))

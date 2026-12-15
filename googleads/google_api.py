@@ -318,6 +318,27 @@ class GoogleAds:
             a["sales"] += num(m.get("conversionsValue"))
         return list(out.values())
 
+    def keyword_ideas(self, cid: str, seeds: list[str], url: str = "") -> list[dict]:
+        """구글 키워드 도구: 씨앗 낱말(과 홈페이지)로 연관 키워드 · 월간 검색수 · 1페이지 상단 입찰가(낮음~높음).
+        한국 · 한국어 · 구글 검색 기준. 각 줄: {keyword, monthly, comp, low, high}"""
+        body = {"language": "languageConstants/1012", "geoTargetConstants": ["geoTargetConstants/2410"],
+                "keywordPlanNetwork": "GOOGLE_SEARCH", "includeAdultKeywords": False, "pageSize": 1000}
+        seeds = [x for x in seeds if x][:20]
+        if url and seeds:
+            body["keywordAndUrlSeed"] = {"url": url, "keywords": seeds}
+        elif url:
+            body["urlSeed"] = {"url": url}
+        else:
+            body["keywordSeed"] = {"keywords": seeds}
+        res = self.call("POST", f"customers/{digits(cid)}:generateKeywordIdeas", body)
+        out = []
+        for r in res.get("results", []) or []:
+            m = r.get("keywordIdeaMetrics") or {}
+            out.append({"keyword": str(r.get("text", "")), "monthly": int(num(m.get("avgMonthlySearches"))),
+                        "comp": str(m.get("competition", "")),
+                        "low": micros(m.get("lowTopOfPageBidMicros")), "high": micros(m.get("highTopOfPageBidMicros"))})
+        return out
+
     def daily(self, cid: str, since: str, until: str) -> list[dict]:
         rows = self.search(cid, f"""
             SELECT segments.date, metrics.cost_micros, metrics.clicks, metrics.conversions, metrics.conversions_value
