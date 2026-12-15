@@ -8,6 +8,9 @@
   python metaads/run.py undo --log 파일         적용한 것을 그대로 되돌리기
   python metaads/run.py sandbox-test --account 샌드박스번호   연습용 계정에서 적용 · 되돌리기 시험
   python metaads/run.py warmup                앱 검수용 읽기 호출 550회 (바꾸는 것 없음)
+  python metaads/run.py sync                  홈페이지(운영사 콘솔 → 메타 광고)에 등록된 계정마다 분석해 리포트 · 적용 목록을 올림
+                                              (바꾸는 것 없음, 사람이 홈페이지에서 미리보기 → 적용)
+  python metaads/run.py demo --push           가상 리포트를 홈페이지에 올려 승인 화면 미리 보기
 
 공통 옵션: --margin 30 (순마진 %) --lead-value 0 (상담 신청 1건 가치, 원) --organic 0 (광고 없이도 샀을 구매 %) --no-vat --basis click|all --out 폴더
 환경 변수: META_ACCESS_TOKEN, META_AD_ACCOUNT_ID(=--account), META_APP_SECRET(선택)
@@ -23,6 +26,8 @@ import json
 import os
 import sys
 import time
+import urllib.error
+import urllib.request
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -72,10 +77,155 @@ def save(rep: dict, out: Path) -> tuple[Path, bool]:
     return page, bool(text)
 
 
+class Dashboard:
+    """유어팀 홈페이지의 광고 연동 API (/ads/api/meta/…). googleads 와 같은 연동 키(DASHBOARD_TOKEN)."""
+
+    def __init__(self, url: str, token: str, opener=None):
+        self.url, self.token = url.rstrip("/"), token
+        self._open = opener or urllib.request.urlopen
+
+    @classmethod
+    def from_env(cls) -> "Dashboard | None":
+        url, token = os.environ.get("DASHBOARD_URL", "").strip(), os.environ.get("DASHBOARD_TOKEN", "").strip()
+        return cls(url, token) if url and token else None
+
+    def call(self, method: str, path: str, body=None):
+        data = json.dumps(body, ensure_ascii=False).encode() if body is not None else None
+        req = urllib.request.Request(self.url + path, data=data, method=method, headers={
+            "Authorization": f"Bearer {self.token}", "Content-Type": "application/json", "User-Agent": "ads-report-bot"})
+        for attempt in range(3):
+            try:
+                with self._open(req, timeout=60) as r:
+                    raw = r.read().decode()
+                    return json.loads(raw) if raw else None
+            except urllib.error.HTTPError as e:
+                if e.code >= 500 and attempt < 2:
+                    time.sleep(3)
+                    continue
+                raise RuntimeError(f"홈페이지 {method} → HTTP {e.code}" + (" (연동 키를 확인하세요)" if e.code == 401 else "")) from None
+            except urllib.error.URLError:
+                if attempt < 2:
+                    time.sleep(3)
+                    continue
+                raise
+
+    def accounts(self) -> list[dict]:
+        return (self.call("GET", "/ads/api/meta/accounts") or {}).get("accounts", [])
+
+    def credentials(self) -> dict:
+        return self.call("GET", "/ads/api/meta/credentials") or {}
+
+    def put_report(self, acct_id: str, report: dict) -> dict:
+        return self.call("PUT", f"/ads/api/meta/reports/{acct_id.removeprefix('act_')}", report) or {}
+
+
+def meta_from(dash: "Dashboard | None") -> "MetaAds | None":
+    """GitHub Secret 에 토큰이 있으면 그것, 없으면 홈페이지 운영사 콘솔 '열쇠 칸'의 값."""
+    env = {k: os.environ.get(k, "") for k in ("META_ACCESS_TOKEN", "META_APP_SECRET")}
+    if not env["META_ACCESS_TOKEN"].strip() and dash:
+        try:
+            got = dash.credentials()
+            for k in env:
+                if not env[k].strip() and got.get(k):
+                    env[k] = str(got[k])
+        except Exception as e:      # noqa: BLE001
+            summary(f"⚠️ 홈페이지에서 메타 토큰을 받지 못했습니다 ({type(e).__name__})")
+    return MetaAds.from_env(env) if env["META_ACCESS_TOKEN"].strip() else None
+
+
+def args_for(base, s: dict):
+    """홈페이지 계정 설정(settingsOut)을 분석 옵션으로."""
+    a = argparse.Namespace(**vars(base))
+    a.margin = float(s.get("margin", a.margin))
+    a.organic = float(s.get("organic", a.organic))
+    a.min_clicks = int(s.get("minClicks", a.min_clicks))
+    a.lead_value = float(s.get("leadValue", a.lead_value))
+    a.no_vat = not s.get("vat", True)
+    a.basis = "all" if s.get("basis") == "all" else "click"
+    return a
+
+
+def finish(rep: dict) -> dict:
+    text = ai_comment(rep)
+    rep["comment"] = text.splitlines() if text else rule_comment(rep)
+    rep["aiComment"] = bool(text)
+    rep["generatedAt"] = dt.datetime.now(dt.timezone.utc).isoformat()
+    return rep
+
+
+def cmd_sync(args) -> int:
+    dash = Dashboard.from_env()
+    if not dash:
+        summary("❌ DASHBOARD_URL · DASHBOARD_TOKEN 이 없습니다. GitHub → Settings → Secrets 에 넣어 주세요.")
+        return 1
+    try:
+        accounts = [a for a in dash.accounts() if a.get("managed", True)]
+    except Exception as e:     # noqa: BLE001
+        summary(f"❌ 홈페이지에서 메타 계정 목록을 받지 못했습니다: {e}")
+        return 1
+    if not accounts:
+        summary("ℹ️ 홈페이지에 등록된 메타 광고 계정이 없습니다. 운영사 콘솔 → 메타 광고에서 계정을 추가하면 다음 실행부터 분석합니다.")
+        return 0
+    api = meta_from(dash)
+    if api is None:
+        summary("ℹ️ 메타 토큰이 아직 없어 건너뜁니다 (운영사 콘솔 → 설정 · 보안 → 열쇠 칸의 META_ACCESS_TOKEN)")
+        return 0
+    ok = failed = n_plan = 0
+    for a in accounts:
+        acct = str(a.get("accountId", ""))
+        try:
+            aa = args_for(args, a.get("settings") or {})
+            rep, info = fetch_report(api, acct, aa)
+            if rep is None:
+                summary("ℹ️ 최근 28일 성과가 없는 계정 1곳은 건너뜁니다" + ("" if CI else f" (act_{acct})"))
+                continue
+            rep["plan"] = make_plan(api, rep, info, aa)
+            res = dash.put_report(acct, finish(rep))
+            if not res.get("ok"):
+                raise RuntimeError(res.get("error", "홈페이지가 리포트를 받지 않음"))
+            ok += 1
+            n_plan += int(res.get("plan", 0))
+            for al in rep.get("alerts", []):
+                summary(f"🚨 {al['title']}" + ("" if CI else f" (act_{acct})"))
+        except MetaAdsError as e:
+            failed += 1
+            summary(f"⚠️ 계정 1곳 실패 (코드 {e.code}) → {e.hint}" if CI else f"⚠️ act_{acct} 실패 (코드 {e.code}) → {e.hint}")
+        except Exception as e:     # noqa: BLE001
+            failed += 1
+            summary(f"⚠️ 계정 1곳 실패 ({type(e).__name__})" if CI else f"⚠️ act_{acct} 실패: {e}")
+    summary(f"✅ 메타 계정 {len(accounts)}곳 중 {ok}곳 분석 · 승인 대기 {n_plan}건" + (f" · 실패 {failed}곳" if failed else ""))
+    return 0 if ok or not failed else 1
+
+
+def demo_plan(rep: dict) -> list[dict]:
+    """가상 리포트용 적용 목록: 모든 광고세트 · 소재가 켜져 있고 하루 예산이 있다고 보고 계획을 짬."""
+    live = {}
+    for i, a in enumerate(rep["adsets"]):
+        live[a["id"]] = {"status": "ACTIVE", "effective_status": "ACTIVE", "daily_budget": str(30000 + 10000 * (i % 4))}
+    for a in rep["ads"]:
+        live[a["id"]] = {"status": "ACTIVE", "effective_status": "ACTIVE"}
+    return applier.build_plan(rep, live, cooldown_days=0)
+
+
 def cmd_demo(args) -> int:
     daily, recent, prior, acct = demo_data.generate(until=dt.date.today() - dt.timedelta(days=1))
     rep = analyze(daily, recent, prior, settings(args), basis=args.basis, account=acct)
     rep["pages"] = demo_data.PAGES
+    if args.push:
+        dash = Dashboard.from_env()
+        if not dash:
+            summary("❌ DASHBOARD_URL · DASHBOARD_TOKEN 이 없어 홈페이지에 올리지 못합니다.")
+            return 1
+        acc = [a for a in dash.accounts()]
+        if not acc:
+            summary("ℹ️ 홈페이지에 메타 계정이 없습니다. 운영사 콘솔 → 메타 광고에서 연습용 계정(아무 번호)을 하나 추가한 뒤 다시 실행하세요.")
+            return 1
+        rep["plan"] = demo_plan(rep)
+        rep["account"] = {**rep.get("account", {}), "demo": True}
+        res = dash.put_report(str(acc[0]["accountId"]), finish(rep))
+        summary("✅ 홈페이지에 가상 리포트를 올렸습니다. 운영사 콘솔 → 메타 광고에서 승인 화면을 볼 수 있습니다."
+                if res.get("ok") else f"❌ 올리기 실패: {res.get('error', '알 수 없음')}")
+        return 0 if res.get("ok") else 1
     page, ai_used = save(rep, Path(args.out))
     t = rep["totals"]
     summary(f"✅ 가상 데이터 리포트 완료: 소재 {len(rep['ads'])}개 · 광고세트 {len(rep['adsets'])}개 · "
@@ -410,7 +560,7 @@ def cmd_warmup(args) -> int:
 
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description="메타 광고 AI 리포트")
-    ap.add_argument("mode", choices=["demo", "check", "report", "plan", "apply", "undo", "sandbox-test", "warmup"])
+    ap.add_argument("mode", choices=["demo", "check", "report", "plan", "apply", "undo", "sandbox-test", "warmup", "sync"])
     ap.add_argument("--account", default="")
     ap.add_argument("--margin", type=float, default=30.0)
     ap.add_argument("--organic", type=float, default=0.0)
@@ -428,10 +578,11 @@ def main(argv=None) -> int:
     ap.add_argument("--keep", action="store_true", help="sandbox-test: 시험 뒤 되돌리지 않음")
     ap.add_argument("--calls", type=int, default=550, help="warmup: 읽기 호출 횟수")
     ap.add_argument("--interval", type=float, default=5.5, help="warmup: 호출 사이 초")
+    ap.add_argument("--push", action="store_true", help="demo: 가상 리포트를 홈페이지(운영사 콘솔 → 메타 광고)에 올림")
     args = ap.parse_args(argv)
     return {"demo": cmd_demo, "check": cmd_check, "report": cmd_report, "plan": cmd_plan,
             "apply": lambda a: cmd_plan(a, do_apply=True), "undo": cmd_undo,
-            "sandbox-test": cmd_sandbox_test, "warmup": cmd_warmup}[args.mode](args)
+            "sandbox-test": cmd_sandbox_test, "warmup": cmd_warmup, "sync": cmd_sync}[args.mode](args)
 
 
 if __name__ == "__main__":

@@ -469,3 +469,106 @@ class ApplyTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class SyncTest(unittest.TestCase):
+    """홈페이지에 등록된 계정마다 분석 → 적용 목록(plan)까지 만들어 홈페이지로 올림 (바꾸지 않음)."""
+
+    def test_args_for_uses_site_settings(self):
+        a = run.args_for(_parse(["sync"]), {"margin": 45, "organic": 10, "minClicks": 50, "vat": False, "leadValue": 30000, "basis": "all"})
+        self.assertEqual((a.margin, a.organic, a.min_clicks, a.no_vat, a.lead_value, a.basis), (45.0, 10.0, 50, True, 30000.0, "all"))
+        self.assertEqual(run.args_for(_parse(["sync"]), {}).basis, "click")
+
+    def test_sync_puts_report_with_plan(self):
+        puts = []
+        daily, recent, prior, acct = demo.generate(until=dt.date.today() - dt.timedelta(days=1))
+
+        class Dash:
+            def accounts(self):
+                return [{"accountId": "1234567", "managed": True, "settings": {"margin": 40}}, {"accountId": "7654321", "managed": False}]
+
+            def credentials(self):
+                return {"META_ACCESS_TOKEN": "tok"}
+
+            def put_report(self, acct_id, rep):
+                puts.append((acct_id, rep))
+                return {"ok": True, "plan": sum(1 for x in rep["plan"] if not x["skip"])}
+
+        def fake_fetch(api, acct_id, a):
+            self.assertEqual(a.margin, 40.0)
+            return run.analyze(daily, recent, prior, run.settings(a), basis=a.basis, account=acct), {"id": "act_1234567", "currency": "KRW"}
+
+        with mock.patch.object(run.Dashboard, "from_env", return_value=Dash()), \
+             mock.patch.object(run, "fetch_report", side_effect=fake_fetch), \
+             mock.patch.object(run, "make_plan", side_effect=lambda api, rep, info, a: run.demo_plan(rep)), \
+             mock.patch.object(run, "ai_comment", return_value=""), \
+             mock.patch.dict(os.environ, {"META_ACCESS_TOKEN": ""}), \
+             contextlib_redirect():
+            self.assertEqual(run.cmd_sync(_parse(["sync"])), 0)
+        self.assertEqual([p[0] for p in puts], ["1234567"], "분석 꺼진 계정은 건너뜀")
+        rep = puts[0][1]
+        self.assertEqual(rep["channel"], "meta")
+        self.assertTrue(rep["plan"])
+        self.assertTrue(rep["comment"])
+        self.assertIn("generatedAt", rep)
+        for x in rep["plan"]:
+            if not x["skip"] and x["kind"] == "budget":
+                self.assertLessEqual(abs(x["after"]["daily_budget"] - x["before"]["daily_budget"]), x["before"]["daily_budget"] * 0.21)
+
+    def test_sync_without_dashboard_or_token(self):
+        with mock.patch.object(run.Dashboard, "from_env", return_value=None), contextlib_redirect():
+            self.assertEqual(run.cmd_sync(_parse(["sync"])), 1)
+
+        class Dash:
+            def accounts(self):
+                return [{"accountId": "1234567"}]
+
+            def credentials(self):
+                return {}
+        with mock.patch.object(run.Dashboard, "from_env", return_value=Dash()), mock.patch.dict(os.environ, {"META_ACCESS_TOKEN": ""}), contextlib_redirect():
+            self.assertEqual(run.cmd_sync(_parse(["sync"])), 0)
+
+    def test_dashboard_paths(self):
+        calls = []
+
+        class R:
+            def __init__(self, body):
+                self.body = body
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+            def read(self):
+                return self.body
+
+        def opener(req, timeout=60):
+            calls.append((req.get_method(), req.full_url, req.get_header("Authorization")))
+            return R(b'{"ok": true, "accounts": []}')
+        d = run.Dashboard("https://site.example/", "tk", opener=opener)
+        d.accounts()
+        d.put_report("act_1234567", {"channel": "meta"})
+        self.assertEqual(calls[0][:2], ("GET", "https://site.example/ads/api/meta/accounts"))
+        self.assertEqual(calls[1][:2], ("PUT", "https://site.example/ads/api/meta/reports/1234567"))
+        self.assertEqual(calls[1][2], "Bearer tk")
+
+
+def _parse(argv):
+    """run.main 의 인자 해석만 (실행하지 않음)."""
+    with mock.patch.dict(run.main.__globals__, {}):
+        captured = {}
+
+        def grab(a):
+            captured["a"] = a
+            return 0
+        fns = {k: grab for k in ("cmd_demo", "cmd_check", "cmd_report", "cmd_plan", "cmd_undo", "cmd_sandbox_test", "cmd_warmup", "cmd_sync")}
+        with mock.patch.multiple(run, **fns):
+            run.main(argv)
+        return captured["a"]
+
+
+def contextlib_redirect():
+    import contextlib
+    return contextlib.redirect_stdout(io.StringIO())
