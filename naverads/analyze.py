@@ -288,6 +288,7 @@ EFF_POOL_HISTORY = False   # 실험: 클릭이 모자란 키워드는 그 앞 4�
                            # "auto" = 클릭이 모자란 키워드가 광고비의 EFF_POOL_SHARE 이상인 계정에서만
 EFF_POOL_SHARE = 0.5
 EFF_DOWN_MIN_CLICKS = 20   # 효율 모드 '감액'만 클릭 20번부터 (증액 · 유지는 min_clicks 그대로, 시뮬레이션 120개로 채택 2026-12-15, SIMULATION.md)
+EFF_GROUP_POOL = 3   # 채택(시뮬레이션 120개, 2026-12-15): 클릭 모자란 키워드를 같은 광고그룹끼리 묶어 판단 (묶음 클릭이 min_clicks 넘고 비싸면 묶음 전체 감액). 값 = 묶음에 넣을 키워드의 최소 클릭
 EFF_MIN_CLICKS = None   # 효율 모드에서 판단에 필요한 최소 클릭 (None = 고객 설정 min_clicks 그대로, 기본 30)
 EFF_TOP_RANK = 1.5    # 평균 순위가 이보다 위(숫자 작음)인데 클릭당 비용이 평균 넘으면 → 감액      # 시뮬레이션(전환 추적 없는 시장 · 120개): 1.5배보다 2배가 두 시장 모두 조금 나음
 
@@ -323,6 +324,19 @@ def judge_efficiency(items: list[Item], s: Settings) -> None:
         gc, gi, gk = sum(J[id(x)][0] for x in xs), sum(J[id(x)][1] for x in xs), sum(J[id(x)][2] for x in xs)
         if len(xs) >= 3 and gc >= min_clk * 3:
             base[gid] = (gk / gc if gc else 0, gc / gi if gi else 0)
+    # 실험: 클릭 모자란 키워드 묶음 (광고그룹마다)
+    pooled_down: set[int] = set()
+    if EFF_GROUP_POOL:
+        thin_by: dict[str, list[Item]] = {}
+        for it in items:
+            c = J[id(it)][0]
+            if it.level == "keyword" and it.adgroup_id and it.cost > 0 and EFF_GROUP_POOL <= c < min_clk:
+                thin_by.setdefault(it.adgroup_id, []).append(it)
+        for gid, xs in thin_by.items():
+            pc, pi, pk = sum(J[id(x)][0] for x in xs), sum(J[id(x)][1] for x in xs), sum(J[id(x)][2] for x in xs)
+            a_cpc, a_ctr = base.get(gid, (acct_cpc, acct_ctr))
+            if len(xs) >= 2 and pc >= min_clk and a_cpc and pk / pc > a_cpc * EFF_DOWN_CPC and pi and pc / pi < a_ctr:
+                pooled_down |= {id(x) for x in xs}
     for it in items:
         avg_cpc, avg_ctr = base.get(it.adgroup_id, (acct_cpc, acct_ctr))
         jc, ji, jk = J[id(it)]
@@ -336,6 +350,9 @@ def judge_efficiency(items: list[Item], s: Settings) -> None:
         if thin_down and avg_cpc and cpc > avg_cpc * EFF_DOWN_CPC and ctr < avg_ctr:
             it.verdict = "감액"
             notes.append(f"클릭 {jc:.0f}번뿐이지만 클릭당 {round(cpc):,}원 (평균 {round(avg_cpc):,}원)인데 클릭률은 평균보다 낮음")
+        elif id(it) in pooled_down:
+            it.verdict = "감액"
+            notes.append("클릭이 적은 같은 광고그룹 키워드들을 묶어 보면 비싸게 사는데 덜 눌림")
         elif it.cost <= 0 or jc < min_clk:
             it.verdict = "판단 보류"
         elif avg_cpc and cpc > avg_cpc * EFF_DOWN_CPC and ctr < avg_ctr:

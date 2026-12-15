@@ -4973,6 +4973,27 @@ class EffDownThinTest(unittest.TestCase):
         self.assertEqual(few.verdict, "판단 보류")      # 15번은 너무 적음
 
 
+class EffGroupPoolTest(unittest.TestCase):
+    def test_thin_keywords_judged_together_by_adgroup(self):
+        # 하나씩은 클릭이 적어 판단 보류지만, 같은 광고그룹끼리 묶으면 30번이 넘고 비싸게 사는데 덜 눌림 → 묶음 전체 감액
+        from analyze import judge_efficiency, EFF_GROUP_POOL
+        s = Settings(min_clicks=30, margin=30)
+
+        def kw(i, clk, imp, cost, gid):
+            it = Item(id=f"nkw-{i}", name=f"k{i}", level="keyword", campaign="c", adgroup=gid, adgroup_id=gid)
+            it.clk, it.imp, it.cost, it.bid = clk, imp, cost, 500
+            return it
+        base = [kw(f"b{n}", 100, 2000, 50000, "grp-a") for n in range(3)]           # 계정 평균 클릭당 약 500원 · 클릭률 5%
+        dear = [kw(f"d{n}", 8, 400, 8000, "grp-d") for n in range(4)]               # 묶으면 32번 · 클릭당 1,000원 · 2%
+        cheap = [kw(f"c{n}", 8, 100, 2400, "grp-c") for n in range(4)]              # 싸고 잘 눌림
+        tiny = [kw("t1", 2, 100, 4000, "grp-t"), kw("t2", 2, 100, 4000, "grp-t")]   # 클릭 2번은 묶음에도 안 넣음
+        judge_efficiency(base + dear + cheap + tiny, s)
+        self.assertEqual(EFF_GROUP_POOL, 3)
+        self.assertEqual({k.verdict for k in dear}, {"감액"})
+        self.assertEqual({k.verdict for k in cheap}, {"판단 보류"})
+        self.assertEqual({k.verdict for k in tiny}, {"판단 보류"})
+
+
 class DashRedirectTest(unittest.TestCase):
     def test_follows_moved_site_with_same_method_only_to_ur_team(self):
         # 12-14 밤 홈페이지가 새 주소로 옮겨 옛 주소가 301 을 돌려주자, POST 가 GET 으로 바뀌어 405 로 리포트 · 감지가 멈춤
