@@ -36,7 +36,7 @@ sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(HERE.parent / "naverads"))
 
 from analyze import Settings                                    # noqa: E402
-from analyze_google import analyze                              # noqa: E402
+from analyze_google import analyze, conversion_check              # noqa: E402
 from google_api import GoogleAds, GoogleAdsError, dashed, digits  # noqa: E402
 import demo as demo_data                                        # noqa: E402
 import effects                                                  # noqa: E402
@@ -185,6 +185,12 @@ def build(api: GoogleAds, cid: str, s: Settings, today: dt.date, brand_terms=Non
         summary(f"⚠️ 광고 문구별 성과를 읽지 못해 문구 제안은 건너뜁니다 ({e.code})")
     rep = analyze(camps, kws, terms, daily, s, since=a, until=b, days=PERIOD_DAYS, account=info, history=history, weekdays=weekdays, devices=devices, ads=ads, effects=past, hours=hours, margin_rules=margin_rules,
                   purchase=purchase, brand_terms=brand_terms, actions=actions, today=today)
+    try:
+        conv = conversion_check(api.conversion_setup(cid))
+        if conv:
+            rep["conversionSetup"] = conv
+    except GoogleAdsError as e:
+        summary(f"⚠️ 전환 설정을 읽지 못해 구매 추적 점검은 건너뜁니다 ({e.code})")
     if setup_due(setup, camps, today):
         try:
             from setup_google import build_setup
@@ -257,6 +263,7 @@ def demo_report(args) -> dict:
     rep["effectsSummary"] = effects.summarize(rep["effects"])
     from setup_google import build_setup
     rep["setupPlan"] = build_setup(demo_data.SetupIdeas(), "0", demo_data.SETUP_BRIEF)
+    rep["conversionSetup"] = conversion_check(demo_data.CONVERSION_SETUP)
     return finish(rep)
 
 
@@ -295,6 +302,7 @@ def probes(api: GoogleAds, cid: str, since: str, until: str) -> list[tuple[str, 
         ("구매 전환만 (캠페인)", lambda: api.purchase_values(cid, since, until, "campaign")),
         ("구매 전환만 (키워드)", lambda: api.purchase_values(cid, since, until, "keyword")),
         ("구매 전환만 (검색어)", lambda: api.purchase_values(cid, since, until, "term")),
+        ("전환 설정 (구매 추적 점검)", lambda: api.conversion_setup(cid)),
         ("계정 합계 (효과 시장 보정)", lambda: effects._sum(api, cid, "customer", "", since, until, True)),
     ]
 

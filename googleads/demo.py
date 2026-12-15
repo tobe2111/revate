@@ -203,3 +203,11 @@ class SetupIdeas:
     """setup_google.build_setup 에 넣는 가짜 키워드 도구."""
     def keyword_ideas(self, cid, seeds, url=""):
         return [dict(x) for x in SETUP_IDEAS]
+
+
+# 구매 추적 점검 예시: 구매 전환은 있는데 GA4 쪽은 최근 30일 0건
+CONVERSION_SETUP = {"status": "CONVERSION_TRACKING_MANAGED_BY_SELF", "actions": [
+    {"id": "11", "name": "구매 완료 (홈페이지 태그)", "status": "ENABLED", "category": "PURCHASE", "type": "WEBPAGE", "primary": True, "recent": 42.0},
+    {"id": "12", "name": "GA4 purchase", "status": "ENABLED", "category": "PURCHASE", "type": "GOOGLE_ANALYTICS_4_PURCHASE", "primary": False, "recent": 0.0},
+    {"id": "13", "name": "상담 신청", "status": "ENABLED", "category": "SUBMIT_LEAD_FORM", "type": "WEBPAGE", "primary": False, "recent": 7.0},
+]}

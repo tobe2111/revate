@@ -339,6 +339,32 @@ class GoogleAds:
                         "low": micros(m.get("lowTopOfPageBidMicros")), "high": micros(m.get("highTopOfPageBidMicros"))})
         return out
 
+    def conversion_setup(self, cid: str) -> dict:
+        """구매 추적 점검표용: 계정의 전환 추적 상태 + 전환 액션 목록 (+ 최근 30일에 잡힌 수)."""
+        st = self.search(cid, "SELECT customer.conversion_tracking_setting.conversion_tracking_status FROM customer")
+        status = ((st[0].get("customer") or {}).get("conversionTrackingSetting") or {}).get("conversionTrackingStatus", "") if st else ""
+        rows = self.search(cid, """
+            SELECT conversion_action.id, conversion_action.name, conversion_action.status, conversion_action.category,
+                   conversion_action.type, conversion_action.primary_for_goal
+            FROM conversion_action WHERE conversion_action.status != 'REMOVED'""")
+        recent = {}
+        try:
+            for r in self.search(cid, """
+                SELECT segments.conversion_action, metrics.all_conversions
+                FROM customer WHERE segments.date DURING LAST_30_DAYS"""):
+                name = str((r.get("segments") or {}).get("conversionAction", ""))
+                recent[name.rsplit("/", 1)[-1]] = recent.get(name.rsplit("/", 1)[-1], 0.0) + num((r.get("metrics") or {}).get("allConversions"))
+        except GoogleAdsError:
+            recent = None
+        out = []
+        for r in rows:
+            c = r.get("conversionAction") or {}
+            cid_ = str(c.get("id", ""))
+            out.append({"id": cid_, "name": c.get("name", ""), "status": c.get("status", ""), "category": c.get("category", ""),
+                        "type": c.get("type", ""), "primary": bool(c.get("primaryForGoal")),
+                        "recent": None if recent is None else round(recent.get(cid_, 0.0), 1)})
+        return {"status": status, "actions": out}
+
     def daily(self, cid: str, since: str, until: str) -> list[dict]:
         rows = self.search(cid, f"""
             SELECT segments.date, metrics.cost_micros, metrics.clicks, metrics.conversions, metrics.conversions_value
