@@ -88,7 +88,15 @@ jobs:
     outputs:
       list: ${{ steps.n.outputs.list }}
       n: ${{ steps.n.outputs.n }}
+      early: ${{ steps.early.outputs.early }}
     steps:
+      # GitHub 예약은 몇 시간씩 늦게 돌 때가 많음. 12-16: 전날 09시 예약이 새벽 1시 38분에 돌아 그날 리포트를 새벽에 만들고,
+      # 8시 홈페이지 실행이 '이미 보냄'으로 건너뜀(어제 숫자가 다 들어오기 전 · 자동 운영도 새벽에). 예약 실행은 한국시간 7시 전이면 쉼
+      - id: early
+        if: github.event_name == 'schedule'
+        run: |
+          h=$(TZ=Asia/Seoul date +%-H)
+          if [ "$h" -lt 7 ]; then echo "early=true" >> "$GITHUB_OUTPUT"; echo "한국시간 ${h}시, 늦게 도착한 예약 실행이라 쉼 (8시 실행이 맡음)" >> "$GITHUB_STEP_SUMMARY"; fi
       - id: n
         env:
           DASHBOARD_URL: ${{ secrets.DASHBOARD_URL }}
@@ -104,7 +112,7 @@ jobs:
   report:
     needs: plan
     # 묶음 수 정하기가 실패해도 아침 실행은 4묶음으로 돎 (조용히 건너뛰지 않게)
-    if: ${{ !cancelled() && github.repository == 'tobe2111/revate' && (github.event_name == 'schedule' || inputs.mode != 'check') }}
+    if: ${{ !cancelled() && github.repository == 'tobe2111/revate' && (github.event_name == 'schedule' || inputs.mode != 'check') && needs.plan.outputs.early != 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 180
     strategy:
@@ -241,7 +249,7 @@ jobs:
   # 묶음들이 다 끝나면 대표님께 결과 메일 한 통 + 예약 유지
   finish:
     needs: [plan, report]
-    if: always() && github.repository == 'tobe2111/revate' && (github.event_name == 'schedule' || inputs.mode != 'check')
+    if: always() && github.repository == 'tobe2111/revate' && (github.event_name == 'schedule' || inputs.mode != 'check') && needs.plan.outputs.early != 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     env:
