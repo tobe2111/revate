@@ -113,3 +113,12 @@ python -m unittest metaads/test_metaads.py               # 메타 접속 없이 
 | `report.py` | AI 코멘트(없으면 기본 요약)와 웹페이지 |
 | `apply.py` | 제안 → 적용 계획 · 안전장치 · 적용 · 되돌리기 |
 | `run.py` | 실행 (demo / check / report / plan / apply / undo / sandbox-test) |
+
+## 홈페이지 승인 화면 (운영사 콘솔 → 메타 광고)
+
+1. 운영사 콘솔 → 설정 · 보안 → 열쇠 칸에 `META_ACCESS_TOKEN`(시스템 사용자 토큰, ads_read · ads_management)과 `META_APP_SECRET`을 넣습니다. GitHub Secret 에 이미 있으면 그 값을 먼저 씁니다.
+2. 운영사 콘솔 → 메타 광고 → 메타 계정 추가: 광고 계정 번호와 마진율을 넣습니다.
+3. 매일 아침 7시 50분 `sync` 가 계정마다 분석해 리포트와 '적용하면 바뀔 것'을 홈페이지에 올립니다. 광고는 바꾸지 않습니다.
+4. 홈페이지에서 한 줄씩 미리보기 → 적용, 바꾼 기록에서 30일 안에 되돌리기.
+
+연습: Actions → 메타 광고 AI 리포트 → Run workflow → `demo-push` (홈페이지에 메타 계정이 하나 있어야 합니다).
