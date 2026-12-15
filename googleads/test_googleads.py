@@ -761,3 +761,71 @@ class ConversionCheckTest(unittest.TestCase):
         self.assertIn("문의", html)
         self.assertIn("GA4 구매", html)
         self.assertNotIn("\u2014", html)
+
+
+cg = _load("copy_google", "copy_google.py")
+grun = _load("g_run_copy", "run.py")
+
+
+class CopyTest(unittest.TestCase):
+    def ad(self, gid, aid, clk, imp, **k):
+        return {"campaignId": "1", "campaign": "캠", "adgroupId": gid, "adgroup": f"그룹{gid}", "adId": aid, "status": "ENABLED", "rsa": True,
+                "headlines": ["지금 제목"], "descriptions": ["지금 설명입니다."], "finalUrl": "https://ex.com/", "cost": clk * 100.0,
+                "imp": imp, "clk": clk, "conv": 0, "sales": 0, **k}
+
+    def ask(self, system, user, schema):
+        self.seen = json.loads(user)
+        return {"headlines": ["지금 제목", "새 제목 하나", "새 제목 둘", "새 제목 셋", "가" * 16, "느낌표!"],
+                "descriptions": ["새 설명 하나입니다.", "새 설명 둘입니다.", "지금 설명입니다."], "angle": "신뢰"}
+
+    def test_candidates(self):
+        ads = [self.ad("10", "1", 300, 3000),                                    # 문구 하나뿐 → 후보
+               self.ad("20", "2", 30, 3000), self.ad("20", "3", 30, 3000),      # 클릭률 1% (평균보다 많이 낮음) → 후보
+               self.ad("30", "4", 300, 3000), self.ad("30", "5", 300, 3000), self.ad("30", "6", 300, 3000),   # 이미 3개 → 빼기
+               self.ad("40", "7", 5, 200),                                      # 노출이 적음 → 빼기
+               self.ad("50", "8", 300, 3000, finalUrl="")]                      # 연결 페이지 없음 → 빼기
+        got = {c["adgroupId"]: c["why"] for c in cg.candidates(ads, [])}
+        self.assertEqual(set(got), {"10", "20"})
+        self.assertIn("하나뿐", got["10"])
+        self.assertIn("클릭률", got["20"])
+        # 끄자고 한 광고그룹은 3개여도 후보
+        got = cg.candidates(ads, [{"op": "ad_pause", "target": {"adgroupId": "30"}}])
+        self.assertIn("30", {c["adgroupId"] for c in got})
+        self.assertLessEqual(len(got), cg.COPY_MAX_GROUPS)
+
+    def test_suggest_filters_and_shape(self):
+        ads = [self.ad("10", "1", 300, 3000)]
+        kws = [{"adgroupId": "10", "status": "ENABLED", "text": "강남 치과", "clk": 100}]
+        terms = [{"adgroupId": "10", "term": "강남 치과 임플란트", "conv": 2, "sales": 100000}]
+        out = cg.suggest({"proposals": []}, ads, kws, terms, ask=self.ask)
+        self.assertEqual(len(out), 1)
+        p = out[0]
+        self.assertEqual((p["op"], p["id"], p["unit"]), ("add_ad", "addad:10", "text"))
+        t = p["target"]
+        self.assertEqual(t["headlines"], ["새 제목 하나", "새 제목 둘", "새 제목 셋"], "지금 문구 · 너무 긴 줄 · 느낌표는 버림 (자르지 않음)")
+        self.assertEqual(t["descriptions"], ["새 설명 하나입니다.", "새 설명 둘입니다."])
+        self.assertEqual(t["finalUrl"], "https://ex.com/")
+        self.assertIn("강남 치과", self.seen["키워드(클릭 많은 순)"])
+        self.assertIn("강남 치과 임플란트", self.seen["잘 팔린 검색어"])
+        self.assertNotIn("—", p["reason"])
+        # AI 가 없거나 줄이 모자라면 내지 않음
+        self.assertEqual(cg.suggest({"proposals": []}, ads, kws, terms, ask=lambda *a: None), [])
+        self.assertEqual(cg.suggest({"proposals": []}, ads, kws, terms, ask=lambda *a: {"headlines": ["하나"], "descriptions": ["둘", "셋"], "angle": ""}), [])
+
+    def test_add_copy_rests_recent_group(self):
+        ads = [self.ad("10", "1", 300, 3000)]
+        rep = {"proposals": []}
+        today = dt.date(2026, 12, 15)
+        with contextlib.redirect_stdout(io.StringIO()):
+            grun.add_copy(rep, ads, [], [], [{"op": "add_ad", "target": {"adgroupId": "10"}, "doneAt": "2026-12-10T00:00:00Z"}], today, ask=self.ask)
+        self.assertEqual(rep["proposals"], [], "14일 안에 새 문구를 넣은 광고그룹은 쉼")
+        with contextlib.redirect_stdout(io.StringIO()):
+            grun.add_copy(rep, ads, [], [], [{"op": "add_ad", "target": {"adgroupId": "10"}, "doneAt": "2026-11-20T00:00:00Z"}], today, ask=self.ask)
+        self.assertEqual(len(rep["proposals"]), 1)
+        self.assertEqual(ga.cooldown_key("add_ad", {"adgroupId": "10"}), "addad:10")
+
+    def test_normalize_ad_reads_copy(self):
+        r = {"campaign": {"id": "1"}, "adGroup": {"id": "2"}, "adGroupAd": {"status": "ENABLED", "ad": {"id": "3", "finalUrls": ["https://ex.com/a"],
+             "responsiveSearchAd": {"headlines": [{"text": "제목A"}], "descriptions": [{"text": "설명A"}]}}}, "metrics": {}}
+        a = gapi.normalize_ad(r)
+        self.assertEqual((a["headlines"], a["descriptions"], a["finalUrl"], a["rsa"]), (["제목A"], ["설명A"], "https://ex.com/a", True))

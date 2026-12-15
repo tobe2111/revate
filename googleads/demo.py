@@ -14,6 +14,7 @@
 from __future__ import annotations
 
 import datetime as dt
+import json
 import random
 
 AOV = 48_000   # 평균 주문 금액 (원)
@@ -148,7 +149,9 @@ def generate(until: dt.date | None = None, days: int = 28, seed: int = 11) -> di
         for j, (title, share, sw) in enumerate(((f"{a['adgroup']} 오늘 출발", 0.55, 0.92 if weak else 1.0),
                                                  (f"{a['adgroup']} 최저가 모음", 0.45, 0.1 if weak else 1.0))):
             ads.append({"campaignId": a["campaignId"], "campaign": a["campaign"], "adgroupId": gid, "adgroup": a["adgroup"],
-                        "adId": str(7000 + n * 2 + j), "status": "ENABLED", "title": title,
+                        "adId": str(7000 + n * 2 + j), "status": "ENABLED", "title": title, "rsa": True,
+                        "headlines": [title, f"{a['adgroup']} 모음"], "descriptions": [f"{a['adgroup']}, 오늘 주문하면 내일 출발합니다."],
+                        "finalUrl": "https://shop.example.com/",
                         "cost": round(a["cost"] * share), "imp": round(a["clk"] * share * 18), "clk": round(a["clk"] * share),
                         "conv": round(a["conv"] * share * sw / (0.55 * (0.92 if weak else 1) + 0.45 * (0.1 if weak else 1)), 1),
                         "sales": round(a["sales"] * share * sw / (0.55 * (0.92 if weak else 1) + 0.45 * (0.1 if weak else 1)))})
@@ -211,3 +214,11 @@ CONVERSION_SETUP = {"status": "CONVERSION_TRACKING_MANAGED_BY_SELF", "actions": 
     {"id": "12", "name": "GA4 purchase", "status": "ENABLED", "category": "PURCHASE", "type": "GOOGLE_ANALYTICS_4_PURCHASE", "primary": False, "recent": 0.0},
     {"id": "13", "name": "상담 신청", "status": "ENABLED", "category": "SUBMIT_LEAD_FORM", "type": "WEBPAGE", "primary": False, "recent": 7.0},
 ]}
+
+
+def copy_ask(system, user, schema):
+    """광고 문구 제안용 가짜 AI (가상 리포트에서 모양을 보여 주기 위함)."""
+    g = json.loads(user).get("광고그룹", "상품")
+    return {"headlines": [f"{g} 골라 담기", f"매일 쓰는 {g}", f"{g} 선물 포장", f"{g} 색상별 모음", f"{g} 후기 확인"],
+            "descriptions": [f"쓰임새에 맞는 {g}, 비교해 보고 고르세요.", f"{g} 상세 사진과 크기를 한눈에 확인하세요."],
+            "angle": "가격 대신 고르는 즐거움 · 선물 쪽으로"}

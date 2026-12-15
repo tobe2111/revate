@@ -191,6 +191,8 @@ def build(api: GoogleAds, cid: str, s: Settings, today: dt.date, brand_terms=Non
             rep["conversionSetup"] = conv
     except GoogleAdsError as e:
         summary(f"⚠️ 전환 설정을 읽지 못해 구매 추적 점검은 건너뜁니다 ({e.code})")
+    if ads:
+        add_copy(rep, ads, kws, terms, actions, today)
     if setup_due(setup, camps, today):
         try:
             from setup_google import build_setup
@@ -201,6 +203,23 @@ def build(api: GoogleAds, cid: str, s: Settings, today: dt.date, brand_terms=Non
             rep.setdefault("diagnostics", []).append(f"세팅안 실패: {e.code}")
             summary(f"⚠️ 세팅안을 만들지 못했습니다 ({e.code}) → {e.hint}")
     return finish(rep)
+
+
+COPY_GAP_DAYS = 14       # 새 문구를 넣은 광고그룹은 이만큼 쉼 (구글이 새 문구를 배우는 기간)
+
+
+def add_copy(rep: dict, ads, kws, terms, actions, today: dt.date, ask=None) -> None:
+    """약한 광고그룹에 새 광고 문구 제안(add_ad)을 더함. AI 가 없거나 실패하면 조용히 건너뜀."""
+    from copy_google import suggest
+    since = (today - dt.timedelta(days=COPY_GAP_DAYS)).isoformat()
+    resting = {str((a.get("target") or {}).get("adgroupId", "")) for a in actions or []
+               if a.get("op") == "add_ad" and str(a.get("doneAt", ""))[:10] >= since}
+    try:
+        got = suggest(rep, ads, kws, terms, **({"ask": ask} if ask else {}))
+    except Exception as e:      # noqa: BLE001
+        summary(f"⚠️ 광고 문구 제안을 만들지 못했습니다 ({type(e).__name__})")
+        return
+    rep["proposals"].extend(p for p in got if p["target"]["adgroupId"] not in resting)
 
 
 def keyword_history(api: GoogleAds, cid: str, since: dt.date, purchase: bool) -> dict:
@@ -264,6 +283,7 @@ def demo_report(args) -> dict:
     from setup_google import build_setup
     rep["setupPlan"] = build_setup(demo_data.SetupIdeas(), "0", demo_data.SETUP_BRIEF)
     rep["conversionSetup"] = conversion_check(demo_data.CONVERSION_SETUP)
+    add_copy(rep, g["ads"], g["keywords"], g["terms"], [], dt.date.today(), ask=demo_data.copy_ask)
     return finish(rep)
 
 
