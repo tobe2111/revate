@@ -101,6 +101,13 @@ def make_market(rng: random.Random) -> list[Kw]:
                     base_ctr=rng.uniform(0.02, 0.08), p_buy=p_buy, aov=rng.uniform(20000, 90000),
                     q_signup=q, comp=rng.uniform(300, 2500), bid=rng.choice([300, 500, 700, 1000, 1500]),
                 ))
+    if ABLATE.get("devices"):           # 실험용: PC · 모바일을 나눠 흉내 (기기 입찰 가중치 시험)
+        for k in kws:
+            r = random.Random(hash(k.id) % 100000 + 7)
+            ms = r.uniform(0.6, 0.85)
+            k.dev = {"M": {"share": ms, "comp": 1.0, "pbuy": 1.0},
+                     "P": {"share": 1 - ms, "comp": r.uniform(*ABLATE.get("pc_comp", (0.7, 1.8))),
+                           "pbuy": r.uniform(*ABLATE.get("pc_pbuy", (0.6, 2.0)))}}
     return kws
 
 
@@ -153,6 +160,9 @@ def simulate_day(kws: list[Kw], day: dt.date, rng: random.Random) -> None:
         if ABLATE.get("spike_p") or ABLATE.get("runaway") or ABLATE.get("season"):
             k.log[day] = _day_intraday(k, day, rng, wk)
             continue
+        if ABLATE.get("devices") and getattr(k, "dev", None):
+            k.log[day] = _day_devices(k, day, rng, wk)
+            continue
         imp = int(rng.gauss(k.volume * wk * k.imp_share(k.bid), math.sqrt(k.volume) + 1))
         imp = max(0, imp)
         clk = sum(1 for _ in range(imp) if rng.random() < k.ctr(k.bid)) if imp < 3000 else \
@@ -165,6 +175,35 @@ def simulate_day(kws: list[Kw], day: dt.date, rng: random.Random) -> None:
         signups = sum(1 for _ in range(clk) if rng.random() < k.q_signup)
         k.log[day] = {"imp": imp, "clk": clk, "cost": clk * k.cpc(k.bid), "rank": k.rank(k.bid),
                       "buys": buys, "signups": signups}
+
+
+GW: dict = {}      # 실험용: 광고그룹 기기 입찰 가중치 {(그룹, 'P'|'M'): %}
+
+
+def _day_devices(k, day, rng, wk) -> dict:
+    """기기마다 검색량 몫 · 1위 입찰가(경쟁) · 구매 확률이 다름, 입찰가 × 그 광고그룹의 기기 가중치로 경쟁."""
+    tot = {"imp": 0, "clk": 0, "cost": 0.0, "buys": [], "signups": 0, "dev": {}}
+    rk = 0.0
+    for d, p in k.dev.items():
+        comp = k.comp * p["comp"]
+        bid = k.bid * GW.get((k.group, d), 100) / 100
+        r = bid / comp
+        rank = 1.0 if r >= 1 else min(15.0, 1 + (1 - r) * 12)
+        ctr = k.base_ctr * (1 / rank) ** MARKET["elasticity"]
+        share = 1.0 if rank <= MARKET["visible_ranks"] else 0.25
+        vol = k.volume * p["share"] * wk
+        imp = max(0, int(rng.gauss(vol * share, math.sqrt(vol) + 1)))
+        clk = sum(1 for _ in range(imp) if rng.random() < ctr) if imp < 3000 else max(0, int(rng.gauss(imp * ctr, math.sqrt(imp * ctr) + 1)))
+        cpc = bid * (0.7 + 0.2 * min(1.0, r))
+        for _ in range(clk):
+            if rng.random() < k.p_buy * p["pbuy"]:
+                lag = rng.choices(range(len(LAG_CURVE)), LAG_CURVE)[0]
+                tot["buys"].append((lag, max(1000.0, rng.gauss(k.aov, k.aov * 0.3))))
+        tot["signups"] += sum(1 for _ in range(clk) if rng.random() < k.q_signup)
+        tot["imp"] += imp; tot["clk"] += clk; tot["cost"] += clk * cpc; rk += rank * imp
+        tot["dev"][d] = {"imp": imp, "clk": clk, "cost": clk * cpc}
+    tot["rank"] = rk / tot["imp"] if tot["imp"] else 0
+    return tot
 
 
 class SimAPI(NaverAds):
@@ -222,8 +261,20 @@ class SimAPI(NaverAds):
                 out[i] = {"id": i, **self._agg(ks, since, until)}
         return out
 
-    def stats_breakdown(self, *a, **k):
-        return {}
+    def stats_breakdown(self, cid, ids, since=None, until=None, breakdown="", *a, **k):
+        if breakdown != "pcMblTp" or not ABLATE.get("devices"):
+            return {}
+        s_, u_ = dt.date.fromisoformat(since), dt.date.fromisoformat(until)
+        out = {}
+        for kw in self.kws:
+            if not ({kw.id, kw.group, kw.camp} & set(ids)):
+                continue
+            for day, e in kw.log.items():
+                if s_ <= day <= u_ and day < self.now:
+                    for d, v in (e.get("dev") or {}).items():
+                        a = out.setdefault(d, {"impCnt": 0, "clkCnt": 0, "salesAmt": 0, "ccnt": 0, "convAmt": 0})
+                        a["impCnt"] += v["imp"]; a["clkCnt"] += v["clk"]; a["salesAmt"] += v["cost"]
+        return out
 
     def stats_breakdown_by_id(self, *a, **k):
         return {}
@@ -276,9 +327,33 @@ class SimAPI(NaverAds):
         return []
 
 
+def apply_weights(rep: dict) -> int:
+    """실험용: 실행 계획표의 '기기 입찰 가중치 낮추기'를 홈페이지 자동 운영처럼 적용 (낮추는 쪽만, 한 번에 30% 까지, 50% 아래로 안 내림, 14일 쉼)."""
+    import re as _re
+    n = 0
+    day = rep.get("_sim_day")
+    last = ABLATE.setdefault("_gwt", {})
+    for p in rep.get("plan") or []:
+        for a in p.get("apply") or []:
+            m = _re.match(r"^dev:(grp-[\w-]+)\|(PC|MOBILE)\|(\d+)$", str(a.get("id", "")))
+            if not m or a.get("op") != "device_weight":
+                continue
+            g, d, w = m.group(1), "P" if m.group(2) == "PC" else "M", int(m.group(3))
+            key = (g, d)
+            if day and key in last and (day - last[key]).days < ABLATE.get("weight_rest", 14):
+                continue
+            live = GW.get(key, 100)
+            after = max(50, math.ceil(live * 0.7 / 10) * 10, w)
+            if after < live:
+                GW[key] = after
+                last[key] = day
+                n += 1
+    return n
+
+
 def apply_report(kws: list[Kw], rep: dict) -> int:
     by = {k.id: k for k in kws}
-    n = 0
+    n = apply_weights(rep) if ABLATE.get("auto_weight") else 0
     items = rep["items"]
     guard = ABLATE.get("guard")          # 홈페이지 자동 운영의 주간 광고비 한도(±비율) 흉내, None 이면 없음
     if guard:
@@ -464,10 +539,15 @@ ABLATE: dict = {}       # 실험용: {"lag": 0, "shrink": False, "basis": "all",
 
 
 def run(seed: int, mode: str) -> dict:
-    for key in ("_first", "_fb0", "_bid0", "_fbn", "_cls", "_nrep", "_base", "_drop"):    # 실험 상태는 계정(시드)마다 새로
+    for key in ("_first", "_fb0", "_bid0", "_fbn", "_cls", "_nrep", "_base", "_drop", "_gwt"):    # 실험 상태는 계정(시드)마다 새로
         ABLATE.pop(key, None)
+    GW.clear()
     rng = random.Random(seed)
     kws = make_market(rng)
+    if ABLATE.get("devices") and ABLATE.get("init_pc"):      # 실험용: 처음부터 PC 가중치를 높여 둔 계정 (흔한 수동 세팅)
+        wr = random.Random(seed * 41 + 9)
+        for g in sorted({k.group for k in kws}):
+            GW[(g, "P")] = wr.choice(ABLATE["init_pc"])
     if ABLATE.get("fair_start"):        # 실험용: 이미 잘 관리된 계정 (입찰가가 최적 근처 ±25% 에서 시작)
         fr = random.Random(seed * 31 + 5)
         for k in kws:
