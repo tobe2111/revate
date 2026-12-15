@@ -4954,6 +4954,25 @@ class IntentLowHeldTest(unittest.TestCase):
         self.assertEqual(d.verdict, "판단 보류")     # 싸게 사는 클릭
 
 
+class EffDownThinTest(unittest.TestCase):
+    def test_expensive_thin_keyword_cut_from_20_clicks_but_never_raised(self):
+        # 클릭이 30번 안 돼 '판단 보류'였던 키워드도, 20번 넘고 비싸게 사는데 덜 눌리면 감액. 좋아 보여도 올리지는 않음
+        from analyze import judge_efficiency, EFF_DOWN_MIN_CLICKS
+        s = Settings(min_clicks=30, margin=30)
+
+        def kw(i, clk, imp, cost):
+            it = Item(id=f"nkw-{i}", name=f"k{i}", level="keyword", campaign="c", adgroup="g", adgroup_id="grp-1")
+            it.clk, it.imp, it.cost, it.bid = clk, imp, cost, 500
+            return it
+        base = [kw(f"b{n}", 100, 2000, 50000) for n in range(3)]     # 그룹 평균 클릭당 500원 · 클릭률 5%
+        dear, cheap, few = kw("dear", 22, 1000, 22000), kw("cheap", 22, 200, 4400), kw("few", 15, 1000, 15000)
+        judge_efficiency(base + [dear, cheap, few], s)
+        self.assertEqual(EFF_DOWN_MIN_CLICKS, 20)
+        self.assertEqual(dear.verdict, "감액")          # 클릭당 1,000원 · 클릭률 2.2%
+        self.assertEqual(cheap.verdict, "판단 보류")    # 싸고 잘 눌려도 증액은 30번부터
+        self.assertEqual(few.verdict, "판단 보류")      # 15번은 너무 적음
+
+
 class DashRedirectTest(unittest.TestCase):
     def test_follows_moved_site_with_same_method_only_to_ur_team(self):
         # 12-14 밤 홈페이지가 새 주소로 옮겨 옛 주소가 301 을 돌려주자, POST 가 GET 으로 바뀌어 405 로 리포트 · 감지가 멈춤
