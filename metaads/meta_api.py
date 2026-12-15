@@ -200,6 +200,21 @@ class MetaAds:
         return [normalize(r) for r in raw]
 
 
+    def object_window(self, obj_id: str, since: str, until: str, basis: str = "click") -> dict:
+        """광고세트 · 소재 하나의 기간 합계 {cost, sales, clk} (적용 효과 재기용)."""
+        raw = list(self.pages(f"{obj_id}/insights", {
+            "fields": "spend,inline_link_clicks,actions,action_values",
+            "time_range": json.dumps({"since": since, "until": until}),
+            "action_attribution_windows": json.dumps([CLICK_WINDOW, VIEW_WINDOW])}))
+        out = {"cost": 0.0, "sales": 0.0, "clk": 0.0}
+        for r in raw:
+            n = normalize(r)
+            out["cost"] += n["spend"]
+            out["clk"] += n["link_clk"]
+            out["sales"] += n["value_click"] + (n["value_view"] if basis == "all" else 0)
+        return out
+
+
 # ───── 응답 정리 ─────
 def _num(v) -> float:
     try:

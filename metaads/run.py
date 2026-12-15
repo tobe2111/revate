@@ -37,6 +37,7 @@ sys.path.insert(0, str(HERE.parent / "naverads"))
 from analyze import Settings                       # noqa: E402
 from analyze_meta import analyze                   # noqa: E402
 import apply as applier                            # noqa: E402
+import effects                                    # noqa: E402
 from meta_api import RETRY_CODES, MetaAds, MetaAdsError   # noqa: E402
 import demo as demo_data                           # noqa: E402
 from report import ai_comment, build_html, rule_comment   # noqa: E402
@@ -115,6 +116,10 @@ class Dashboard:
     def credentials(self) -> dict:
         return self.call("GET", "/ads/api/meta/credentials") or {}
 
+    def actions(self, acct_id: str) -> list[dict]:
+        """홈페이지에서 승인해 메타에 반영한 변경(되돌린 것 빼고, 최근 30일). 효과 재기에 씀."""
+        return (self.call("GET", f"/ads/api/meta/actions/{acct_id.removeprefix('act_')}") or {}).get("actions", [])
+
     def put_report(self, acct_id: str, report: dict) -> dict:
         return self.call("PUT", f"/ads/api/meta/reports/{acct_id.removeprefix('act_')}", report) or {}
 
@@ -180,6 +185,7 @@ def cmd_sync(args) -> int:
                 summary("ℹ️ 최근 28일 성과가 없는 계정 1곳은 건너뜁니다" + ("" if CI else f" (act_{acct})"))
                 continue
             rep["plan"] = make_plan(api, rep, info, aa)
+            add_effects(api, dash, acct, rep, aa)
             res = dash.put_report(acct, finish(rep))
             if not res.get("ok"):
                 raise RuntimeError(res.get("error", "홈페이지가 리포트를 받지 않음"))
@@ -197,6 +203,34 @@ def cmd_sync(args) -> int:
     return 0 if ok or not failed else 1
 
 
+def add_effects(api, dash, acct: str, rep: dict, args, today: dt.date | None = None) -> None:
+    """승인해 반영한 변경이 도움이 됐는지(앞뒤 같은 날수 비교)를 리포트에 싣는다. 실패해도 리포트는 올림."""
+    try:
+        acts = dash.actions(acct) if hasattr(dash, "actions") else []
+    except Exception:      # noqa: BLE001
+        return
+    if not acts:
+        return
+    eff, sm = effects.measure(api, acts, settings(args), rep.get("mode") == "profit", today or dt.date.today(), basis=args.basis)
+    if eff:
+        rep["effects"], rep["effectsSummary"] = eff, sm
+        summary(f"📏 적용 효과: {sm['measured']}건 중 좋아짐 {sm['better']} · 나빠짐 {sm['worse']}")
+
+
+def demo_effects(rep: dict) -> tuple[list[dict], dict]:
+    """연습용 '적용 효과' 두 줄 (화면 모양을 보려고). 실제 반영 기록이 아니라 되돌리기는 붙지 않음."""
+    sets = rep.get("adsets") or []
+    if not sets:
+        return [], {}
+    done = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=10)).isoformat()
+    eff = [{"actionId": 0, "kind": "budget", "level": "adset", "name": sets[0]["name"], "from": 30000, "to": 36000, "doneAt": done, "days": 9,
+            "before": {"cost": 270000, "sales": 1150000, "clk": 900}, "after": {"cost": 324000, "sales": 1420000, "clk": 1060}, "gain": 54000, "verdict": "좋아짐"}]
+    if len(sets) > 1:
+        eff.append({"actionId": 0, "kind": "pause", "level": "adset", "name": sets[-1]["name"], "from": "ACTIVE", "to": "PAUSED", "doneAt": done, "days": 9,
+                    "before": {"cost": 120000, "sales": 150000, "clk": 400}, "after": {"cost": 0, "sales": 0, "clk": 0}, "gain": 60000, "verdict": "좋아짐"})
+    return eff, {"measured": len(eff), "better": len(eff), "worse": 0, "profitGain": sum(e["gain"] for e in eff)}
+
+
 def demo_plan(rep: dict) -> list[dict]:
     """가상 리포트용 적용 목록: 모든 광고세트 · 소재가 켜져 있고 하루 예산이 있다고 보고 계획을 짬."""
     live = {}
@@ -204,7 +238,10 @@ def demo_plan(rep: dict) -> list[dict]:
         live[a["id"]] = {"status": "ACTIVE", "effective_status": "ACTIVE", "daily_budget": str(30000 + 10000 * (i % 4))}
     for a in rep["ads"]:
         live[a["id"]] = {"status": "ACTIVE", "effective_status": "ACTIVE"}
-    return applier.build_plan(rep, live, cooldown_days=0)
+    plan = applier.build_plan(rep, live, cooldown_days=0)
+    for x in plan:      # 가상 번호(s123…)를 메타 번호 모양(숫자)으로: 홈페이지가 숫자 번호만 받음
+        x["id"] = "".join(ch for ch in str(x["id"]) if ch.isdigit()).rjust(5, "0")
+    return plan
 
 
 def cmd_demo(args) -> int:
@@ -221,6 +258,7 @@ def cmd_demo(args) -> int:
             summary("ℹ️ 홈페이지에 메타 계정이 없습니다. 운영사 콘솔 → 메타 광고에서 연습용 계정(아무 번호)을 하나 추가한 뒤 다시 실행하세요.")
             return 1
         rep["plan"] = demo_plan(rep)
+        rep["effects"], rep["effectsSummary"] = demo_effects(rep)
         rep["account"] = {**rep.get("account", {}), "demo": True}
         res = dash.put_report(str(acc[0]["accountId"]), finish(rep))
         summary("✅ 홈페이지에 가상 리포트를 올렸습니다. 운영사 콘솔 → 메타 광고에서 승인 화면을 볼 수 있습니다."
