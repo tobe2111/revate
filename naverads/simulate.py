@@ -101,6 +101,13 @@ def make_market(rng: random.Random) -> list[Kw]:
                     base_ctr=rng.uniform(0.02, 0.08), p_buy=p_buy, aov=rng.uniform(20000, 90000),
                     q_signup=q, comp=rng.uniform(300, 2500), bid=rng.choice([300, 500, 700, 1000, 1500]),
                 ))
+    if ABLATE.get("devices"):           # 실험용: PC · 모바일을 나눠 흉내 (기기 입찰 가중치 시험)
+        for k in kws:
+            r = random.Random(hash(k.id) % 100000 + 7)
+            ms = r.uniform(0.6, 0.85)
+            k.dev = {"M": {"share": ms, "comp": 1.0, "pbuy": 1.0},
+                     "P": {"share": 1 - ms, "comp": r.uniform(*ABLATE.get("pc_comp", (0.7, 1.8))),
+                           "pbuy": r.uniform(*ABLATE.get("pc_pbuy", (0.6, 2.0)))}}
     return kws
 
 
@@ -153,6 +160,12 @@ def simulate_day(kws: list[Kw], day: dt.date, rng: random.Random) -> None:
         if ABLATE.get("spike_p") or ABLATE.get("runaway") or ABLATE.get("season"):
             k.log[day] = _day_intraday(k, day, rng, wk)
             continue
+        if ABLATE.get("devices") and getattr(k, "dev", None):
+            k.log[day] = _day_devices(k, day, rng, wk)
+            continue
+        if ABLATE.get("hours"):
+            k.log[day] = _day_hours(k, day, rng, wk)
+            continue
         imp = int(rng.gauss(k.volume * wk * k.imp_share(k.bid), math.sqrt(k.volume) + 1))
         imp = max(0, imp)
         clk = sum(1 for _ in range(imp) if rng.random() < k.ctr(k.bid)) if imp < 3000 else \
@@ -165,6 +178,79 @@ def simulate_day(kws: list[Kw], day: dt.date, rng: random.Random) -> None:
         signups = sum(1 for _ in range(clk) if rng.random() < k.q_signup)
         k.log[day] = {"imp": imp, "clk": clk, "cost": clk * k.cpc(k.bid), "rank": k.rank(k.bid),
                       "buys": buys, "signups": signups}
+
+
+GW: dict = {}      # 실험용: 광고그룹 기기 입찰 가중치 {(그룹, 'P'|'M'): %}
+HW: dict = {}      # 실험용: 광고그룹 시간대 입찰 가중치 {(그룹, 4시간 묶음 0~5): %}
+HP: dict = {}      # 실험용: 계정의 시간대 모양 {"share": [6], "pbuy": [6], "comp": [6]}
+HOUR_SHAPE = [0.03, 0.05, 0.22, 0.27, 0.25, 0.18]     # 0~3시 · 4~7시 · … 검색량 몫(대략)
+
+
+def make_hours(seed: int) -> None:
+    """계정마다 시간대 모양: 검색량 몫 · 구매 확률 배수(hr_pbuy) · 1위 입찰가 배수(hr_comp). 키워드마다 ±hr_kw 만큼 따로 흔들림."""
+    r = random.Random(seed * 53 + 11)
+    sh = [x * r.uniform(0.7, 1.3) for x in HOUR_SHAPE]
+    t = sum(sh)
+    HP.clear()
+    HP.update({"share": [x / t for x in sh], "pbuy": [r.uniform(*ABLATE.get("hr_pbuy", (0.5, 1.5))) for _ in range(6)],
+               "comp": [r.uniform(*ABLATE.get("hr_comp", (0.8, 1.25))) for _ in range(6)]})
+
+
+def _day_hours(k, day, rng, wk) -> dict:
+    """4시간 묶음 6개로 하루를 나눔. 묶음마다 검색량 · 경쟁 · 구매 확률이 다르고, 입찰가 × 그 광고그룹의 시간대 가중치로 경쟁."""
+    tot = {"imp": 0, "clk": 0, "cost": 0.0, "buys": [], "signups": 0, "hr": {}}
+    kr = random.Random(hash(k.id) % 100000 + 13)
+    jit = ABLATE.get("hr_kw", 0.2)
+    rk = 0.0
+    for b in range(6):
+        comp = k.comp * HP["comp"][b]
+        bid = k.bid * HW.get((k.group, b), 100) / 100
+        r = bid / comp
+        rank = 1.0 if r >= 1 else min(15.0, 1 + (1 - r) * 12)
+        ctr = k.base_ctr * (1 / rank) ** MARKET["elasticity"]
+        share = 1.0 if rank <= MARKET["visible_ranks"] else 0.25
+        vol = k.volume * HP["share"][b] * wk * season_mult(day)
+        imp = max(0, int(rng.gauss(vol * share, math.sqrt(vol) + 0.5)))
+        clk = sum(1 for _ in range(imp) if rng.random() < ctr) if imp < 3000 else max(0, int(rng.gauss(imp * ctr, math.sqrt(imp * ctr) + 1)))
+        cpc = bid * (0.7 + 0.2 * min(1.0, r))
+        pb = k.p_buy * HP["pbuy"][b] * kr.uniform(1 - jit, 1 + jit)
+        bb = []
+        for _ in range(clk):
+            if rng.random() < pb:
+                lag = rng.choices(range(len(LAG_CURVE)), LAG_CURVE)[0]
+                bb.append((lag, max(1000.0, rng.gauss(k.aov, k.aov * 0.3))))
+        tot["buys"] += bb
+        tot["signups"] += sum(1 for _ in range(clk) if rng.random() < k.q_signup)
+        tot["imp"] += imp; tot["clk"] += clk; tot["cost"] += clk * cpc; rk += rank * imp
+        tot["hr"][b] = {"imp": imp, "clk": clk, "cost": clk * cpc, "buys": bb}
+    tot["rank"] = rk / tot["imp"] if tot["imp"] else 0
+    return tot
+
+
+def _day_devices(k, day, rng, wk) -> dict:
+    """기기마다 검색량 몫 · 1위 입찰가(경쟁) · 구매 확률이 다름, 입찰가 × 그 광고그룹의 기기 가중치로 경쟁."""
+    tot = {"imp": 0, "clk": 0, "cost": 0.0, "buys": [], "signups": 0, "dev": {}}
+    rk = 0.0
+    for d, p in k.dev.items():
+        comp = k.comp * p["comp"]
+        bid = k.bid * GW.get((k.group, d), 100) / 100
+        r = bid / comp
+        rank = 1.0 if r >= 1 else min(15.0, 1 + (1 - r) * 12)
+        ctr = k.base_ctr * (1 / rank) ** MARKET["elasticity"]
+        share = 1.0 if rank <= MARKET["visible_ranks"] else 0.25
+        vol = k.volume * p["share"] * wk
+        imp = max(0, int(rng.gauss(vol * share, math.sqrt(vol) + 1)))
+        clk = sum(1 for _ in range(imp) if rng.random() < ctr) if imp < 3000 else max(0, int(rng.gauss(imp * ctr, math.sqrt(imp * ctr) + 1)))
+        cpc = bid * (0.7 + 0.2 * min(1.0, r))
+        for _ in range(clk):
+            if rng.random() < k.p_buy * p["pbuy"]:
+                lag = rng.choices(range(len(LAG_CURVE)), LAG_CURVE)[0]
+                tot["buys"].append((lag, max(1000.0, rng.gauss(k.aov, k.aov * 0.3))))
+        tot["signups"] += sum(1 for _ in range(clk) if rng.random() < k.q_signup)
+        tot["imp"] += imp; tot["clk"] += clk; tot["cost"] += clk * cpc; rk += rank * imp
+        tot["dev"][d] = {"imp": imp, "clk": clk, "cost": clk * cpc}
+    tot["rank"] = rk / tot["imp"] if tot["imp"] else 0
+    return tot
 
 
 class SimAPI(NaverAds):
@@ -222,8 +308,39 @@ class SimAPI(NaverAds):
                 out[i] = {"id": i, **self._agg(ks, since, until)}
         return out
 
-    def stats_breakdown(self, *a, **k):
-        return {}
+    def stats_breakdown(self, cid, ids, since=None, until=None, breakdown="", *a, **k):
+        if breakdown == "hh24" and ABLATE.get("hours"):
+            return self._hours(ids, since, until)
+        if breakdown != "pcMblTp" or not ABLATE.get("devices"):
+            return {}
+        s_, u_ = dt.date.fromisoformat(since), dt.date.fromisoformat(until)
+        out = {}
+        for kw in self.kws:
+            if not ({kw.id, kw.group, kw.camp} & set(ids)):
+                continue
+            for day, e in kw.log.items():
+                if s_ <= day <= u_ and day < self.now:
+                    for d, v in (e.get("dev") or {}).items():
+                        a = out.setdefault(d, {"impCnt": 0, "clkCnt": 0, "salesAmt": 0, "ccnt": 0, "convAmt": 0})
+                        a["impCnt"] += v["imp"]; a["clkCnt"] += v["clk"]; a["salesAmt"] += v["cost"]
+        return out
+
+    def _hours(self, ids, since, until):
+        """시간대별(0~23시) 합계, 4시간 묶음을 네 시간에 똑같이 나눔. 전환은 지금까지 잡힌 것만."""
+        s_, u_ = dt.date.fromisoformat(since), dt.date.fromisoformat(until)
+        acc = {b: [0.0, 0.0, 0.0, 0.0, 0.0] for b in range(6)}
+        for kw in self.kws:
+            if not ({kw.id, kw.group, kw.camp} & set(ids)):
+                continue
+            for day, e in kw.log.items():
+                if s_ <= day <= u_ and day < self.now:
+                    for b, v in (e.get("hr") or {}).items():
+                        seen = [a for lag, a in v["buys"] if day + dt.timedelta(days=lag) < self.now]
+                        a = acc[b]
+                        a[0] += v["imp"]; a[1] += v["clk"]; a[2] += v["cost"]; a[3] += len(seen); a[4] += sum(seen)
+        nc = bool(ABLATE.get("no_conv"))
+        return {str(h): {"impCnt": acc[h // 4][0] / 4, "clkCnt": acc[h // 4][1] / 4, "salesAmt": acc[h // 4][2] / 4,
+                         "ccnt": 0 if nc else acc[h // 4][3] / 4, "convAmt": 0 if nc else acc[h // 4][4] / 4} for h in range(24)}
 
     def stats_breakdown_by_id(self, *a, **k):
         return {}
@@ -276,9 +393,97 @@ class SimAPI(NaverAds):
         return []
 
 
+def apply_weights(rep: dict) -> int:
+    """실험용: 실행 계획표의 '기기 입찰 가중치 낮추기'를 홈페이지 자동 운영처럼 적용 (낮추는 쪽만, 한 번에 30% 까지, 50% 아래로 안 내림, 14일 쉼)."""
+    import re as _re
+    n = 0
+    day = rep.get("_sim_day")
+    last = ABLATE.setdefault("_gwt", {})
+    for p in rep.get("plan") or []:
+        for a in p.get("apply") or []:
+            m = _re.match(r"^dev:(grp-[\w-]+)\|(PC|MOBILE)\|(\d+)$", str(a.get("id", "")))
+            if not m or a.get("op") != "device_weight":
+                continue
+            g, d, w = m.group(1), "P" if m.group(2) == "PC" else "M", int(m.group(3))
+            key = (g, d)
+            if day and key in last and (day - last[key]).days < ABLATE.get("weight_rest", 14):
+                continue
+            live = GW.get(key, 100)
+            after = max(ABLATE.get("weight_floor", 50), math.ceil(live * 0.7 / 10) * 10, w)   # weight_floor 100 = 올려 둔 비중만 되돌림
+            if after < live:
+                GW[key] = after
+                last[key] = day
+                n += 1
+    return n
+
+
+def hour_targets(rep: dict) -> dict[int, float]:
+    """실험용 자동 정책: 리포트의 시간대 줄로 4시간 묶음마다 '지금 가중치에 곱할 비율'.
+    이익 모드: 평균 실제 ROAS 의 70% 아래 묶음은 ROAS ÷ 평균 (올리기는 hr_up 일 때 평균의 130% 이상 · 손익분기 위 묶음만).
+    효율 모드(전환 추적 없음): 클릭당 비용이 평균의 SEG_CPC 배 이상인 묶음은 평균 ÷ 그 묶음 (70~90%), 실행 계획표와 같은 기준."""
+    import insights as _ins
+    import plan as _plan
+    rows = (rep.get("breakdown") or {}).get("hour") or []
+    if not rows:
+        return {}
+    s = Settings.from_dict({"margin": MARGIN * 100})
+    blk = _ins.hour_blocks(rows, s)
+    total = sum(r["cost"] for r in blk)
+    out: dict[int, float] = {}
+    if total <= 0:
+        return out
+    if rep.get("mode") == "efficiency" or ABLATE.get("hr_by_cpc"):
+        clk = sum(r["clk"] for r in blk)
+        if not clk:
+            return out
+        avg = total / clk
+        for i, r in enumerate(blk):
+            if r["clk"] >= ABLATE.get("hr_min_clk", 0) and r["clk"] and r["cost"] / total >= _plan.SEG_SHARE and r["cost"] / r["clk"] >= avg * _plan.SEG_CPC:
+                out[i] = max(0.7, min(0.9, avg / (r["cost"] / r["clk"])))
+        return out
+    avg = sum(r["roas"] * r["cost"] for r in blk) / total
+    if avg <= 0:
+        return out
+    be = 1 / MARGIN
+    clk_t = sum(r["clk"] for r in blk) or 1
+    cvr = sum(r["conv"] for r in blk) / clk_t
+    for i, r in enumerate(blk):
+        if r["cost"] / total < _ins.MIN_SHARE or r["conv"] < ABLATE.get("hr_min_conv", 0) \
+                or r["clk"] * cvr < ABLATE.get("hr_min_exp", 0):      # 평균만큼 됐다면 나왔을 전환 수
+            continue
+        if r["roas"] < avg * 0.7:
+            out[i] = max(0.5, r["roas"] / avg)
+        elif ABLATE.get("hr_up") and r["roas"] >= avg * 1.3 and r["roas"] >= be:
+            out[i] = min(1.5, r["roas"] / avg)
+    return out
+
+
+def apply_hours(kws: list[Kw], rep: dict) -> int:
+    """실험용: 시간대 가중치 자동 적용 (모든 광고그룹에 같은 비율, 한 번에 ±30% 까지, 50~150%, 묶음마다 hr_rest 일 쉼)."""
+    day = rep.get("_sim_day")
+    last = ABLATE.setdefault("_hwt", {})
+    n = 0
+    for b, f in hour_targets(rep).items():
+        if day and b in last and (day - last[b]).days < ABLATE.get("hr_rest", 14):
+            continue
+        changed = False
+        for g in sorted({k.group for k in kws}):
+            live = HW.get((g, b), 100)
+            raw = max(50, live * 0.7, live * f) if f < 1 else min(150, live * 1.3, live * f)
+            after = round(raw / 10) * 10
+            if after != live:
+                HW[(g, b)] = after
+                changed = True
+        if changed:
+            last[b] = day
+            n += 1
+    return n
+
+
 def apply_report(kws: list[Kw], rep: dict) -> int:
     by = {k.id: k for k in kws}
-    n = 0
+    n = apply_weights(rep) if ABLATE.get("auto_weight") else 0
+    n += apply_hours(kws, rep) if ABLATE.get("auto_hour") else 0
     items = rep["items"]
     guard = ABLATE.get("guard")          # 홈페이지 자동 운영의 주간 광고비 한도(±비율) 흉내, None 이면 없음
     if guard:
@@ -464,10 +669,23 @@ ABLATE: dict = {}       # 실험용: {"lag": 0, "shrink": False, "basis": "all",
 
 
 def run(seed: int, mode: str) -> dict:
-    for key in ("_first", "_fb0", "_bid0", "_fbn", "_cls", "_nrep", "_base", "_drop"):    # 실험 상태는 계정(시드)마다 새로
+    for key in ("_first", "_fb0", "_bid0", "_fbn", "_cls", "_nrep", "_base", "_drop", "_gwt", "_hwt"):    # 실험 상태는 계정(시드)마다 새로
         ABLATE.pop(key, None)
+    GW.clear()
+    HW.clear()
     rng = random.Random(seed)
     kws = make_market(rng)
+    if ABLATE.get("hours"):
+        make_hours(seed)
+        if ABLATE.get("init_hw"):      # 실험용: 처음부터 시간대 가중치를 손으로 정해 둔 계정
+            wr = random.Random(seed * 43 + 7)
+            for g in sorted({k.group for k in kws}):
+                for b in range(6):
+                    HW[(g, b)] = wr.choice(ABLATE["init_hw"])
+    if ABLATE.get("devices") and ABLATE.get("init_pc"):      # 실험용: 처음부터 PC 가중치를 높여 둔 계정 (흔한 수동 세팅)
+        wr = random.Random(seed * 41 + 9)
+        for g in sorted({k.group for k in kws}):
+            GW[(g, "P")] = wr.choice(ABLATE["init_pc"])
     if ABLATE.get("fair_start"):        # 실험용: 이미 잘 관리된 계정 (입찰가가 최적 근처 ±25% 에서 시작)
         fr = random.Random(seed * 31 + 5)
         for k in kws:
