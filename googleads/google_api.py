@@ -295,7 +295,8 @@ class GoogleAds:
         """광고그룹 × 광고 문구 성과 (안 팔리는 문구 끄기 제안용). 반응형 검색 광고는 첫 제목을 이름으로."""
         rows = self.search(cid, f"""
             SELECT campaign.id, campaign.name, ad_group.id, ad_group.name, ad_group_ad.ad.id, ad_group_ad.status,
-                   ad_group_ad.ad.responsive_search_ad.headlines, metrics.cost_micros, metrics.impressions,
+                   ad_group_ad.ad.responsive_search_ad.headlines, ad_group_ad.ad.responsive_search_ad.descriptions,
+                   ad_group_ad.ad.final_urls, metrics.cost_micros, metrics.impressions,
                    metrics.clicks, metrics.conversions, metrics.conversions_value
             FROM ad_group_ad
             WHERE segments.date BETWEEN '{since}' AND '{until}' AND ad_group_ad.status != 'REMOVED'""")
@@ -451,6 +452,10 @@ def normalize_ad(r: dict) -> dict:
         "adgroupId": str(g.get("id", "")), "adgroup": g.get("name", ""),
         "adId": str(ad.get("id", "")), "status": a.get("status", ""),
         "title": (heads[0].get("text", "") if heads and isinstance(heads[0], dict) else "") or f"광고 {ad.get('id', '')}",
+        "rsa": bool(ad.get("responsiveSearchAd")),
+        "headlines": [h.get("text", "") for h in heads if isinstance(h, dict) and h.get("text")],
+        "descriptions": [d.get("text", "") for d in ((ad.get("responsiveSearchAd") or {}).get("descriptions") or []) if isinstance(d, dict) and d.get("text")],
+        "finalUrl": next((u for u in ad.get("finalUrls") or [] if str(u).startswith("http")), ""),
         **_metrics(m),
     }
 

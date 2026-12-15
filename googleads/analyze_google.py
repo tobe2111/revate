@@ -86,13 +86,14 @@ BIDDING_KO = {"MANUAL_CPC": "수동 입찰", "ENHANCED_CPC": "향상된 수동 �
 OPS = {"bid_down": "입찰가 낮춤", "bid_up": "입찰가 올림", "pause": "키워드 끔", "negative": "제외 키워드 등록",
        "budget_up": "하루 예산 올림", "budget_down": "하루 예산 줄임",
        "troas_up": "목표 광고 수익률 올림", "troas_down": "목표 광고 수익률 낮춤",
-       "add_keyword": "새 키워드 등록", "budget_move": "예산 옮기기", "schedule_down": "요일 입찰 낮춤", "device_down": "기기 입찰 낮춤", "negative_word": "제외 단어 등록", "ad_pause": "광고 문구 끔"}
+       "add_keyword": "새 키워드 등록", "budget_move": "예산 옮기기", "schedule_down": "요일 입찰 낮춤", "device_down": "기기 입찰 낮춤", "negative_word": "제외 단어 등록", "ad_pause": "광고 문구 끔",
+       "add_ad": "새 광고 문구 추가"}
 
 
 # 전 → 후 값의 단위. won · roas 는 숫자(원, 배수 3.5 = 350%), status · text 는 글자
 UNIT = {"bid_down": "won", "bid_up": "won", "budget_up": "won", "budget_down": "won",
         "troas_up": "roas", "troas_down": "roas", "pause": "status", "negative": "text",
-        "add_keyword": "text", "budget_move": "won", "schedule_down": "mod", "device_down": "mod", "negative_word": "text", "ad_pause": "status"}
+        "add_keyword": "text", "budget_move": "won", "schedule_down": "mod", "device_down": "mod", "negative_word": "text", "ad_pause": "status", "add_ad": "text"}
 
 
 def show(unit: str, v) -> str:
@@ -329,6 +330,8 @@ def cooldown_key(op: str, target: dict) -> str:
         return f"budget:{t.get('campaignId', '')}"
     if op == "ad_pause":
         return f"kw:ad{t.get('adgroupId', '')}~{t.get('adId', '')}"
+    if op == "add_ad":
+        return f"addad:{t.get('adgroupId', '')}"
     if op in ("bid_down", "bid_up", "pause"):
         return f"kw:{t.get('adgroupId', '')}~{t.get('criterionId', '')}"
     if op == "schedule_down":
