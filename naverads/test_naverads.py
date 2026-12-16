@@ -4994,6 +4994,32 @@ class EffGroupPoolTest(unittest.TestCase):
         self.assertEqual({k.verdict for k in tiny}, {"판단 보류"})
 
 
+class RankTableTest(unittest.TestCase):
+    def test_rank_table_answers_with_conversions_not_rank(self):
+        # '1위로 올려 주세요'에 순위가 아니라 전환으로 답하는 표: 1 · 2 · 3위 입찰가, 예상 클릭 · 광고비 · 클릭률 · 전환 · 전환당 비용
+        from optimize import rank_table
+
+        class Api:
+            def position_bids(self, cid, targets, device="MOBILE", chunk=50):
+                p = next(iter(targets.values()))
+                return {k: {1: 1000, 2: 1100, 3: 600}[p] for k in targets}     # 1위 < 2위 로 뒤집힌 예상치
+
+            def performance(self, cid, kid, bids, device="MOBILE"):
+                return [{"bid": b, "clicks": b * 0.1, "cost": b * b * 0.1 * 0.8, "impressions": 10000} for b in bids]
+        it = Item(id="nkw-1", name="잔디", level="keyword", clk=100, cost=50000, conv=4, bid=500, rank=3.2)
+        out = rank_table(Api(), "1", [it], Settings(margin=30, vat=False), [], has_conv=True)
+        self.assertEqual(len(out), 1)
+        r = out[0]
+        self.assertEqual([x["label"] for x in r["rows"]], ["1위", "2위", "3위"])
+        self.assertEqual(r["rows"][0]["bid"], r["rows"][1]["bid"])            # 1위는 2위보다 싸지 않게
+        self.assertEqual(r["now"]["bid"], 500)
+        self.assertIsNotNone(r["rows"][0]["conv"])
+        self.assertIn("전환", r["say"])
+        out2 = rank_table(Api(), "1", [it], Settings(margin=30, vat=False), [], has_conv=False)
+        self.assertIsNone(out2[0]["rows"][0]["conv"])                          # 전환 추적이 없으면 전환을 지어내지 않음
+        self.assertIn("클릭", out2[0]["say"])
+
+
 class DashRedirectTest(unittest.TestCase):
     def test_follows_moved_site_with_same_method_only_to_ur_team(self):
         # 12-14 밤 홈페이지가 새 주소로 옮겨 옛 주소가 301 을 돌려주자, POST 가 GET 으로 바뀌어 405 로 리포트 · 감지가 멈춤
