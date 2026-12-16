@@ -5055,6 +5055,19 @@ class WeakGroupTest(unittest.TestCase):
         self.assertFalse([g for g in out if g.startswith("grp-n")])
 
 
+class LenientExpandTest(unittest.TestCase):
+    def test_held_accounts_still_get_new_keyword_candidates(self):
+        # 전환 추적 없이 키워드가 모두 '판단 보류'인 계정(투모로우): 예전엔 '잘 되는 그룹'이 없어 새 키워드 후보가 0개였음
+        from optimize import positive_candidates
+        items = [{"name": f"k{i}", "level": "keyword", "adgroupId": "grp-a", "adgroup": "grp-a", "verdict": "판단 보류", "cost": 1000} for i in range(5)]
+        items += [{"name": "bad", "level": "keyword", "adgroupId": "grp-b", "adgroup": "grp-b", "verdict": "감액", "cost": 9000}]
+        terms = [{"adgroup": g, "term": t, "imp": 100, "clk": 8, "cost": 800} for g, t in (("grp-a", "잔디 시공"), ("grp-b", "잔디 가격"))]
+        names = {"grp-a": ("c", "A"), "grp-b": ("c", "B")}
+        self.assertEqual(positive_candidates(terms, items, names), [])
+        got = positive_candidates(terms, items, names, lenient=True)
+        self.assertEqual([x["term"] for x in got], ["잔디 시공"])          # 줄이라는 판정이 많은 그룹(B)은 여전히 빼
+
+
 class DashRedirectTest(unittest.TestCase):
     def test_follows_moved_site_with_same_method_only_to_ur_team(self):
         # 12-14 밤 홈페이지가 새 주소로 옮겨 옛 주소가 301 을 돌려주자, POST 가 GET 으로 바뀌어 405 로 리포트 · 감지가 멈춤
