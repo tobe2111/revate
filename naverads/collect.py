@@ -589,6 +589,17 @@ def _extras(api, cid, s, result, daily, camp_name, group_names, product_items, t
                              "detail": "같은 광고그룹의 다른 문구보다 클릭률이 낮다는 것이 통계적으로 확실합니다(95%). "
                                        "진 문구를 끄고 새 문구를 시험해보세요."})
 
+    # 클릭률 진단: 순위 탓인가, 문구 · 키워드 연관성 탓인가
+    from optimize import ctr_diagnosis
+    cd = soft("클릭률 진단", lambda: ctr_diagnosis(result["items"]))
+    if cd:
+        out["ctrDiag"] = cd
+        if cd["low"]:
+            insights.append({"type": "ctr", "title": f"순위에 비해 덜 눌리는 키워드 {len(cd['low'])}개",
+                             "detail": "같은 순위의 다른 키워드보다 확실히 덜 눌립니다. 입찰가를 올려도 잘 안 눌리니, "
+                                       "광고 문구에 이 키워드를 넣거나 더 맞는 광고그룹으로 옮기는 것이 먼저입니다: "
+                                       + ", ".join(x["name"] for x in cd["low"][:3])})
+
     # 품질지수
     lq = low_quality(result["items"], text_ads)
     if lq:

@@ -5020,6 +5020,24 @@ class RankTableTest(unittest.TestCase):
         self.assertIn("클릭", out2[0]["say"])
 
 
+class CtrDiagTest(unittest.TestCase):
+    def test_separates_copy_problem_from_low_rank(self):
+        # 순위가 낮아 덜 눌리는 것(입찰가 문제)과, 순위에 비해서도 덜 눌리는 것(문구 · 연관성 문제)을 가름
+        from optimize import ctr_diagnosis
+
+        def kw(i, rank, imp, ctr):
+            return Item(id=f"nkw-{i}", name=f"k{i}", level="keyword", rank=rank, imp=imp, clk=round(imp * ctr), cost=imp)
+        normal = [kw(f"n{r}{j}", r, 2000, 0.06 * r ** -0.8) for r in (1, 2, 3, 5, 8) for j in range(3)]
+        bad = kw("bad", 1.0, 3000, 0.02)               # 1위인데 2% (1위 보통 6%)
+        deep = kw("deep", 8.0, 3000, 0.06 * 8 ** -0.8)  # 8위라 낮을 뿐, 그 순위로는 보통
+        star = kw("star", 5.0, 3000, 0.05)              # 5위인데 5% (5위 보통 1.7%)
+        out = ctr_diagnosis(normal + [bad, deep, star])
+        self.assertEqual([x["name"] for x in out["low"]], ["kbad"])
+        self.assertEqual([x["name"] for x in out["high"]], ["kstar"])
+        self.assertIn("kdeep", [x["name"] for x in out["rankOnly"]])
+        self.assertAlmostEqual(out["curve"]["1"], 0.06, delta=0.01)
+
+
 class DashRedirectTest(unittest.TestCase):
     def test_follows_moved_site_with_same_method_only_to_ur_team(self):
         # 12-14 밤 홈페이지가 새 주소로 옮겨 옛 주소가 301 을 돌려주자, POST 가 GET 으로 바뀌어 405 로 리포트 · 감지가 멈춤
