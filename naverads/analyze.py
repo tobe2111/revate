@@ -9,6 +9,8 @@ ads-dashboard.html 의 판정 기준과 같습니다.
 
 from __future__ import annotations
 
+import math
+
 from dataclasses import dataclass, field
 
 VERDICT_ACTION = {
@@ -289,8 +291,39 @@ EFF_POOL_HISTORY = False   # 실험: 클릭이 모자란 키워드는 그 앞 4�
 EFF_POOL_SHARE = 0.5
 EFF_DOWN_MIN_CLICKS = 20   # 효율 모드 '감액'만 클릭 20번부터 (증액 · 유지는 min_clicks 그대로, 시뮬레이션 120개로 채택 2026-12-15, SIMULATION.md)
 EFF_GROUP_POOL = 3   # 채택(시뮬레이션 120개, 2026-12-15): 클릭 모자란 키워드를 같은 광고그룹끼리 묶어 판단 (묶음 클릭이 min_clicks 넘고 비싸면 묶음 전체 감액). 값 = 묶음에 넣을 키워드의 최소 클릭
+EFF_CTR_RANKADJ = False   # 실험: 효율 판단의 '클릭률이 평균보다 낮다/높다'를 순위를 감안해 (순위가 낮으면 원래 덜 눌림)
 EFF_MIN_CLICKS = None   # 효율 모드에서 판단에 필요한 최소 클릭 (None = 고객 설정 min_clicks 그대로, 기본 30)
 EFF_TOP_RANK = 1.5    # 평균 순위가 이보다 위(숫자 작음)인데 클릭당 비용이 평균 넘으면 → 감액      # 시뮬레이션(전환 추적 없는 시장 · 120개): 1.5배보다 2배가 두 시장 모두 조금 나음
+
+
+CURVE_MIN_EXP = 5
+
+
+def ctr_curve(items: list[Item]) -> tuple[float, float] | None:
+    """이 계정의 '순위별 보통 클릭률' = c × 순위^-e. 계정의 키워드 전체로 맞춤 (포아송 최대우도, e 는 0.2~1.6 중에서)."""
+    rows = [(it.imp, it.clk, max(1.0, it.rank)) for it in items if it.level == "keyword" and it.imp >= 50 and it.rank]
+    first = _fit_ctr(rows)
+    if not first:
+        return None
+    # 한 번 맞춘 뒤 확실히 튀는 키워드(보통의 절반 아래 · 두 배 위)를 빼고 다시 맞춤, 몇 개가 곡선을 끌고 가지 않게
+    c, e = first
+    keep = [(i, k, r) for i, k, r in rows if 0.5 <= k / max(1e-9, i * c * r ** -e) <= 2 or i * c * r ** -e < CURVE_MIN_EXP]
+    return _fit_ctr(keep) or first
+
+
+def _fit_ctr(rows: list[tuple[float, float, float]]) -> tuple[float, float] | None:
+    if len(rows) < 5 or sum(r[1] for r in rows) < 30:
+        return None
+    best = None
+    for e in [x / 10 for x in range(2, 17)]:
+        w = sum(i * r ** -e for i, _, r in rows)
+        c = sum(k for _, k, _ in rows) / w if w else 0
+        if c <= 0:
+            continue
+        ll = sum(k * math.log(c * r ** -e) - i * c * r ** -e for i, k, r in rows)
+        if best is None or ll > best[0]:
+            best = (ll, c, e)
+    return (best[1], best[2]) if best else None
 
 
 def judge_efficiency(items: list[Item], s: Settings) -> None:
@@ -337,11 +370,15 @@ def judge_efficiency(items: list[Item], s: Settings) -> None:
             a_cpc, a_ctr = base.get(gid, (acct_cpc, acct_ctr))
             if len(xs) >= 2 and pc >= min_clk and a_cpc and pk / pc > a_cpc * EFF_DOWN_CPC and pi and pc / pi < a_ctr:
                 pooled_down |= {id(x) for x in xs}
+    fit = ctr_curve(items) if EFF_CTR_RANKADJ else None
     for it in items:
         avg_cpc, avg_ctr = base.get(it.adgroup_id, (acct_cpc, acct_ctr))
         jc, ji, jk = J[id(it)]
         cpc = jk / jc if jc else 0
         ctr = jc / ji if ji else 0
+        if fit and it.rank and ji:
+            # 순위를 감안: 클릭률 대신 '그 순위의 보통 클릭률 대비 몇 배'로, 평균은 1
+            ctr, avg_ctr = ctr / (fit[0] * max(1.0, it.rank) ** -fit[1]), 1.0
         it.real = it.gross = it.profit = 0
         it.real_roas = 0
         it.be = 1 / (s.margin / 100)
