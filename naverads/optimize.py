@@ -240,6 +240,95 @@ def efficiency_bids(api, cid: str, items: list[Item], s: Settings, diagnostics: 
     return n
 
 
+RANK_TABLE_N = 15          # 순위별 예상표를 만들 키워드 수 (광고비 큰 순서, 네이버 예상치 호출 수)
+RANK_TABLE_POS = (1, 2, 3)
+RANK_PRIOR_CLICKS = 30     # 키워드 전환율을 계정 평균 쪽으로 당기는 세기 (클릭이 적은 키워드가 우연한 전환에 휘둘리지 않게)
+
+
+def rank_table(api, cid: str, items: list[Item], s: Settings, diagnostics: list[str], has_conv: bool) -> list[dict]:
+    """'1위가 좋은가'를 순위가 아니라 전환 · 클릭률로 답하는 표. 광고비 큰 키워드마다 1 · 2 · 3위에 필요한 예상 입찰가와,
+    그 입찰가에서의 네이버 예상 클릭 · 광고비 · 클릭률(한 달), 그리고 이 키워드의 전환율(계정 평균으로 보정)로 본 예상 전환.
+    고객이 '1위로 올려 달라'고 할 때 1위가 전환을 얼마나 더 주는지, 전환 1건이 얼마나 비싸지는지 숫자로 보여 주기 위함.
+    입찰가는 바꾸지 않음 (판단은 앞 단계 그대로)."""
+    kws = sorted([it for it in items if it.level == "keyword" and it.bid > 0 and it.clk > 0],
+                 key=lambda i: i.cost, reverse=True)[:RANK_TABLE_N]
+    if not kws:
+        return []
+    pos_bid: dict[str, dict[int, float]] = {}
+    for p in RANK_TABLE_POS:
+        try:
+            got = api.position_bids(cid, {it.id: p for it in kws})
+        except NaverAdsError:
+            continue
+        for kid, b in got.items():
+            pos_bid.setdefault(kid, {})[p] = b
+    if not pos_bid:
+        diagnostics.append("순위별 예상표: 네이버 순위별 예상 입찰가를 받지 못함")
+        return []
+    clk_t = sum(i.clk for i in items if i.level == "keyword")
+    acct_cvr = sum(i.conv for i in items if i.level == "keyword") / clk_t if clk_t else 0
+    vat = 1.1 if s.vat else 1
+    out = []
+    for it in kws:
+        pb = pos_bid.get(it.id) or {}
+        if len(pb) < 2:
+            continue
+        r10 = lambda b: int(max(70, round(b / 10) * 10))
+        # 예상치는 순위마다 따로 틀려 1위 < 2위 처럼 뒤집힐 수 있음, 위 순위는 아래 순위보다 싸지 않게 맞춤
+        want, floor = {}, 0
+        for p in sorted(pb, reverse=True):
+            floor = max(floor, pb[p])
+            want[p] = r10(floor)
+        cur_bid = r10(it.bid)
+        bids = sorted(set(want.values()) | {cur_bid})
+        try:
+            est = {int(e["bid"]): e for e in api.performance(cid, it.id, bids, it.extra.get("device") or "MOBILE") if e["bid"] > 0}
+        except NaverAdsError:
+            continue
+        hi_clk = hi_cost = 0.0           # 입찰가가 높은데 클릭 · 광고비가 더 적게 나오는 예상치는 아래 입찰가 값으로 맞춤
+        for b in sorted(est):
+            e = est[b]
+            hi_clk, hi_cost = max(hi_clk, e["clicks"]), max(hi_cost, e["cost"])
+            est[b] = {**e, "clicks": hi_clk, "cost": hi_cost}
+        cvr = (it.conv + RANK_PRIOR_CLICKS * acct_cvr) / (it.clk + RANK_PRIOR_CLICKS) if has_conv else 0
+
+        def row(label, bid):
+            e = est.get(bid)
+            if not e:
+                return None
+            clk, cost, imp = e["clicks"], e["cost"] * vat, e["impressions"]
+            conv = clk * cvr if has_conv else None
+            return {"label": label, "bid": bid, "clk": round(clk), "cost": round(cost),
+                    "ctr": round(clk / imp, 4) if imp else None,
+                    "conv": round(conv, 1) if conv is not None else None,
+                    "cpa": round(cost / conv) if conv else None}
+        rows = [r for r in (row(f"{p}위", want[p]) for p in sorted(want)) if r]
+        now = row("지금", cur_bid)
+        if not now or len(rows) < 2:
+            continue
+        top, base = rows[0], now
+        if cur_bid >= top["bid"] * 0.95:
+            say = (f"1위 예상 입찰가({won(top['bid'])})보다 {round((cur_bid / top['bid'] - 1) * 100)}% 높게 걸려 있음, "
+                   "네이버는 실제 클릭 비용을 아래 순위 광고에 맞춰 받지만 경쟁이 붙으면 그만큼 비싸질 수 있음"
+                   if cur_bid > top["bid"] * 1.2 and top["clk"] >= base["clk"] * 0.9 else "지금 입찰가로 이미 1위 근처")
+        elif has_conv and base["conv"] and top["conv"] is not None:
+            extra_conv = top["conv"] - base["conv"]
+            extra_cost = top["cost"] - base["cost"]
+            if extra_conv > 0.05 and extra_cost > 0:
+                say = f"1위로 올리면 한 달 전환 약 {extra_conv:.1f}건 더, 늘어나는 광고비로 보면 전환 1건에 {won(extra_cost / extra_conv)}"
+            elif extra_cost > 0:
+                say = f"1위로 올려도 전환은 거의 그대로, 광고비만 한 달 약 {won(extra_cost)} 더"
+            else:
+                say = "지금 입찰가로 이미 1위 근처"
+        else:
+            dk, dc = top["clk"] - base["clk"], top["cost"] - base["cost"]
+            say = (f"1위로 올리면 한 달 클릭 약 {dk:,}번 더, 늘어나는 클릭 1번에 {won(dc / dk)}" if dk > 0 and dc > 0
+                   else f"1위로 올려도 클릭은 거의 그대로, 광고비만 한 달 약 {won(dc)} 더" if dc > 0 else "지금 입찰가로 이미 1위 근처")
+        out.append({"id": it.id, "name": it.name, "rank": round(it.rank, 1) if it.rank else None, "bid": cur_bid,
+                    "suggested": int(it.suggested_bid) if it.suggested_bid else None, "now": now, "rows": rows, "say": say})
+    return out
+
+
 # ───────── 2. 예산 소진 ─────────
 def budget_exhaustion(campaigns: list[dict], hourly: dict[str, dict[str, dict]], yesterday_cost: dict[str, float],
                       camp_verdict: dict[str, str], week_avg: dict[str, float] | None = None, mode: str = "profit") -> list[dict]:

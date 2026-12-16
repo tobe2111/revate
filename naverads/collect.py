@@ -610,6 +610,11 @@ def _extras(api, cid, s, result, daily, camp_name, group_names, product_items, t
     elif result["mode"] == "efficiency":
         from optimize import efficiency_bids
         soft("가성비 입찰가", lambda: efficiency_bids(api, cid, result["items"], s, diagnostics))
+    # 순위별 예상표: '1위가 좋은가'를 전환 · 클릭률로 답함 (입찰가는 바꾸지 않음)
+    from optimize import rank_table
+    rt = soft("순위별 예상표", lambda: rank_table(api, cid, result["items"], s, diagnostics, has_conv=result["mode"] != "efficiency"))
+    if rt:
+        out["rankTable"] = rt
 
     # 예산 소진
     if campaigns:
