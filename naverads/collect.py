@@ -564,7 +564,7 @@ def _extras(api, cid, s, result, daily, camp_name, group_names, product_items, t
                             "reason": f"AI 판단: {'정보만 찾는 검색어' if f['intent'] == 'info' else '광고주 상품과 다른 뜻'}"
                                       f" ({f['why']}), 사람이 확인"})
     if terms:
-        pos = positive_candidates(terms, [it.to_dict() for it in result["items"]], group_names)
+        pos = positive_candidates(terms, [it.to_dict() for it in result["items"]], group_names, lenient=result["mode"] == "efficiency")
         blocked_terms = {n["term"] for n in neg}
         pos = [{**p, "costDays": SEARCH_TERM_DAYS} for p in pos if p["term"] not in ai_flag and p["term"] not in blocked_terms]   # 제외 후보와 겹치지 않게   # cost 는 최근 며칠치, 하루 광고비 어림에 씀
         if pos:
@@ -588,7 +588,7 @@ def _extras(api, cid, s, result, daily, camp_name, group_names, product_items, t
     # AI 새 키워드 발굴, 잘 되는 광고그룹마다 AI 가 제안 → 네이버 키워드 도구로 월간 검색수 확인된 것만 → 새 키워드 후보 뒤에 붙임
     # (자동 운영은 기존 규칙대로 3주 시험 · 안 팔리면 끔 · 동시에 15개까지)
     if use_ai and creative_ai:            # 새 키워드는 확장 운영만 등록하므로, 켜진 업체만 AI 로 찾음
-        ai_kw = soft("AI 키워드 발굴", lambda: ai_keywords(api, cid, result["items"], text_ads, brand, ai_flag)) or []
+        ai_kw = soft("AI 키워드 발굴", lambda: ai_keywords(api, cid, result["items"], text_ads, brand, ai_flag, lenient=result["mode"] == "efficiency")) or []
         if ai_kw:
             out["aiKeywords"] = ai_kw
             have = {p["term"] for p in out.get("positiveKeywords", [])}
@@ -1050,7 +1050,7 @@ def landing_scores(by_group: list[tuple[str, str]], items) -> list[dict]:
     return sorted(out, key=lambda x: -x["cost"])[:5]
 
 
-def ai_keywords(api, cid, items, text_ads, brand, ai_flag) -> list[dict]:
+def ai_keywords(api, cid, items, text_ads, brand, ai_flag, lenient: bool = False) -> list[dict]:
     """광고그룹마다 새 키워드 후보: 네이버 키워드 도구의 연관 검색어(실제 검색수 있음)를 AI 에 보여 주고
     그 그룹 상품을 살 사람의 말만 고르게 + AI 가 직접 떠올린 말 → 검색수 확인된 것만 새 키워드 후보 모양으로.
     예전에는 '이익 큰 그룹'만 골랐는데, 전환 추적이 없는 계정은 이익이 전부 0 이라 그룹 고르기가 사실상 무작위였고
@@ -1073,6 +1073,15 @@ def ai_keywords(api, cid, items, text_ads, brand, ai_flag) -> list[dict]:
             if it.verdict in ("증액", "유지"):
                 a[1] += it.cost
     healthy = {g for g, (t, ok) in gcost.items() if t <= 0 or ok / t > 0.5}
+    if lenient:
+        # 전환 추적 없이 클릭이 흩어진 계정: '판단 보류'가 대부분이라 증액 · 유지 그룹이 없음 → 줄이라는 판정이 절반 미만인 그룹이면 됨
+        bad: dict[str, float] = {}
+        for it in items:
+            if it.level == "keyword" and it.adgroup_id and it.verdict in ("감액", "중단 검토"):
+                bad[it.adgroup_id] = bad.get(it.adgroup_id, 0) + it.cost
+            if it.level == "keyword" and it.adgroup_id and it.verdict == "판단 보류" and it.clk > 0:
+                good.add(it.adgroup_id)
+        healthy |= {g for g, (t, _ok) in gcost.items() if t > 0 and bad.get(g, 0) / t < 0.5}
     gids = sorted((g for g in score if g in good and g in healthy), key=lambda g: -score[g])[:AI_KW_GROUPS]
     groups: dict[str, dict] = {}
     for gid in gids:

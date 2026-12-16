@@ -547,7 +547,7 @@ def low_quality(items: list[Item], text_ads: list[dict] | None = None) -> list[d
 
 
 # ───────── 4. 잘 되는 검색어 → 새 키워드 후보 ─────────
-def positive_candidates(terms: list[dict], items: list[dict], group_names: dict[str, tuple[str, str]]) -> list[dict]:
+def positive_candidates(terms: list[dict], items: list[dict], group_names: dict[str, tuple[str, str]], lenient: bool = False) -> list[dict]:
     """잘 되는(증액·유지) 광고그룹에서 클릭률이 그룹 평균 이상인데 아직 키워드로 등록하지 않은 검색어.
     (네이버는 검색어별 구매 수를 주지 않아 클릭 기준이며, 등록 후 성과를 따로 보게 됩니다.)"""
     registered = {i["name"].replace(" ", "") for i in items if i["level"] == "keyword"}
@@ -564,6 +564,15 @@ def positive_candidates(terms: list[dict], items: list[dict], group_names: dict[
             a[2] += 1
             a[3] += 1 if ok else 0
     good_groups = {g for g, (t, okc, n, okn) in gc.items() if (okc / t > 0.5 if t > 0 else okn / n > 0.5)}
+    if lenient:
+        # 전환 추적이 없고 클릭이 흩어진 계정(투모로우 12-17: 키워드 262개 중 260개 '판단 보류'): 증액 · 유지가 거의 없어
+        # '잘 되는 그룹'이 하나도 안 나와 새 키워드 후보가 영영 없었음. 줄이라고 판정된(감액 · 중단 검토) 광고비가 절반 미만인 그룹이면 됨
+        bad: dict[str, float] = {}
+        for i in items:
+            if i["level"] == "keyword" and i["verdict"] in ("감액", "중단 검토"):
+                k = i.get("adgroupId") or i["adgroup"]
+                bad[k] = bad.get(k, 0) + (i.get("cost", 0) or 0)
+        good_groups |= {g for g, (t, *_r) in gc.items() if t > 0 and bad.get(g, 0) / t < 0.5}
     acc: dict[tuple[str, str], list[float]] = {}
     grp: dict[str, list[float]] = {}
     for t in terms:
