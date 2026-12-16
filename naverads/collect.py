@@ -613,6 +613,19 @@ def _extras(api, cid, s, result, daily, camp_name, group_names, product_items, t
     # 클릭률 진단: 순위 탓인가, 문구 · 키워드 연관성 탓인가
     from optimize import ctr_diagnosis
     cd = soft("클릭률 진단", lambda: ctr_diagnosis(result["items"]))
+    if cd and text_ads:
+        # 덜 눌리는 키워드가 그 광고그룹 문구(제목 · 설명) 어디에도 없으면 그게 가장 흔한 원인 (네이버는 검색어와 같은 말을 굵게 보여 줌)
+        from optimize import _squash
+        by_g: dict[str, list[dict]] = {}
+        for a in text_ads:
+            by_g.setdefault(a.get("adgroupId", ""), []).append(a)
+        gid_of = {it.id: it.adgroup_id for it in result["items"]}
+        for x in cd["low"]:
+            ads = by_g.get(gid_of.get(x["id"], ""), [])
+            kw = _squash(x["name"])
+            if ads and kw and not any(kw in _squash(a.get("headline", "")) or kw in _squash(a.get("description", ""))
+                                      or "{keyword" in str(a.get("headline", "")).lower() for a in ads):
+                x["fix"] = "문구에 이 키워드가 없음, 제목에 넣기"
     if cd:
         out["ctrDiag"] = cd
         if cd["low"]:
