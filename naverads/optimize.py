@@ -396,6 +396,29 @@ def ctr_diagnosis(items: list[Item]) -> dict | None:
             "curve": {str(r): round(exp_ctr(r), 4) for r in (1, 2, 3, 5)}}
 
 
+def weak_groups(items: list[Item]) -> dict[str, list[str]]:
+    """순위를 감안해도 덜 눌리는 광고그룹 {광고그룹 id: [덜 눌리는 키워드]}. 그룹 키워드들이 '그 순위의 보통 클릭률'만큼
+    눌렸다면 나왔을 클릭보다 확실히 적은 그룹 = 문구가 검색어와 안 맞는 그룹. 문구 하나뿐인 그룹을 계정 평균 클릭률과 비교하면
+    순위가 낮은 그룹만 걸리고(순위 탓), 1위인데 문구가 나쁜 그룹은 빠졌음."""
+    fit = ctr_curve(items)
+    if not fit:
+        return {}
+    c, e = fit
+    acc: dict[str, list] = {}
+    for it in items:
+        if it.level == "keyword" and it.adgroup_id and it.imp > 0 and it.rank:
+            ex = it.imp * c * max(1.0, it.rank) ** -e
+            a = acc.setdefault(it.adgroup_id, [0.0, 0.0, []])
+            a[0] += ex; a[1] += it.clk
+            if it.imp >= CTR_MIN_IMP and ex >= CTR_MIN_EXP and it.clk <= ex * 0.6:
+                a[2].append((it.cost, it.name))
+    out = {}
+    for gid, (ex, clk, low) in acc.items():
+        if ex >= CTR_MIN_EXP * 2 and (clk - ex) / math.sqrt(ex) <= -CTR_Z and clk <= ex * 0.7:
+            out[gid] = [n for _, n in sorted(low, reverse=True)[:3]]
+    return out
+
+
 # ───────── 2. 예산 소진 ─────────
 def budget_exhaustion(campaigns: list[dict], hourly: dict[str, dict[str, dict]], yesterday_cost: dict[str, float],
                       camp_verdict: dict[str, str], week_avg: dict[str, float] | None = None, mode: str = "profit") -> list[dict]:

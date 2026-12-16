@@ -5038,6 +5038,23 @@ class CtrDiagTest(unittest.TestCase):
         self.assertAlmostEqual(out["curve"]["1"], 0.06, delta=0.01)
 
 
+class WeakGroupTest(unittest.TestCase):
+    def test_weak_group_is_rank_adjusted(self):
+        # 문구 하나뿐인 그룹: 1위인데 덜 눌리면 '문구 문제'로 잡고, 8위라 덜 눌리는 그룹은 잡지 않음
+        from optimize import weak_groups
+
+        def kw(i, gid, rank, imp, ctr):
+            return Item(id=f"nkw-{i}", name=f"k{i}", level="keyword", adgroup_id=gid, rank=rank, imp=imp, clk=round(imp * ctr), cost=imp)
+        base = [kw(f"n{r}{j}", f"grp-n{r}", r, 2000, 0.06 * r ** -0.8) for r in (1, 2, 3, 5, 8) for j in range(3)]
+        top_bad = [kw("b1", "grp-bad", 1.0, 3000, 0.02), kw("b2", "grp-bad", 1.2, 2000, 0.025)]
+        deep = [kw("d1", "grp-deep", 8.0, 3000, 0.06 * 8 ** -0.8)]
+        out = weak_groups(base + top_bad + deep)
+        self.assertIn("grp-bad", out)
+        self.assertIn("kb1", out["grp-bad"])
+        self.assertNotIn("grp-deep", out)
+        self.assertFalse([g for g in out if g.startswith("grp-n")])
+
+
 class DashRedirectTest(unittest.TestCase):
     def test_follows_moved_site_with_same_method_only_to_ur_team(self):
         # 12-14 밤 홈페이지가 새 주소로 옮겨 옛 주소가 301 을 돌려주자, POST 가 GET 으로 바뀌어 405 로 리포트 · 감지가 멈춤
