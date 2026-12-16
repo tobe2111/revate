@@ -101,6 +101,9 @@ def make_market(rng: random.Random) -> list[Kw]:
                     base_ctr=rng.uniform(0.02, 0.08), p_buy=p_buy, aov=rng.uniform(20000, 90000),
                     q_signup=q, comp=rng.uniform(300, 2500), bid=rng.choice([300, 500, 700, 1000, 1500]),
                 ))
+    if ABLATE.get("ctr_buy"):           # 실험용: 잘 눌리는 키워드(연관성 높음)가 구매도 잘 되는 시장 (배수 = (1위 클릭률 / 5%)^값)
+        for k in kws:
+            k.p_buy *= (k.base_ctr / 0.05) ** ABLATE["ctr_buy"]
     if ABLATE.get("devices"):           # 실험용: PC · 모바일을 나눠 흉내 (기기 입찰 가중치 시험)
         for k in kws:
             r = random.Random(hash(k.id) % 100000 + 7)

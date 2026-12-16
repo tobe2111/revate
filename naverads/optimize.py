@@ -8,7 +8,7 @@ import datetime as dt
 import hashlib
 import math
 
-from analyze import Item, Settings, bid_in_range, evaluate, pct, set_verdict, won
+from analyze import Item, Settings, bid_in_range, ctr_curve, evaluate, pct, set_verdict, won
 from insights import JUNK_WORDS
 from naver_api import NaverAdsError, to_num
 
@@ -333,33 +333,6 @@ CTR_MIN_IMP = 300          # 노출이 이만큼은 있어야 클릭률을 말�
 CTR_MIN_EXP = 5            # 순위만큼 됐다면 나왔을 클릭이 이만큼은 돼야
 CTR_Z = 2.5                # 우연으로 보기 어려운 정도 (클릭 수의 표준편차 몇 배)
 CTR_LIST = 8
-
-
-def ctr_curve(items: list[Item]) -> tuple[float, float] | None:
-    """이 계정의 '순위별 보통 클릭률' = c × 순위^-e. 계정의 키워드 전체로 맞춤 (포아송 최대우도, e 는 0.2~1.6 중에서)."""
-    rows = [(it.imp, it.clk, max(1.0, it.rank)) for it in items if it.level == "keyword" and it.imp >= 50 and it.rank]
-    first = _fit_ctr(rows)
-    if not first:
-        return None
-    # 한 번 맞춘 뒤 확실히 튀는 키워드(보통의 절반 아래 · 두 배 위)를 빼고 다시 맞춤, 몇 개가 곡선을 끌고 가지 않게
-    c, e = first
-    keep = [(i, k, r) for i, k, r in rows if 0.5 <= k / max(1e-9, i * c * r ** -e) <= 2 or i * c * r ** -e < CTR_MIN_EXP]
-    return _fit_ctr(keep) or first
-
-
-def _fit_ctr(rows: list[tuple[float, float, float]]) -> tuple[float, float] | None:
-    if len(rows) < 5 or sum(r[1] for r in rows) < 30:
-        return None
-    best = None
-    for e in [x / 10 for x in range(2, 17)]:
-        w = sum(i * r ** -e for i, _, r in rows)
-        c = sum(k for _, k, _ in rows) / w if w else 0
-        if c <= 0:
-            continue
-        ll = sum(k * math.log(c * r ** -e) - i * c * r ** -e for i, k, r in rows)
-        if best is None or ll > best[0]:
-            best = (ll, c, e)
-    return (best[1], best[2]) if best else None
 
 
 def ctr_diagnosis(items: list[Item]) -> dict | None:
