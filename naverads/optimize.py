@@ -329,6 +329,73 @@ def rank_table(api, cid: str, items: list[Item], s: Settings, diagnostics: list[
     return out
 
 
+CTR_MIN_IMP = 300          # 노출이 이만큼은 있어야 클릭률을 말함
+CTR_MIN_EXP = 5            # 순위만큼 됐다면 나왔을 클릭이 이만큼은 돼야
+CTR_Z = 2.5                # 우연으로 보기 어려운 정도 (클릭 수의 표준편차 몇 배)
+CTR_LIST = 8
+
+
+def ctr_curve(items: list[Item]) -> tuple[float, float] | None:
+    """이 계정의 '순위별 보통 클릭률' = c × 순위^-e. 계정의 키워드 전체로 맞춤 (포아송 최대우도, e 는 0.2~1.6 중에서)."""
+    rows = [(it.imp, it.clk, max(1.0, it.rank)) for it in items if it.level == "keyword" and it.imp >= 50 and it.rank]
+    first = _fit_ctr(rows)
+    if not first:
+        return None
+    # 한 번 맞춘 뒤 확실히 튀는 키워드(보통의 절반 아래 · 두 배 위)를 빼고 다시 맞춤, 몇 개가 곡선을 끌고 가지 않게
+    c, e = first
+    keep = [(i, k, r) for i, k, r in rows if 0.5 <= k / max(1e-9, i * c * r ** -e) <= 2 or i * c * r ** -e < CTR_MIN_EXP]
+    return _fit_ctr(keep) or first
+
+
+def _fit_ctr(rows: list[tuple[float, float, float]]) -> tuple[float, float] | None:
+    if len(rows) < 5 or sum(r[1] for r in rows) < 30:
+        return None
+    best = None
+    for e in [x / 10 for x in range(2, 17)]:
+        w = sum(i * r ** -e for i, _, r in rows)
+        c = sum(k for _, k, _ in rows) / w if w else 0
+        if c <= 0:
+            continue
+        ll = sum(k * math.log(c * r ** -e) - i * c * r ** -e for i, k, r in rows)
+        if best is None or ll > best[0]:
+            best = (ll, c, e)
+    return (best[1], best[2]) if best else None
+
+
+def ctr_diagnosis(items: list[Item]) -> dict | None:
+    """클릭률이 낮은 이유를 가름: 순위가 낮아서인가(입찰가 문제), 순위에 비해서도 낮은가(문구 · 키워드 연관성 문제).
+    순위가 낮으면 원래 덜 눌리므로, 계정의 '순위별 보통 클릭률'과 비교해 그 순위에서 기대되는 클릭보다 확실히 적은 키워드만 '문구 문제'로.
+    반대로 순위에 비해 확실히 많이 눌리는 키워드는 찾는 사람이 원하는 광고(위로 올릴 만한 후보). 입찰가는 바꾸지 않음."""
+    fit = ctr_curve(items)
+    if not fit:
+        return None
+    c, e = fit
+    exp_ctr = lambda r: c * max(1.0, r) ** -e
+    kws = [it for it in items if it.level == "keyword" and it.imp >= CTR_MIN_IMP and it.rank]
+    tot_i = sum(it.imp for it in kws)
+    acct = sum(it.clk for it in kws) / tot_i if tot_i else 0
+    low, high, rank_only = [], [], []
+    for it in kws:
+        ex = it.imp * exp_ctr(it.rank)
+        if ex < CTR_MIN_EXP:
+            continue
+        z = (it.clk - ex) / math.sqrt(ex)
+        row = {"id": it.id, "name": it.name, "adgroup": it.adgroup, "rank": round(it.rank, 1), "imp": round(it.imp),
+               "clk": round(it.clk), "ctr": round(it.clk / it.imp, 4), "exp": round(ex / it.imp, 4),
+               "ratio": round(it.clk / ex, 2), "cost": round(it.cost)}
+        if z <= -CTR_Z and it.clk <= ex * 0.6:
+            low.append(row)
+        elif z >= CTR_Z and it.clk >= ex * 1.5:
+            high.append(row)
+        elif 0.75 <= it.clk / ex <= 1.35 and acct and it.clk / it.imp < acct * 0.7 and it.rank > 3:
+            rank_only.append(row)
+    if not (low or high or rank_only):
+        return None
+    top = lambda xs: sorted(xs, key=lambda x: -x["cost"])[:CTR_LIST]
+    return {"low": top(low), "high": top(high), "rankOnly": top(rank_only),
+            "curve": {str(r): round(exp_ctr(r), 4) for r in (1, 2, 3, 5)}}
+
+
 # ───────── 2. 예산 소진 ─────────
 def budget_exhaustion(campaigns: list[dict], hourly: dict[str, dict[str, dict]], yesterday_cost: dict[str, float],
                       camp_verdict: dict[str, str], week_avg: dict[str, float] | None = None, mode: str = "profit") -> list[dict]:
