@@ -479,14 +479,34 @@ def _extras(api, cid, s, result, daily, camp_name, group_names, product_items, t
                 a["conv"] = to_num((ast.get(a["adId"]) or {}).get("ccnt"))
                 a["sales"] = to_num((ast.get(a["adId"]) or {}).get("convAmt"))
             cands = low_ctr_ads(text_ads)
-            # 문구를 더 잘 쓰게: 그 광고그룹에서 클릭이 많은 키워드(제목에 넣으면 품질지수↑)와 이 계정에서 잘 눌린 문구
+            # 순위를 감안한 판단: 문구 하나뿐인 그룹은 계정 평균과 비교해 순위 낮은 그룹만 걸렸음 → 순위 탓이면 빼고,
+            # 순위를 감안해도 덜 눌리는 그룹(문구가 검색어와 안 맞음)은 그 그룹의 대표 문구를 넣음 (optimize.weak_groups)
+            from optimize import ctr_curve, weak_groups
+            weak = soft("문구 · 연관성 약한 광고그룹", lambda: weak_groups(result["items"])) or {}
+            curve_ok = bool(soft("순위별 클릭률", lambda: ctr_curve(result["items"])))
+            n_ads: dict[str, int] = {}
+            for a in text_ads:
+                n_ads[a.get("adgroupId", "")] = n_ads.get(a.get("adgroupId", ""), 0) + 1
+            if curve_ok:     # 순위별 보통 클릭률을 알 때만 '순위 탓' 문구를 뺌 (모르면 예전 기준 그대로)
+                cands = [c for c in cands if n_ads.get(c.get("adgroupId", ""), 0) > 1 or c.get("adgroupId") in weak]
+                have = {c.get("adgroupId") for c in cands}
+                for gid in sorted(weak, key=lambda g: -sum(to_num(a["imp"]) for a in text_ads if a.get("adgroupId") == g)):
+                    grp = [a for a in text_ads if a.get("adgroupId") == gid and a.get("imp", 0) > 0]
+                    if gid in have or not grp or len(cands) >= 6:
+                        continue
+                    a = max(grp, key=lambda x: x["imp"])
+                    ctr = a["clk"] / a["imp"] if a["imp"] else 0
+                    cands.append({**a, "ctr": round(ctr, 4), "groupCtr": round(ctr, 4), "weak": True})
+            # 문구를 더 잘 쓰게: 그 광고그룹에서 클릭이 많은 키워드(제목에 넣으면 품질지수↑)와 이 계정에서 잘 눌린 문구.
+            # 순위에 비해 덜 눌리는 키워드가 있으면 그 키워드를 먼저 (문구에 그 말이 없어 안 눌리는 경우가 많음)
             kws: dict[str, list] = {}
             for it in result["items"]:
                 if it.level == "keyword" and it.adgroup_id:
                     kws.setdefault(it.adgroup_id, []).append(it)
             for c in cands:
-                top = sorted(kws.get(c.get("adgroupId", ""), []), key=lambda i: -i.clk)[:3]
-                c["keywords"] = [i.name for i in top]
+                top = [i.name for i in sorted(kws.get(c.get("adgroupId", ""), []), key=lambda i: -i.clk)]
+                low = weak.get(c.get("adgroupId", ""), [])
+                c["keywords"] = (low + [n for n in top if n not in low])[:3]
             winners = winning_ads(text_ads)
             # AI 새 문구는 확장 운영이 켜진 업체만 (직접 운영하지 않는 업체는 아무도 쓰지 않아 AI 비용만 나감, 사용자 결정 12-12)
             sugg = suggest_ad_copy(cands, winners) if use_ai and creative_ai else {}
@@ -494,6 +514,7 @@ def _extras(api, cid, s, result, daily, camp_name, group_names, product_items, t
             for a in text_ads:
                 per_group[a.get("adgroupId", "")] = per_group.get(a.get("adgroupId", ""), 0) + 1
             return [{k: c.get(k, "") for k in ("adId", "adgroupId", "campaign", "adgroup", "headline", "description", "ctr", "groupCtr")}
+                    | ({"why": "순위를 감안해도 이 광고그룹 키워드가 덜 눌림: " + ", ".join(weak.get(c.get("adgroupId", ""), [])[:3])} if c.get("weak") else {})
                     | {"suggestions": sugg.get(c["adId"], []), "groupAds": per_group.get(c.get("adgroupId", ""), 0)}
                     for c in cands]
         ad_copy = soft("광고 문구 분석", copy) or []
