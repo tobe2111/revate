@@ -1,0 +1,70 @@
+name: oracle-a1-retry
+# 오라클 도쿄 무료 Arm 서버(urteam-runner)를 15분마다 신청한다.
+# 만들어지면 이 작업은 스스로 꺼진다. 필요한 비밀 칸: OCI_CONFIG, OCI_PRIVATE_KEY.
+on:
+  schedule:
+    - cron: '7,22,37,52 * * * *'
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+  actions: write
+
+concurrency:
+  group: oracle-a1-retry
+  cancel-in-progress: false
+
+jobs:
+  grab:
+    if: github.repository == 'tobe2111/revate'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: .github/oracle
+      - name: check secrets
+        id: chk
+        env:
+          CFG: ${{ secrets.OCI_CONFIG }}
+          KEY: ${{ secrets.OCI_PRIVATE_KEY }}
+        run: |
+          if [ -z "$CFG" ] || [ -z "$KEY" ]; then
+            echo "::notice::OCI_CONFIG / OCI_PRIVATE_KEY 비밀 칸이 아직 비어 있어 건너뜀"
+            echo "ready=no" >> "$GITHUB_OUTPUT"
+          else
+            echo "ready=yes" >> "$GITHUB_OUTPUT"
+          fi
+      - name: install oci cli
+        if: steps.chk.outputs.ready == 'yes'
+        run: pip install --quiet oci-cli
+      - name: write oci config
+        if: steps.chk.outputs.ready == 'yes'
+        env:
+          CFG: ${{ secrets.OCI_CONFIG }}
+          KEY: ${{ secrets.OCI_PRIVATE_KEY }}
+        run: |
+          mkdir -p ~/.oci && chmod 700 ~/.oci
+          printf '%s\n' "$KEY" > ~/.oci/key.pem && chmod 600 ~/.oci/key.pem
+          printf '%s\n' "$CFG" | tr -d '\r' | grep -v '^key_file' > ~/.oci/config
+          grep -q '^\[DEFAULT\]' ~/.oci/config || sed -i '1i [DEFAULT]' ~/.oci/config
+          echo "key_file=$HOME/.oci/key.pem" >> ~/.oci/config
+          grep -q '^region=' ~/.oci/config || echo "region=ap-tokyo-1" >> ~/.oci/config
+          chmod 600 ~/.oci/config
+          oci setup repair-file-permissions --file ~/.oci/config >/dev/null 2>&1 || true
+      - name: try to create server
+        id: grab
+        if: steps.chk.outputs.ready == 'yes'
+        env:
+          OCI_CLI_SUPPRESS_FILE_PERMISSIONS_WARNING: 'True'
+        run: bash .github/oracle/grab-a1.sh
+      - name: turn this job off once the server exists
+        if: steps.grab.outputs.result == 'created' || steps.grab.outputs.result == 'exists'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          echo "::notice::urteam-runner 서버가 있음. 재시도 작업을 끔"
+          gh api -X PUT "repos/${{ github.repository }}/actions/workflows/oracle-a1-retry.yml/disable"
+      - name: clean up
+        if: always()
+        run: rm -rf ~/.oci
