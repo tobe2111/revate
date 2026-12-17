@@ -848,6 +848,10 @@ def run_autopilot(dash, cid: str) -> str:
                 log("  자동 운영: 자동 브레이크 (광고비 급증)")
                 return "⛔ " + str(r["skipped"])
             n += len(r.get("done") or [])
+            if isinstance(r.get("stuck"), dict) and "stuck:" + task not in why:
+                # 홈페이지가 '며칠째 같은 이유로 빈손'이라고 알려 준 일 (조건이 이 계정에 맞지 않아 조용히 멈춘 것), 매일 점검이 이 줄을 봄
+                st = r["stuck"]
+                why["stuck:" + task] = f"⚠ 멈춤 의심 {int(st.get('days') or 0)}일째: " + re.sub(r"[0-9][0-9,]*", "#", str(st.get("reason", "")))[:80]
             if task == "bids" and isinstance(r.get("planned"), dict) and "bids_plan" not in why:
                 # 판정 개수는 키워드 이름 · 금액이 아니라 공개 로그에 남겨도 됨 ('왜 오늘 아무것도 안 바꿨나'를 바로 보게)
                 pl = r["planned"]
