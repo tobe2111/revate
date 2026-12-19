@@ -27,6 +27,8 @@ GROWTH_UP_RATIO = 1.1      # 매출 성장 목표: 손익분기의 1.1배만 넘
 VERDICT_ORDER = ["중단 검토", "감액", "증액", "유지", "판단 보류"]
 BASELINE_MIN, BASELINE_MAX = 100.0, 1500.0   # 기준선 ROAS(%) 로 쓸 수 있는 범위, 홈페이지(ads.js)와 같게
 BASELINE_KEEP = 0.6        # 기준선 모드: 기준선의 이 배수 이상이면 '유지' (기준선은 계정 평균이라 절반은 늘 아래에 있음, 평균 근처까지 줄이지 않음)
+PROFIT_MIN_CONV = 5      # 이익 기준으로 판단하려면 판단 기간 전환이 이만큼은 있어야 (그 전엔 효율 기준)
+PROFIT_MIN_KEYWORDS = 30  # … 클릭이 있는 키워드가 이만큼 넘게 흩어진 계정에서만 (작은 계정 · 쿠팡 · GFA 표는 그대로)
 PLACEHOLDER_ORDER_VALUE = 1000   # 전환 1건 평균 금액이 이보다 작으면 실제 매출이 아닌 자리 채우기 값으로 봄
 MIN_UP_CONV = 3            # 증액은 전환이 이만큼은 있어야 (큰 주문 한 건으로 몇 주씩 입찰가를 올리지 않게)
 
@@ -510,6 +512,13 @@ def analyze(items: list[Item], s: Settings) -> dict:
     # 전환 금액이 '자리 채우기' 값(1원 · 1,000원)으로 잡히는 계정, 병원 · 상담형에서 흔함. 이걸로 이익을 계산하면
     # 거의 모든 키워드가 손익분기 아래가 되어 '중단 검토'가 쏟아짐 → 효율 기준으로
     t_sales, t_conv = sum(it.sales for it in items), sum(it.conv for it in items)
+    # 전환이 막 잡히기 시작한 계정(투모로우 12-19: 키워드 264개에 전환 몇 건): 몇 건으로 이익을 판단하면 팔린 적 없는 키워드가
+    # '중단 검토'로 쏟아지고, 기준선도 없어 자동 운영이 통째로 멈췄음. 전환이 PROFIT_MIN_CONV 건은 쌓일 때까지 효율 기준으로
+    n_kw = sum(1 for it in items if it.level == "keyword" and it.clk > 0)
+    if mode == "profit" and t_conv < PROFIT_MIN_CONV and n_kw >= PROFIT_MIN_KEYWORDS:
+        mode = "efficiency"
+        for it in items:
+            it.extra["fewConv"] = True
     if mode == "profit" and t_conv >= 3 and t_sales / t_conv < PLACEHOLDER_ORDER_VALUE:
         mode = "efficiency"
         for it in items:

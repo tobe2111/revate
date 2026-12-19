@@ -1331,7 +1331,9 @@ def build_report(api: NaverAds, client: dict, s: Settings, today: dt.date, *,
     if lead_info and lead_info.get("suspect"):
         diagnostics.append(f"문의 추적: 네이버 클릭보다 문의 · 방문이 비정상적으로 많음, 가짜 신호 의심, 판단에 안 씀 (버린 문의 {lead_info.get('capped', 0)}건)")
     result = analyze(items, s)
-    if result["mode"] == "efficiency" and any(it.conv > 0 for it in items):
+    if result["mode"] == "efficiency" and any(it.extra.get("fewConv") for it in items):
+        diagnostics.append("전환이 막 잡히기 시작함, 판단 기간 전환이 몇 건 더 쌓일 때까지 클릭 효율로 판단")
+    elif result["mode"] == "efficiency" and any(it.conv > 0 for it in items):
         diagnostics.append("전환 건수는 잡히는데 매출 금액이 0, 이익을 못 재 클릭 효율로 판단함. 전환 스크립트에 금액(value)을 넣어야 이익 판단이 됨")
     lead_mode = bool(lead_info and lead_info["used"] and lead_info["implied"] and result["mode"] == "profit")
     if lead_mode:

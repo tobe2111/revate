@@ -5068,6 +5068,25 @@ class LenientExpandTest(unittest.TestCase):
         self.assertEqual([x["term"] for x in got], ["잔디 시공"])          # 줄이라는 판정이 많은 그룹(B)은 여전히 빼
 
 
+class FewConvTest(unittest.TestCase):
+    def test_few_sales_on_many_keywords_stay_efficiency(self):
+        # 투모로우 12-19: 키워드 264개에 전환 몇 건이 잡히자 이익 기준으로 바뀌어 '중단 검토'가 나오고 자동 운영이 통째로 멈췄음
+        from analyze import analyze
+        s = Settings(margin=30)
+
+        def kw(i, conv=0, sales=0):
+            it = Item(id=f"nkw-{i}", name=f"k{i}", level="keyword", campaign="c", adgroup="g", adgroup_id="grp-1")
+            it.clk, it.imp, it.cost, it.conv, it.sales = 40, 1000, 20000, conv, sales
+            return it
+        few = [kw(i) for i in range(40)] + [kw("s", 2, 100000)]
+        self.assertEqual(analyze(few, s)["mode"], "efficiency")
+        self.assertFalse([i for i in few if i.verdict == "중단 검토"])
+        many = [kw(i) for i in range(40)] + [kw(f"s{j}", 2, 100000) for j in range(3)]
+        self.assertEqual(analyze(many, s)["mode"], "profit")             # 전환 6건이면 이익 기준
+        small = [kw(i) for i in range(5)] + [kw("s", 1, 100000)]
+        self.assertEqual(analyze(small, s)["mode"], "profit")            # 작은 계정은 그대로
+
+
 class DashRedirectTest(unittest.TestCase):
     def test_follows_moved_site_with_same_method_only_to_ur_team(self):
         # 12-14 밤 홈페이지가 새 주소로 옮겨 옛 주소가 301 을 돌려주자, POST 가 GET 으로 바뀌어 405 로 리포트 · 감지가 멈춤
