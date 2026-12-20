@@ -2763,6 +2763,15 @@ class AiMarketingOpsTest(unittest.TestCase):
         self.assertEqual(alerts[0]["campaigns"][0]["캠페인"], "침대")
 
 
+class ElapsedLabelTest(unittest.TestCase):
+    def test_reads_like_speech(self):
+        from naverads.run import elapsed_label
+        self.assertEqual(elapsed_label(45), "45초")
+        self.assertEqual(elapsed_label(180), "3분")
+        self.assertEqual(elapsed_label(3900), "1시간 5분")
+        self.assertEqual(elapsed_label(-3), "0초")
+
+
 class ShardTest(unittest.TestCase):
     def test_shards_cover_everyone_once_and_stay_stable(self):
         from run import pick_shard, shard_of
