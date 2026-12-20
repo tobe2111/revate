@@ -376,6 +376,7 @@ def main() -> None:
             api = accounts.api_for(client["id"])
             api.deadline = time.time() + CLIENT_BUDGET_S       # 여러 고객이 같은 키(같은 연결)를 쓰므로 고객마다 새로 정함
             before = api.calls
+            api.report_wait_s, api.report_jobs, api.report_late = 0.0, 0, 0
             pre_diags: list[str] = []
             # 리포트 판정 기간(어제까지 PERIOD_DAYS 일)과 같은 기간으로, 기간이 다르면 실매출 비교가 틀어짐
             store = fetch_store(client["id"], today - dt.timedelta(days=PERIOD_DAYS), today - dt.timedelta(days=1),
@@ -449,7 +450,9 @@ def main() -> None:
                 if memo:
                     report["weeklyMemo"] = memo
                     lines = ["📌 이번 주 우선순위 (AI 마케터)"] + memo.splitlines() + [""] + list(lines)
-            log(f"{n}번째: 분석 완료 (항목 {report['itemCount']}개, API {api.calls - before}회, AI {'O' if comment else 'X'})")
+            log(f"{n}번째: 분석 완료 (항목 {report['itemCount']}개, API {api.calls - before}회, AI {'O' if comment else 'X'})"
+                + (f" · 네이버 보고서 {api.report_jobs}개 기다림 {int(api.report_wait_s)}초" if api.report_jobs else "")
+                + (f" · 못 받은 보고서 {api.report_late}개" if api.report_late else ""))
             log_counts(report, conf)
 
             if mode == "dry-run":
