@@ -2869,6 +2869,26 @@ class SimGateTest(unittest.TestCase):
                 self.assertGreaterEqual(len(b[scen][m]), 3, (scen, m))
 
 
+class SimSearchTest(unittest.TestCase):
+    def test_candidates_move_current_values_one_step(self):
+        import analyze as A, sim_search as SS
+        cs = SS.candidates()
+        self.assertGreaterEqual(len(cs), 10)
+        self.assertTrue(all(len(c) == 1 for c in cs))
+        for c in cs:
+            (k, v), = c.items()
+            cur = getattr(A.Settings(), k[2:]) if k.startswith("s_") else getattr(A, k)
+            self.assertNotEqual(v, cur)
+
+    def test_override_runs_and_restores(self):
+        import analyze as A, sim_gate as G
+        before = A.TARGET_CPC_SHARE
+        scen, m = next(iter(G.SCENARIOS)), next(iter(G.MARKETS))
+        G._one((scen, m, 1, {"TARGET_CPC_SHARE": 0.5, "s_min_clicks": 25}))
+        self.assertEqual(A.TARGET_CPC_SHARE, before)
+        self.assertEqual(A.Settings.from_dict({}).min_clicks, A.Settings().min_clicks)
+
+
 class TopCallsTest(unittest.TestCase):
     def test_top_three(self):
         from naverads.run import top_calls
