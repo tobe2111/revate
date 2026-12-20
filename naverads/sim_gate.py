@@ -35,17 +35,38 @@ MARKETS = {"시장1": {"elasticity": 0.8, "visible_ranks": 10}, "시장2": {"ela
 
 
 def _one(job):
-    scen, market, seed = job
+    scen, market, seed = job[:3]
+    over = job[3] if len(job) > 3 else {}
     sys.path.insert(0, str(HERE))
     import simulate as S
-    S.MARKET.update(MARKETS[market])
-    S.ABLATE.clear()
-    S.ABLATE.update(SCENARIOS[scen])
-    return scen, market, seed, round(S.run(seed, "ours")["profit"])
+    import analyze as A
+    # 바꿔 볼 값: 판단 엔진의 기준값(analyze 이름) · 설정값('s_' + 이름), 실행이 끝나면 되돌림
+    saved = {k: getattr(A, k) for k in over if not k.startswith("s_") and hasattr(A, k)}
+    sover = {k[2:]: v for k, v in over.items() if k.startswith("s_")}
+    fd = A.Settings.from_dict.__func__
+    try:
+        for k, v in over.items():
+            if k in saved:
+                setattr(A, k, v)
+        if sover:
+            def _fd(cls, d, _fd=fd):
+                x = _fd(cls, d)
+                for k, v in sover.items():
+                    setattr(x, k, v)
+                return x
+            A.Settings.from_dict = classmethod(_fd)
+        S.MARKET.update(MARKETS[market])
+        S.ABLATE.clear()
+        S.ABLATE.update(SCENARIOS[scen])
+        return scen, market, seed, round(S.run(seed, "ours")["profit"])
+    finally:
+        for k, v in saved.items():
+            setattr(A, k, v)
+        A.Settings.from_dict = classmethod(fd)
 
 
-def run_all(seeds: int = SEEDS) -> dict:
-    jobs = [(s, m, sd) for s in SCENARIOS for m in MARKETS for sd in range(1, seeds + 1)]
+def run_all(seeds: int = SEEDS, over: dict | None = None, first: int = 1) -> dict:
+    jobs = [(s, m, sd, over or {}) for s in SCENARIOS for m in MARKETS for sd in range(first, first + seeds)]
     out: dict = {}
     with ProcessPoolExecutor(max_workers=os.cpu_count() or 2) as ex:
         for scen, market, seed, p in ex.map(_one, jobs):

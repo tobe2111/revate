@@ -1,0 +1,34 @@
+name: 광고 AI 판단 기준 찾기 (매주)
+
+# 매주 일요일 새벽, 판단 기준값을 하나씩 위아래로 바꿔 가상 계정 8종 × 시장 2 로 8주 운영을 돌려 봄 (sim_search.py).
+# 어디서도 확실히 나빠지지 않고 처음 보는 시드로 다시 확인해도 확실히 좋아지는 후보가 나오면 결과 칸에 적고
+# 운영사 내부 주소(REPORT_TO)로만 알림. 코드 · 고객 계정 · 광고는 바꾸지 않음 (채택은 PR 로, 판단 품질 지킴이가 다시 확인).
+on:
+  schedule:
+    - cron: "17 18 * * 6"    # 한국시간 일요일 03:17
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: naverads-search
+  cancel-in-progress: false
+
+jobs:
+  search:
+    if: github.repository == 'tobe2111/revate'
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install --quiet -r naverads/requirements.txt
+      - name: 후보 찾기
+        env:
+          SMTP_USER: ${{ secrets.SMTP_USER }}
+          SMTP_PASS: ${{ secrets.SMTP_PASS }}
+          REPORT_TO: ${{ secrets.REPORT_TO }}
+        run: python naverads/sim_search.py
