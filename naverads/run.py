@@ -109,6 +109,10 @@ class Dashboard:
     def put_report(self, cid: str, report: dict) -> None:
         res = self.call("PUT", f"/ads/api/reports/{cid}", report) or {}
         carry_plan(report, res.get("plan") if isinstance(res, dict) else None)
+        mc = res.get("modeChanged") if isinstance(res, dict) else None
+        if isinstance(mc, dict):
+            # 판단 기준이 바뀐 날 (12-19 투모로우처럼 전환이 잡히기 시작하면 효율 → 이익), 매일 점검이 이 줄을 봄
+            log(f"  ⚠ 판단 기준 바뀜: {str(mc.get('fromName', ''))[:20]} → {str(mc.get('toName', ''))[:20]}")
 
     def notify(self, cid: str, payload: dict) -> dict:
         """알림톡 (홈페이지의 알림톡 기능으로 발송). 템플릿 승인 전이면 {ok: False, reason}."""
