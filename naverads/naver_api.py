@@ -24,6 +24,9 @@ BASE_URL = "https://api.searchad.naver.com"
 STAT_FIELDS = ["impCnt", "clkCnt", "salesAmt", "ccnt", "convAmt", "avgRnk"]
 
 
+STAT_WAIT_BUDGET = 480.0   # 한 고객에게 보고서 기다림을 최대 8분까지 (그 뒤는 짧게만)
+
+
 class NaverAdsError(RuntimeError):
     def __init__(self, status: int, message: str, where: str = ""):
         super().__init__(f"HTTP {status}: {message}")
@@ -76,6 +79,9 @@ class NaverAds:
         self._last = 0.0
         self._open = opener or urllib.request.urlopen
         self.calls = 0
+        self.report_wait_s = 0.0      # 네이버 보고서(stat-reports) 만들어지기를 기다린 시간 합계 (고객마다 run.py 가 0 으로)
+        self.report_jobs = 0
+        self.report_late = 0          # 기다리다 포기한 보고서 수
         self.bad_stat_ids: set[str] = set()     # 성과 조회를 지원하지 않는 대상 (이 계정 동안 다시 묻지 않음)
         # 고객 한 곳에 쓸 수 있는 시각(초 단위 time.time()). 넘으면 더 부르지 않고 바로 실패,
         # 응답이 없는 계정 하나가 묶음의 3시간을 다 써서 뒤 고객들이 그날 리포트를 못 받는 일을 막음
@@ -355,7 +361,12 @@ class NaverAds:
                 jobs[(tp, day)] = job["reportJobId"]
         out: dict[tuple[str, str], list[list[str]]] = {}
         pending = dict(jobs)
-        deadline = time.time() + wait
+        # 한 고객의 보고서 기다림 합계에 상한 (12-19~20: 네이버 보고서가 느려져 묶음 하나가 15분 → 1시간 넘게 걸림).
+        # 상한을 넘으면 남은 보고서는 짧게만 기다리고 없으면 그 부가 분석을 건너뜀 (리포트 자체는 나감)
+        left = max(20.0, STAT_WAIT_BUDGET - self.report_wait_s)
+        wait = min(wait, left)
+        t0 = time.time()
+        deadline = t0 + wait
         while pending and time.time() < deadline:
             for day, jid in list(pending.items()):
                 info = self.get(f"/stat-reports/{jid}", cid) or {}
@@ -370,6 +381,9 @@ class NaverAds:
                     pending.pop(day)
             if pending:
                 time.sleep(5)
+        self.report_wait_s += time.time() - t0
+        self.report_jobs += len(jobs)
+        self.report_late += len(pending)
         for jid in jobs.values():
             try:
                 self.request("DELETE", f"/stat-reports/{jid}", cid)
