@@ -2763,6 +2763,14 @@ class AiMarketingOpsTest(unittest.TestCase):
         self.assertEqual(alerts[0]["campaigns"][0]["캠페인"], "침대")
 
 
+class TopCallsTest(unittest.TestCase):
+    def test_top_three(self):
+        from naverads.run import top_calls
+        self.assertEqual(top_calls({"stats": 300, "keywords": 40, "stat-reports": 200, "ads": 5}),
+                         " · 많이 부른 곳 stats 300 · stat-reports 200 · keywords 40")
+        self.assertEqual(top_calls({}), "")
+
+
 class IdleReportTest(unittest.TestCase):
     def test_idle_account_asks_naver_nothing(self):
         from naverads.naver_api import NaverAds

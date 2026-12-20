@@ -84,6 +84,7 @@ class NaverAds:
         self._last = 0.0
         self._open = opener or urllib.request.urlopen
         self.calls = 0
+        self.call_kinds: dict[str, int] = {}    # 주소 첫 마디별 호출 수 (느린 날 어디서 많이 부르는지 보이게)
         self.report_wait_s = 0.0      # 네이버 보고서(stat-reports) 만들어지기를 기다린 시간 합계 (고객마다 run.py 가 0 으로)
         self.report_jobs = 0
         self.report_late = 0          # 기다리다 포기한 보고서 수
@@ -117,6 +118,8 @@ class NaverAds:
             })
             self._last = time.time()
             self.calls += 1
+            kind = path.strip("/").split("/", 1)[0] or "?"
+            self.call_kinds[kind] = self.call_kinds.get(kind, 0) + 1
             try:
                 with self._open(req, timeout=60) as resp:
                     raw = resp.read().decode("utf-8")

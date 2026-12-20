@@ -381,6 +381,7 @@ def main() -> None:
             api.deadline = time.time() + CLIENT_BUDGET_S       # 여러 고객이 같은 키(같은 연결)를 쓰므로 고객마다 새로 정함
             before = api.calls
             api.report_wait_s, api.report_jobs, api.report_late = 0.0, 0, 0
+            api.call_kinds = {}
             t0 = time.time()                                  # 고객 한 곳에 걸린 시간 (느린 날 어디서 늦는지 보이게)
             pre_diags: list[str] = []
             # 리포트 판정 기간(어제까지 PERIOD_DAYS 일)과 같은 기간으로, 기간이 다르면 실매출 비교가 틀어짐
@@ -457,6 +458,7 @@ def main() -> None:
                     lines = ["📌 이번 주 우선순위 (AI 마케터)"] + memo.splitlines() + [""] + list(lines)
             log(f"{n}번째: 분석 완료 (항목 {report['itemCount']}개, API {api.calls - before}회, AI {'O' if comment else 'X'})"
                 + f" · 걸린 시간 {elapsed_label(time.time() - t0)}"
+                + top_calls(api.call_kinds)
                 + (f" · 네이버 보고서 {api.report_jobs}개 기다림 {int(api.report_wait_s)}초" if api.report_jobs else "")
                 + (f" · 못 받은 보고서 {api.report_late}개" if api.report_late else ""))
             log_counts(report, conf)
@@ -624,6 +626,12 @@ def send_monthly(dash, mailer, api, client, conf, s, month, emails) -> str:
         return " · 월간 보고서 저장"
     except Exception as e:  # noqa: BLE001
         return f" · 월간 보고서 실패({type(e).__name__}), Actions 의 month 칸과 only 칸(이 고객 번호)으로 다시 만들 수 있음"
+
+
+def top_calls(kinds: dict) -> str:
+    """가장 많이 부른 네이버 주소 3가지: ' · 많이 부른 곳 stats 300 · stat-reports 200 · keywords 40'."""
+    top = sorted(((v, k) for k, v in (kinds or {}).items() if v), reverse=True)[:3]
+    return (" · 많이 부른 곳 " + " · ".join(f"{k} {v}" for v, k in top)) if top else ""
 
 
 def elapsed_label(sec: float) -> str:
