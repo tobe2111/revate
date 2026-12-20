@@ -1,0 +1,100 @@
+"""판단 품질 지킴이: 코드를 바꿀 때마다 같은 가상 계정들로 8주 운영을 돌려, 저장해 둔 성적보다 확실히 나빠졌으면 실패.
+
+- 계정 8종: 전환 추적 있음/없음 × 보통/키워드 흩어짐 × 관리 안 됨/잘 관리됨, 시장 2가지, 시드 고정.
+- 같은 시드끼리 이익 차이를 내고 95% 범위를 봄. 범위 위끝이 0 보다 작으면(확실히 나빠짐) 실패.
+- 일부러 판단을 바꿨으면(시뮬레이션으로 확인한 뒤) `python naverads/sim_gate.py --update` 로 기준을 새로 저장해 함께 커밋.
+고객 계정 · 네트워크를 쓰지 않음 (가상 계정만).
+"""
+from __future__ import annotations
+
+import json
+import math
+import os
+import statistics as st
+import sys
+from concurrent.futures import ProcessPoolExecutor
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+BASELINE = HERE / "sim_baseline.json"
+SEEDS = int(os.environ.get("SIM_GATE_SEEDS", "12"))
+LT = {"kw_lo": 15, "kw_hi": 30, "groups": 5, "vol_lo": 10, "vol_hi": 400}
+NC = {"no_conv": True, "intent_noise": 25}
+SCENARIOS = {
+    "추적있음·보통·관리안됨": {},
+    "추적있음·보통·잘관리됨": {"fair_start": True},
+    "추적있음·흩어짐·관리안됨": {**LT},
+    "추적있음·흩어짐·잘관리됨": {**LT, "fair_start": True},
+    "추적없음·보통·관리안됨": {**NC},
+    "추적없음·보통·잘관리됨": {**NC, "fair_start": True},
+    "추적없음·흩어짐·관리안됨": {**NC, **LT},
+    "추적없음·흩어짐·잘관리됨": {**NC, **LT, "fair_start": True},
+}
+MATERIAL = 2.0   # 만 원, 8주 이익 차이가 이보다 작으면 같은 것으로
+MARKETS = {"시장1": {"elasticity": 0.8, "visible_ranks": 10}, "시장2": {"elasticity": 1.6, "visible_ranks": 5}}
+
+
+def _one(job):
+    scen, market, seed = job
+    sys.path.insert(0, str(HERE))
+    import simulate as S
+    S.MARKET.update(MARKETS[market])
+    S.ABLATE.clear()
+    S.ABLATE.update(SCENARIOS[scen])
+    return scen, market, seed, round(S.run(seed, "ours")["profit"])
+
+
+def run_all(seeds: int = SEEDS) -> dict:
+    jobs = [(s, m, sd) for s in SCENARIOS for m in MARKETS for sd in range(1, seeds + 1)]
+    out: dict = {}
+    with ProcessPoolExecutor(max_workers=os.cpu_count() or 2) as ex:
+        for scen, market, seed, p in ex.map(_one, jobs):
+            out.setdefault(scen, {}).setdefault(market, {})[str(seed)] = p
+    return out
+
+
+def compare(base: dict, now: dict) -> tuple[list[str], list[str]]:
+    """(표 줄, 확실히 나빠진 칸). 차이 = 지금 − 기준, 만 원."""
+    lines, worse = ["| 계정 | 시장 | 차이(만 원) | 95% 범위 | 판정 |", "|---|---|---:|---|---|"], []
+    for scen in SCENARIOS:
+        for m in MARKETS:
+            b, n = base.get(scen, {}).get(m, {}), now.get(scen, {}).get(m, {})
+            seeds = [s for s in n if s in b]
+            if len(seeds) < 3:
+                lines.append(f"| {scen} | {m} | - | - | 기준 없음 |")
+                continue
+            d = [(n[s] - b[s]) / 1e4 for s in seeds]
+            mu = st.mean(d)
+            se = st.stdev(d) / math.sqrt(len(d)) if len(d) > 1 else 0.0
+            lo, hi = mu - 1.96 * se, mu + 1.96 * se
+            # 8주에 몇만 원 안 되는 차이는 반올림 · 순서 차이일 수 있어 판정에서 뺌
+            verdict = ("확실히 나빠짐" if hi < 0 and mu <= -MATERIAL else "확실히 좋아짐" if lo > 0 and mu >= MATERIAL else "같음")
+            if verdict == "확실히 나빠짐":
+                worse.append(f"{scen} {m}")
+            lines.append(f"| {scen} | {m} | {mu:+.1f} | {lo:+.1f} ~ {hi:+.1f} | {verdict} |")
+    return lines, worse
+
+
+def main(argv: list[str]) -> int:
+    now = run_all()
+    if "--update" in argv or not BASELINE.exists():
+        BASELINE.write_text(json.dumps(now, ensure_ascii=False, indent=1, sort_keys=True) + "\n")
+        print(f"기준 저장: {BASELINE.name} (계정 {len(SCENARIOS)}종 × 시장 {len(MARKETS)} × 시드 {SEEDS})")
+        return 0
+    lines, worse = compare(json.loads(BASELINE.read_text()), now)
+    report = "\n".join(["## 판단 품질 지킴이 (가상 계정 8주 운영, 저장한 기준 대비)", "", *lines, ""])
+    print(report)
+    if os.environ.get("GITHUB_STEP_SUMMARY"):
+        with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as f:
+            f.write(report + "\n")
+    if worse:
+        print("확실히 나빠진 곳: " + ", ".join(worse))
+        print("판단을 일부러 바꾼 것이고 시뮬레이션으로 확인했다면 `python naverads/sim_gate.py --update` 로 기준을 갱신해 함께 커밋하세요.")
+        return 1
+    if any("확실히 좋아짐" in ln for ln in lines):
+        print("좋아진 곳이 있음, 기준을 갱신하려면 `python naverads/sim_gate.py --update`")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

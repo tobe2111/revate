@@ -1,0 +1,45 @@
+name: 광고 분석 검사
+
+# 광고 분석 코드(naverads)를 바꾸는 PR · main 푸시마다 자동으로 돎.
+#  1) 시험 350여 개: 예전엔 매일 아침 실제 리포트 실행 때만 돌아, 잘못 합친 코드가 다음 날 아침 리포트를 통째로 멈출 수 있었음
+#  2) 판단 품질 지킴이(sim_gate.py): 가상 계정 8종 × 시장 2 × 시드 12 로 8주 운영을 돌려 저장한 기준보다 확실히 나빠지면 실패
+# 고객 계정 · 네트워크 · 비밀 값을 쓰지 않음 (가상 계정만).
+on:
+  pull_request:
+    paths: [naverads/**, .github/workflows/naverads-ci.yml]
+  push:
+    branches: [main]
+    paths: [naverads/**, .github/workflows/naverads-ci.yml]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: naverads-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install --quiet -r naverads/requirements.txt
+      - name: 시험
+        run: python -m unittest naverads/test_naverads.py
+
+  sim-gate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install --quiet -r naverads/requirements.txt
+      - name: 판단 품질 지킴이
+        run: python naverads/sim_gate.py
