@@ -2763,6 +2763,38 @@ class AiMarketingOpsTest(unittest.TestCase):
         self.assertEqual(alerts[0]["campaigns"][0]["캠페인"], "침대")
 
 
+class ReportListPollTest(unittest.TestCase):
+    def _api(self, list_reply):
+        from naverads.naver_api import NaverAds
+        api = NaverAds("k", "s", "0", min_interval=0)
+        state = {"n": 0}
+        calls = []
+        def req(method, path, customer_id=None, params=None, body=None, retries=4):
+            calls.append((method, path))
+            if method == "POST":
+                state["n"] += 1
+                return {"reportJobId": state["n"]}
+            if path == "/stat-reports":
+                return list_reply(state["n"])
+            if method == "GET":
+                return {"reportJobId": int(path.rsplit("/", 1)[1]), "status": "BUILT", "downloadUrl": "u"}
+            return None
+        api.request = req
+        api._download = lambda cid, url: [["row"]]
+        return api, calls
+
+    def test_one_list_call_instead_of_one_per_report(self):
+        api, calls = self._api(lambda n: [{"reportJobId": i, "status": "BUILT", "downloadUrl": "u"} for i in range(1, n + 1)])
+        got = api._run_report_jobs("9", [("AD_DETAIL", f"2026-12-{d:02d}") for d in range(1, 11)], 30)
+        self.assertEqual(len(got), 10)
+        self.assertEqual(sum(1 for m, p in calls if m == "GET" and p != "/stat-reports"), 0)
+
+    def test_falls_back_when_list_is_useless(self):
+        api, calls = self._api(lambda n: [])
+        got = api._run_report_jobs("9", [("AD_DETAIL", f"2026-12-{d:02d}") for d in range(1, 11)], 30)
+        self.assertEqual(len(got), 10)                       # 보고서를 잃지 않음
+
+
 class TopCallsTest(unittest.TestCase):
     def test_top_three(self):
         from naverads.run import top_calls
