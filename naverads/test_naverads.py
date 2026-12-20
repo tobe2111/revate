@@ -2850,6 +2850,25 @@ class LongTailMinClicksTest(unittest.TestCase):
         self.assertFalse(any(it.extra.get("longTail") for it in res["items"]))
 
 
+class SimGateTest(unittest.TestCase):
+    def test_flags_only_material_sure_losses(self):
+        import sim_gate as G
+        scen, m = next(iter(G.SCENARIOS)), next(iter(G.MARKETS))
+        base = {scen: {m: {str(i): 1_000_000 for i in range(1, 9)}}}
+        worse = {scen: {m: {str(i): 1_000_000 - 300_000 - i * 1000 for i in range(1, 9)}}}   # −30만 안팎
+        tiny = {scen: {m: {str(i): 1_000_000 - 5_000 for i in range(1, 9)}}}                 # −0.5만
+        self.assertEqual(G.compare(base, worse)[1], [f"{scen} {m}"])
+        self.assertEqual(G.compare(base, tiny)[1], [])
+        self.assertEqual(G.compare(base, base)[1], [])
+
+    def test_baseline_covers_every_scenario(self):
+        import json, sim_gate as G
+        b = json.loads(G.BASELINE.read_text())
+        for scen in G.SCENARIOS:
+            for m in G.MARKETS:
+                self.assertGreaterEqual(len(b[scen][m]), 3, (scen, m))
+
+
 class TopCallsTest(unittest.TestCase):
     def test_top_three(self):
         from naverads.run import top_calls
