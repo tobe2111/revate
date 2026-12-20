@@ -2763,6 +2763,19 @@ class AiMarketingOpsTest(unittest.TestCase):
         self.assertEqual(alerts[0]["campaigns"][0]["캠페인"], "침대")
 
 
+class IdleReportTest(unittest.TestCase):
+    def test_idle_account_asks_naver_nothing(self):
+        from naverads.naver_api import NaverAds
+        api = NaverAds("k", "s", "0", min_interval=0)
+        api._run_report_jobs = lambda *a, **k: self.fail("노출 없는 계정인데 보고서를 등록함")
+        api.mark_reports_empty("9", {"EXPKEYWORD": ["2026-12-19", "2026-12-18"]})
+        self.assertEqual(api.stat_reports("9", "EXPKEYWORD", ["2026-12-19", "2026-12-18"]), {"2026-12-19": [], "2026-12-18": []})
+        got = []
+        api._run_report_jobs = lambda cid, wanted, wait: got.append(wanted) or {}
+        api.stat_reports("9", "EXPKEYWORD", ["2026-12-17"])          # 표시하지 않은 날은 그대로 물음
+        self.assertEqual(got, [[("EXPKEYWORD", "2026-12-17")]])
+
+
 class ReportPollTest(unittest.TestCase):
     def test_polls_slower_after_a_minute(self):
         from naverads.naver_api import report_poll_s

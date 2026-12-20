@@ -341,6 +341,13 @@ class NaverAds:
         """여러 종류 보고서를 한꺼번에 등록하고 한 번에 기다림 (종류마다 따로 기다리던 시간을 줄임).
         받은 것은 기억해 두고, 뒤이은 stat_reports 가 그대로 씀."""
         got = self._run_report_jobs(cid, [(tp, d) for tp, days in specs.items() for d in days], wait)
+        self._remember_reports(cid, got)
+
+    def mark_reports_empty(self, cid: str, specs: dict[str, list[str]]) -> None:
+        """이 날짜들의 보고서는 비어 있다고 기억 (노출이 없던 계정, 등록 · 기다림 없이)."""
+        self._remember_reports(cid, {(tp, d): [] for tp, days in specs.items() for d in days})
+
+    def _remember_reports(self, cid, got) -> None:
         cache = self.__dict__.setdefault("_report_cache", {})
         for (tp, day), rows in got.items():
             cache[(cid, tp, day)] = rows

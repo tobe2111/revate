@@ -1306,7 +1306,12 @@ def build_report(api: NaverAds, client: dict, s: Settings, today: dt.date, *,
         if s.conv_basis != "all":
             specs["AD_CONVERSION_DETAIL"] = [(since + dt.timedelta(days=i)).isoformat() for i in range((last_day - since).days + 1)]
         try:
-            api.prefetch_reports(cid, specs)
+            if items:
+                api.prefetch_reports(cid, specs)
+            else:
+                # 12-20: 기간 내내 노출이 하나도 없는 계정도 보고서 수십 개를 등록하고 기다려 고객 한 곳에 11분 · API 440회.
+                # 노출이 없으면 같은 기간의 검색어 · 전환 상세 보고서도 비어 있으니 묻지 않음
+                api.mark_reports_empty(cid, specs)
         except Exception as e:  # noqa: BLE001, 미리 받기가 실패하면 원래대로 하나씩 받음
             diagnostics.append(f"보고서 미리 받기 실패: {type(e).__name__}")
     conv = ConvBasis(api, cid, s, since, until, last_day, kind, diagnostics)
