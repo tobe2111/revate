@@ -382,9 +382,17 @@ class NaverAds:
         wait = min(wait, left)
         t0 = time.time()
         deadline = t0 + wait
+        use_list = len(pending) > 3
         while pending and time.time() < deadline:
+            # 보고서가 많으면(한 고객 49개) 하나씩 묻지 않고 목록 한 번으로 상태를 봄 (12-20: 고객당 API 800회).
+            # 목록이 안 되거나 모양이 다르면 예전처럼 하나씩
+            listed = self._report_list(cid) if use_list else None
+            if not listed or not any(str(j) in listed for j in pending.values()):
+                listed, use_list = None, False      # 목록에 우리 보고서가 안 보이면 이 고객은 하나씩 묻기로
             for day, jid in list(pending.items()):
-                info = self.get(f"/stat-reports/{jid}", cid) or {}
+                info = listed.get(str(jid)) if listed is not None else None
+                if info is None or (info.get("status") == "BUILT" and not info.get("downloadUrl")):
+                    info = self.get(f"/stat-reports/{jid}", cid) or {}
                 status = info.get("status")
                 if status == "BUILT":
                     out[day] = self._download(cid, info.get("downloadUrl", ""))
@@ -407,6 +415,17 @@ class NaverAds:
             except NaverAdsError:
                 pass
         return out
+
+    def _report_list(self, cid: str) -> dict[str, dict] | None:
+        """등록된 보고서 목록 {번호: 정보}. 실패하거나 목록 모양이 아니면 None (하나씩 묻기로)."""
+        try:
+            rows = self.get("/stat-reports", cid)
+        except NaverAdsError:
+            return None
+        if not isinstance(rows, list):
+            return None
+        out = {str(r.get("reportJobId")): r for r in rows if isinstance(r, dict) and r.get("reportJobId") is not None}
+        return out if out or not rows else None
 
     def _download(self, cid: str, url: str) -> list[list[str]]:
         if not url:
