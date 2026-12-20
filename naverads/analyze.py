@@ -563,6 +563,15 @@ def analyze(items: list[Item], s: Settings) -> dict:
         mode = "efficiency"
         for it in items:
             it.extra["fewConv"] = True
+    # 마진율도 매출 기준선도 없는 계정(사장님이 '마진율을 몰라요'를 고름): 이익 판단은 '시작 전 매출 효율'을 손익분기 대신 쓰는데,
+    # 매출이 광고비보다 적으면(ROAS 100% 미만, 전환이 막 잡히기 시작한 계정) 그 기준선을 잡을 수 없음. 12-21 투모로우: 전환 5건을 넘어
+    # 이익 기준으로 넘어갔지만 기준선이 없어 자동 운영의 입찰가 · 예산 · 새 키워드가 멈춤 → 기준선을 잡을 만큼 팔릴 때까지 효율 기준으로
+    if mode == "profit" and not s.margin_confirmed and not s.baseline_roas:
+        t_real, t_cost = sum(it.sales for it in items), sum(it.cost for it in items)   # (판정 전이라 매출 원값으로)
+        if t_cost > 0 and t_real / t_cost * 100 < BASELINE_MIN:
+            mode = "efficiency"
+            for it in items:
+                it.extra["noBaseline"] = True
     if mode == "profit" and t_conv >= 3 and t_sales / t_conv < PLACEHOLDER_ORDER_VALUE:
         mode = "efficiency"
         for it in items:

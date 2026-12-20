@@ -1336,7 +1336,10 @@ def build_report(api: NaverAds, client: dict, s: Settings, today: dt.date, *,
     if lead_info and lead_info.get("suspect"):
         diagnostics.append(f"문의 추적: 네이버 클릭보다 문의 · 방문이 비정상적으로 많음, 가짜 신호 의심, 판단에 안 씀 (버린 문의 {lead_info.get('capped', 0)}건)")
     result = analyze(items, s)
-    if result["mode"] == "efficiency" and any(it.extra.get("fewConv") for it in items):
+    if result["mode"] == "efficiency" and any(it.extra.get("noBaseline") for it in items):
+        diagnostics.append("마진율을 모르고 매출이 아직 광고비보다 적어 '시작 전 매출 효율' 기준선을 잡을 수 없음, 기준선이 잡힐 만큼 팔릴 때까지 클릭 효율로 판단"
+                           " (마진율을 넣으면 바로 이익 기준)")
+    elif result["mode"] == "efficiency" and any(it.extra.get("fewConv") for it in items):
         diagnostics.append("전환이 막 잡히기 시작함, 판단 기간 전환이 몇 건 더 쌓일 때까지 클릭 효율로 판단")
     elif result["mode"] == "efficiency" and any(it.conv > 0 for it in items):
         diagnostics.append("전환 건수는 잡히는데 매출 금액이 0, 이익을 못 재 클릭 효율로 판단함. 전환 스크립트에 금액(value)을 넣어야 이익 판단이 됨")
