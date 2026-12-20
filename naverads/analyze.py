@@ -419,6 +419,16 @@ HISTORY_WEIGHT = 0.5        # 앞 기간 자료를 이만큼만 믿음 (오래�
 ZERO_SALES_EVIDENCE = 3.0   # 매출 0 으로 '끄기'를 말하려면 평소 구매율로 기대 구매가 이만큼은 돼야 함
 
 
+INTENT_PRIOR = False   # 실험 중: 이익 판단의 보정 기준을 '같은 광고그룹' 대신 '검색 의도 점수가 비슷한 키워드'부터 (AI 점수가 있을 때)
+INTENT_HOOK = None     # 시뮬레이션 전용: 판단 직전에 키워드마다 의도 점수를 넣음
+
+
+def intent_band(sc) -> int | None:
+    if sc is None:
+        return None
+    return 0 if sc < 40 else 1 if sc < 70 else 2
+
+
 def shrink_and_judge(items: list[Item], s: Settings) -> None:
     """통계 보정(경험적 베이즈): 클릭 1번당 인정 매출을 같은 광고그룹(부족하면 캠페인·계정) 평균 쪽으로
     클릭 수에 비례해 당깁니다. 클릭 40번이면 반반, 400번이면 거의 내 숫자.
@@ -434,11 +444,17 @@ def shrink_and_judge(items: list[Item], s: Settings) -> None:
             a[2] += it.conv
         return acc
     by_group, by_camp = pool(lambda i: (i.campaign, i.adgroup)), pool(lambda i: i.campaign)
+    use_band = INTENT_PRIOR and sum(1 for i in items if i.extra.get("intent") is not None) >= 5
+    by_band = pool(lambda i: intent_band(i.extra.get("intent"))) if use_band else {}
+    by_group_band = pool(lambda i: (i.campaign, i.adgroup, intent_band(i.extra.get("intent")))) if use_band else {}
     acct_real, acct_clk, acct_conv = sum(i.real for i in items), sum(i.clk for i in items), sum(i.conv for i in items)
     for it in items:
         if it.cost <= 0 or it.clk <= 0:
             continue
-        for real, clk, conv in (by_group[(it.campaign, it.adgroup)], by_camp[it.campaign], (acct_real, acct_clk, acct_conv)):
+        b = intent_band(it.extra.get("intent")) if use_band else None
+        chain = ([by_group_band[(it.campaign, it.adgroup, b)], by_band[b]] if b is not None else []) \
+            + [by_group[(it.campaign, it.adgroup)], by_camp[it.campaign], (acct_real, acct_clk, acct_conv)]
+        for real, clk, conv in chain:
             if clk >= 2 * k:
                 prior, prior_cvr = real / clk, (conv / clk if conv > 0 else None)   # 구매 건수가 없는 데이터면 모름
                 break
@@ -545,6 +561,8 @@ def analyze(items: list[Item], s: Settings) -> dict:
         mode = "efficiency"
         for it in items:
             it.extra["placeholderValue"] = True
+    if INTENT_HOOK:
+        INTENT_HOOK(items)
     s = longtail_settings(items, s, mode)
     for it in items:
         evaluate(it, s)
