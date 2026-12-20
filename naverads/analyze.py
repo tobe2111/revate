@@ -419,6 +419,8 @@ HISTORY_WEIGHT = 0.5        # 앞 기간 자료를 이만큼만 믿음 (오래�
 ZERO_SALES_EVIDENCE = 3.0   # 매출 0 으로 '끄기'를 말하려면 평소 구매율로 기대 구매가 이만큼은 돼야 함
 
 
+EXPLORE_MIN_CLICKS = 0   # 실험 중: 클릭 이만큼~판단 기준 사이 키워드도 보정 성적이 좋으면 조금 올려 봄 (0 = 끔)
+EXPLORE_RATIO = 1.0      # … 보정 ROAS 가 증액 기준의 이 배수 이상일 때
 INTENT_PRIOR = False   # 실험 중: 이익 판단의 보정 기준을 '같은 광고그룹' 대신 '검색 의도 점수가 비슷한 키워드'부터 (AI 점수가 있을 때)
 INTENT_HOOK = None     # 시뮬레이션 전용: 판단 직전에 키워드마다 의도 점수를 넣음
 
@@ -498,6 +500,10 @@ def shrink_and_judge(items: list[Item], s: Settings) -> None:
         if NO_RAISE_ON_LOSS and verdict == "증액" and it.profit < 0:
             verdict = "유지"
             extra.append("보정하면 좋아 보이지만 이번 기간 실제로는 손해, 올리지 않고 지켜봄")
+        if (EXPLORE_MIN_CLICKS and verdict == "유지" and it.level == "keyword" and EXPLORE_MIN_CLICKS <= it.clk < s.min_clicks
+                and it.profit > 0 and it.be and it.real_roas / it.be >= s.up_line * EXPLORE_RATIO):
+            verdict = "증액"
+            extra.append("클릭이 아직 적지만 보정하면 잘 팔리는 쪽, 조금 올려 자료를 빨리 모음")
         if before != verdict and abs(it.real_roas - raw) > 0.05:
             extra.append(f"표본 보정 (실측 {pct(raw)} → 보정 {pct(it.real_roas)})")
         set_verdict(it, verdict, s, *extra)
