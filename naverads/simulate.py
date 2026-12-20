@@ -734,6 +734,15 @@ def run(seed: int, mode: str) -> dict:
                 s = Settings.from_dict(conf)
                 if mode == "simple" or (mode == "ours" and ABLATE.get("shrink") is False):
                     s.prior_clicks = 0
+                if ABLATE.get("ip_noise") is not None and mode == "ours":     # 실험용: 이익 판단에 의도 점수 (구매 확률 순위 + 잡음)
+                    order = sorted(kws, key=lambda k: k.p_buy)
+                    irng = random.Random(seed * 29 + 7)
+                    sc_of = {k.id: 100 * n / max(1, len(order) - 1) + irng.gauss(0, ABLATE["ip_noise"]) for n, k in enumerate(order)}
+                    def _hook(items, _sc=sc_of):
+                        for it in items:
+                            if it.level == "keyword" and it.id in _sc:
+                                it.extra["intent"] = _sc[it.id]
+                    _an.INTENT_HOOK = _hook
                 api = SimAPI(kws, nxt, random.Random(seed * 13 + i))
                 rep = collect.build_report(api, {"id": "0", "name": "sim"}, s, nxt, use_ai=False)
                 if i >= WARMUP - 1:
@@ -790,6 +799,7 @@ def run(seed: int, mode: str) -> dict:
                 rep["_sim_day"] = nxt
                 applied += apply_report(kws, rep)
     finally:
+        _an.INTENT_HOOK = None
         collect.LAG_DAYS = saved_lag
         collect.LAG_MODE = saved_mode
         _opt.MAX_BID_OPT = saved_max
