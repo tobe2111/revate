@@ -2878,6 +2878,27 @@ class SimGateTest(unittest.TestCase):
                 self.assertGreaterEqual(len(b[scen][m]), 3, (scen, m))
 
 
+class NoBaselineModeTest(unittest.TestCase):
+    def _items(self, sales):
+        return [Item(id=f"k{i}", name=f"키워드{i}", level="keyword", campaign="c", adgroup="g",
+                     cost=10000.0, clk=40.0, imp=800.0, conv=1.0, sales=sales) for i in range(8)]
+
+    def test_unknown_margin_and_low_roas_stays_efficiency(self):
+        from analyze import analyze
+        s = Settings.from_dict({"margin": 25})
+        s.margin_confirmed = False                                     # 마진을 모르고 기준선도 아직 없음
+        res = analyze(self._items(5000.0), s)                          # ROAS 50%
+        self.assertEqual(res["mode"], "efficiency")
+        self.assertTrue(all(it.extra.get("noBaseline") for it in res["items"]))
+
+    def test_profit_when_margin_known_or_baseline_possible(self):
+        from analyze import analyze
+        self.assertEqual(analyze(self._items(5000.0), Settings.from_dict({"margin": 25}))["mode"], "profit")   # 마진을 앎
+        s = Settings.from_dict({"margin": 25})
+        s.margin_confirmed = False
+        self.assertEqual(analyze(self._items(30000.0), s)["mode"], "profit")                                    # ROAS 300%, 기준선 가능
+
+
 class SimSearchTest(unittest.TestCase):
     def test_candidates_move_current_values_one_step(self):
         import analyze as A, sim_search as SS
