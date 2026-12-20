@@ -502,6 +502,28 @@ def verdict_summary(items: list[Item], s: Settings, mode: str) -> dict:
             "lossCost": round(loss_cost), "saving": round(saving)}
 
 
+# 채택(시뮬레이션, 2026-12-20): 키워드가 잘게 흩어진 계정은 클릭 20번부터 판단. 클릭 30번 기준이면 키워드 대부분이
+# 몇 달째 '판단 보류'라 돈 새는 키워드를 못 줄이고 잘 팔리는 키워드를 못 올림. 정답 대비(그대로 두기보다 늘린 이익):
+# 흩어진 계정 87→89% · 88→90%, 중간 계정 90→91% · 91→92% (새 시드 64개, 95% 범위 모두 +), 일반 계정 그대로.
+# 모든 계정을 20번으로 낮추면 일반 계정(시장 1)이 −24만이라 흩어진 계정에만 (SIMULATION.md)
+LONGTAIL_MIN_CLICKS = 20
+LONGTAIL_THIN_SHARE = 0.1    # 광고비의 10% 넘게가 '클릭 30번이 안 되는 키워드'에서 나가는 계정
+
+
+def longtail_settings(items: list[Item], s: Settings, mode: str) -> Settings:
+    """클릭이 적은 키워드가 광고비 대부분을 쓰는 계정이면 판단 최소 클릭을 낮춘 설정 (사장님이 바꾼 값은 그대로)."""
+    if not LONGTAIL_MIN_CLICKS or mode != "profit" or s.min_clicks != Settings().min_clicks:
+        return s
+    cost = sum(it.cost for it in items if it.level == "keyword")
+    thin = sum(it.cost for it in items if it.level == "keyword" and it.clk < s.min_clicks)
+    if not cost or thin / cost <= LONGTAIL_THIN_SHARE:
+        return s
+    import dataclasses
+    for it in items:
+        it.extra["longTail"] = True
+    return dataclasses.replace(s, min_clicks=LONGTAIL_MIN_CLICKS)
+
+
 def analyze(items: list[Item], s: Settings) -> dict:
     """여러 줄을 판정하고 합계·판정별 요약을 만듭니다.
     계정에 전환 기록이 전혀 없으면 '효율 모드'(mode=efficiency)로 판단합니다."""
@@ -523,6 +545,7 @@ def analyze(items: list[Item], s: Settings) -> dict:
         mode = "efficiency"
         for it in items:
             it.extra["placeholderValue"] = True
+    s = longtail_settings(items, s, mode)
     for it in items:
         evaluate(it, s)
     if mode == "efficiency":

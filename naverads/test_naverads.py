@@ -2825,6 +2825,31 @@ class ReportListPollTest(unittest.TestCase):
         self.assertEqual(len(got), 10)                       # 보고서를 잃지 않음
 
 
+class LongTailMinClicksTest(unittest.TestCase):
+    def _items(self, clicks):
+        from analyze import Item
+        return [Item(id=f"k{i}", name=f"키워드{i}", level="keyword", campaign="c", adgroup="g",
+                     cost=c * 300.0, clk=float(c), imp=c * 20.0, conv=c / 20, sales=c / 20 * 40000)
+                for i, c in enumerate(clicks)]
+
+    def test_scattered_account_judges_from_20_clicks(self):
+        from analyze import analyze, Settings
+        res = analyze(self._items([25, 24, 22, 200]), Settings(margin=30, margin_confirmed=True))
+        thin = [it for it in res["items"] if it.clk == 25][0]
+        self.assertNotEqual(thin.verdict, "판단 보류")
+        self.assertTrue(thin.extra.get("longTail"))
+
+    def test_concentrated_account_keeps_30(self):
+        from analyze import analyze, Settings
+        res = analyze(self._items([25, 500, 600]), Settings(margin=30, margin_confirmed=True))
+        self.assertFalse(any(it.extra.get("longTail") for it in res["items"]))
+
+    def test_owner_setting_wins(self):
+        from analyze import analyze, Settings
+        res = analyze(self._items([25, 24, 22, 200]), Settings(margin=30, margin_confirmed=True, min_clicks=40))
+        self.assertFalse(any(it.extra.get("longTail") for it in res["items"]))
+
+
 class TopCallsTest(unittest.TestCase):
     def test_top_three(self):
         from naverads.run import top_calls
