@@ -25,9 +25,16 @@ RATE_CUT_ACTIONS = ("bid_down",)
 UP_ACTIONS = ("bid_up",)
 
 
+def _no_sales(a: dict) -> bool:
+    """조치 앞뒤 모두 매출이 0 인 항목 (전환 추적 없는 계정 · 안 팔리는 키워드). 이때 이익 = −광고비 라서
+    광고비를 줄인 조치는 늘 '성공'으로 세어져 기준이 점점 세게 깎는 쪽으로 가고, '전체 고객사' 합계로 남의 기준까지 밀었음."""
+    b, f = a.get("before") or {}, a.get("after") or {}
+    return "salesPerDay" in b and "salesPerDay" in f and float(b["salesPerDay"] or 0) <= 0 and float(f["salesPerDay"] or 0) <= 0
+
+
 def _measured(actions: list[dict]) -> list[dict]:
     return [a for a in actions if a.get("after") and a.get("before")
-            and a.get("action") in CUT_ACTIONS + UP_ACTIONS]
+            and a.get("action") in CUT_ACTIONS + UP_ACTIONS and not _no_sales(a)]
 
 
 def _success(a: dict) -> bool:

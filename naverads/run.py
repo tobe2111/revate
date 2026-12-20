@@ -788,7 +788,9 @@ def weekly_lines(acts: list[dict], cid: str, today: dt.date, mode: str = "profit
     first: dict[str, dict] = {}
     for a in sorted((a for a in mine if a.get("after") and a.get("before")), key=lambda a: str(a.get("doneAt", ""))):
         first.setdefault(str(a.get("itemId") or id(a)), a)
-    measured = list(first.values())
+    # 매출 0 → 0 항목은 '하루 이익'이 광고비 절약과 같아 효과를 부풀림, 이익 계정의 합계에서는 뺌 (광고비 절약은 아래 따로)
+    measured = [a for a in first.values() if mode != "profit" or not (
+        float(a["before"].get("salesPerDay", 1) or 0) <= 0 and float(a["after"].get("salesPerDay", 1) or 0) <= 0)]
     if measured:
         gain = sum(float(a["after"].get("profitPerDay", 0)) - float(a["before"].get("profitPerDay", 0)) for a in measured)
         saved = sum(float(a["before"].get("costPerDay", 0)) - float(a["after"].get("costPerDay", 0)) for a in measured)
