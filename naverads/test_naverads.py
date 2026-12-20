@@ -1786,6 +1786,15 @@ class EffectivenessTest(unittest.TestCase):
     def act(self, action, before, after):
         return {"action": action, "before": {"profitPerDay": before}, "after": {"profitPerDay": after}}
 
+    def test_no_sales_actions_are_not_counted(self):
+        # 매출 0 → 0 인 감액은 광고비만 줄어 '이익'이 늘어 보임, 성공으로 세지 않음 (기준이 세게 깎는 쪽으로 밀리지 않게)
+        blind = [{"action": "bid_down", "before": {"profitPerDay": -1000, "salesPerDay": 0},
+                  "after": {"profitPerDay": -400, "salesPerDay": 0}}] * 9
+        self.assertIsNone(tune(None, blind, blind))
+        sold = [{"action": "bid_down", "before": {"profitPerDay": -1000, "salesPerDay": 3000},
+                 "after": {"profitPerDay": 0, "salesPerDay": 3000}}] * 5
+        self.assertEqual(tune(None, sold, blind)["downRatio"], 0.75)
+
     def test_tune_rules(self):
         good_cuts = [self.act("bid_down", -1000, 0)] * 5
         t = tune(None, good_cuts, [])
