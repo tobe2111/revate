@@ -267,6 +267,36 @@ class OfficialSampleTest(unittest.TestCase):
             api.stat_reports("1", "EXPKEYWORD", ["2026-11-27"])                # 미리 안 받은 날은 그대로 받음
         self.assertEqual(sum(1 for r in self.seen if r.get_method() == "POST"), 4)
 
+    def test_many_reports_checked_by_one_list_call_over_http(self):
+        # 네이버 명세(ncc-report.json): GET /stat-reports → ReportJobResponse 배열
+        ids = {}
+
+        def h(req, n):
+            u, m = req.full_url, req.get_method()
+            path = urllib.parse.urlparse(u).path
+            if m == "POST":
+                jid = len(ids) + 1
+                ids[jid] = json.loads(req.data)["statDt"]
+                return {"reportJobId": jid, "status": "REGIST"}
+            if m == "GET" and path.endswith("/stat-reports"):
+                return [{"reportJobId": j, "status": "BUILT", "statDt": d,
+                         "downloadUrl": f"https://api.searchad.naver.com/report-download?j={j}"} for j, d in ids.items()]
+            if m == "GET" and "/stat-reports/" in path:
+                raise AssertionError("목록으로 봤는데 하나씩 또 물음")
+            if "report-download" in u:
+                return f"{ids[int(u.rsplit('=', 1)[1])]}\tx\n".encode()
+            if m == "DELETE":
+                return b""
+            raise AssertionError(u)
+        api = NaverAds("K", "SEC", "9", min_interval=0, opener=self.opener_seq(h))
+        days = [f"2026-11-{d:02d}" for d in range(1, 11)]
+        from unittest import mock
+        with mock.patch("naver_api.time.sleep"):
+            got = api.stat_reports("1", "AD_DETAIL", days)
+        self.assertEqual(sorted(got), days)
+        self.assertEqual(got["2026-11-03"][0][0], "20261103")
+        self.assertEqual(sum(1 for r in self.seen if r.get_method() == "GET" and r.full_url.split("?")[0].endswith("/stat-reports")), 1)
+
     def test_stats_sends_all_days_and_falls_back_without_conv_amt(self):
         import urllib.error
 
