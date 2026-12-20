@@ -27,6 +27,11 @@ STAT_FIELDS = ["impCnt", "clkCnt", "salesAmt", "ccnt", "convAmt", "avgRnk"]
 STAT_WAIT_BUDGET = 480.0   # 한 고객에게 보고서 기다림을 최대 8분까지 (그 뒤는 짧게만)
 
 
+def report_poll_s(waited: float) -> float:
+    """보고서가 다 됐나 다시 물을 간격: 처음 1분은 5초, 그 뒤 10초."""
+    return 5.0 if waited < 60 else 10.0
+
+
 class NaverAdsError(RuntimeError):
     def __init__(self, status: int, message: str, where: str = ""):
         super().__init__(f"HTTP {status}: {message}")
@@ -380,7 +385,9 @@ class NaverAds:
                 elif status not in ("REGIST", "RUNNING", "WAITING"):   # ERROR·AGGREGATING(집계 전)
                     pending.pop(day)
             if pending:
-                time.sleep(5)
+                # 처음 1분은 5초마다, 그 뒤로는 10초마다 (12-20: 보고서가 느린 날 기다리는 보고서마다 5초마다 물어
+                # 고객 한 곳에 API 500~800회 · 네이버 '호출 과다'(429)까지 남. 늦게 나오는 날 10초 늦게 아는 것은 상관없음)
+                time.sleep(report_poll_s(time.time() - t0))
         self.report_wait_s += time.time() - t0
         self.report_jobs += len(jobs)
         self.report_late += len(pending)

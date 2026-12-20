@@ -2763,6 +2763,14 @@ class AiMarketingOpsTest(unittest.TestCase):
         self.assertEqual(alerts[0]["campaigns"][0]["캠페인"], "침대")
 
 
+class ReportPollTest(unittest.TestCase):
+    def test_polls_slower_after_a_minute(self):
+        from naverads.naver_api import report_poll_s
+        self.assertEqual(report_poll_s(0), 5.0)
+        self.assertEqual(report_poll_s(59), 5.0)
+        self.assertEqual(report_poll_s(61), 10.0)
+
+
 class ElapsedLabelTest(unittest.TestCase):
     def test_reads_like_speech(self):
         from naverads.run import elapsed_label
