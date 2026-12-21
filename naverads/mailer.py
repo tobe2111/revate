@@ -23,6 +23,54 @@ def _sales_line(report: dict) -> str:
     x = t["sales"] / t["cost"] if t.get("cost") else 0
     return f"구매 매출 {won(t['sales'])} (광고비의 {x:.1f}배)"
 
+def _man(v: float) -> str:
+    """큰 돈은 '42만 원'처럼 짧게 (제목 · 미리보기 한 줄용). 1만 원 아래는 원 단위 그대로."""
+    v = round(v or 0)
+    a = abs(v)
+    if a < 10_000:
+        return won(v)
+    m = a / 10_000
+    s = f"{m:.0f}" if m >= 10 else f"{m:.1f}".rstrip("0").rstrip(".")
+    return f"{'-' if v < 0 else ''}{s}만 원"
+
+
+def plan_month(report: dict) -> int:
+    """할 일을 모두 하면 한 달에 더 남거나 아끼는 돈 (어림). 대시보드 '모두 하면 한 달 약 …'과 같은 셈."""
+    return round(sum(max(x.get("saveDay") or 0, x.get("gainDay") or 0) for x in (report.get("plan") or [])) * 30)
+
+
+def headline(report: dict) -> str:
+    """메일을 열기 전 받은편지함에서 보이는 결론 한 줄: 무엇을 썼고 무엇이 났고, 할 일을 하면 얼마가 달라지는지."""
+    t = report.get("totals") or {}
+    mode = report.get("mode")
+    li = report.get("leads") if mode == "leads" else None
+    if li:
+        got = f"광고비 {_man(t.get('cost', 0))}으로 문의 {li.get('matched', 0):,}건"
+    elif mode == "efficiency":
+        got = f"광고비 {_man(t.get('cost', 0))}으로 클릭 {t.get('clk', 0):,}번"
+    else:
+        got = f"광고비 {_man(t.get('cost', 0))}으로 매출 {_man(t.get('sales', 0))}"
+    plan = report.get("plan") or []
+    n = min(5, sum(1 for x in plan if max(x.get("saveDay") or 0, x.get("gainDay") or 0) > 0))  # 대시보드 맨 위 줄과 같은 셈
+    m = plan_month(report)
+    if n and m >= 10_000:
+        verb = "효과가 납니다" if _no_margin(report) or mode in ("efficiency", "leads") else "더 남습니다"
+        return f"{got}. 할 일 {n}개만 하면 한 달 약 {_man(m)} {verb}."
+    if plan:
+        n = len(plan)
+        return f"{got}. 오늘 할 일 {n}개가 있습니다."
+    return f"{got}. 오늘은 바꿀 것이 없습니다."
+
+
+def subject_line(report: dict, name: str, day, weekly: bool = False) -> str:
+    """메일 제목. 날짜만 있던 제목에 '얼마가 달라지는지'를 붙여, 열지 않아도 오늘 볼 이유가 보이게."""
+    alerts = report.get("alerts") or []
+    kind = "주간 광고 리포트" if weekly else "광고 리포트"
+    m = plan_month(report)
+    tail = f" · 할 일 하면 한 달 +{_man(m)}" if m >= 10_000 else ""
+    return f"[{kind}{' ⚠️ 확인 필요' if alerts else ''}] {name} 님 · {day:%m월 %d일}{tail}"
+
+
 FROM_ADDR = "jiwon@ur-team.com"
 FROM_NAME = "유어팀 광고리포트"
 SMTP_HOST, SMTP_PORT = "smtp.gmail.com", 465
@@ -118,11 +166,13 @@ def build_html(report: dict, link: str, comment_lines: list[str], variant: str =
     li = report.get("leads") if report.get("mode") == "leads" else None
     p = report["period"]
     return f"""<!doctype html><html><body style="margin:0;background:#f4f5f7;font-family:-apple-system,'Apple SD Gothic Neo','Malgun Gothic',sans-serif;color:#0f1216">
+<div style="display:none;max-height:0;overflow:hidden;opacity:0;color:transparent">{_e(headline(report))}&#8199;&#65279;&#847;&#8199;&#65279;&#847;&#8199;&#65279;&#847;&#8199;&#65279;&#847;</div>
 <div style="max-width:600px;margin:0 auto;padding:24px 12px">
  <div style="background:#ffffff;border:1px solid #dfe3e8;border-radius:4px;padding:28px 24px">
   <div style="font-size:13px;color:#1747e6;font-weight:600">유어팀 {'주간 ' if variant == 'weekly' else ''}광고 리포트</div>
   <h1 style="font-size:21px;font-weight:600;letter-spacing:-0.02em;margin:6px 0 4px">{_e(report['client']['name'])} 님 네이버 광고 현황</h1>
   <div style="font-size:12px;color:#646b75">{p['since']} ~ {p['until']} ({p['days']}일) · {'마진율 입력 전' if nm else f"마진 {report['settings']['margin']:g}% 기준"}</div>
+  <p style="font-size:16px;font-weight:600;line-height:1.55;letter-spacing:-0.01em;margin:14px 0 0;color:#0f1216">{_e(headline(report))}</p>
   <table style="width:100%;border-spacing:8px;margin:16px -8px 0"><tr>
    {_kpi('어제 광고비', won(y['cost']), f"클릭 {y['clk']:,}회 · 전환매출 {won(y['sales'])}")}
    {_kpi(f"{p['days']}일 광고비", won(t['cost']), f"클릭당 {won(t['cost'] / t['clk'] if t['clk'] else 0)}") if efficiency else _kpi(f"{p['days']}일 광고로 생긴 구매 매출", won(t['sales']), f"광고비 {won(t['cost'])} · 마진율을 넣으면 이익 계산") if nm else _kpi(f"{p['days']}일 실제 남은 돈", won(t['profit']), f"광고비 {won(t['cost'])}", prof_color)}
@@ -200,6 +250,7 @@ def build_text(report: dict, link: str, comment_lines: list[str]) -> str:
     alert_lines = [f"⚠️ {a['title']}, {a['detail']}" for a in report.get("alerts", [])]
     return "\n".join([
         f"[유어팀 광고 리포트] {report['client']['name']} 님", *alert_lines,
+        headline(report),
         f"기간 {report['period']['since']} ~ {report['period']['until']}",
         f"광고비 {won(t['cost'])}" + (f" / 광고로 온 문의 {report['leads']['matched']:,}건" if report.get("mode") == "leads" and report.get("leads")
                                      else "" if report.get("mode") == "efficiency" else f" / {_sales_line(report)}" if _no_margin(report) else f" / 실제 남은 돈 {won(t['profit'])}"),
