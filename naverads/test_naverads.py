@@ -5469,3 +5469,22 @@ class LossDeltaTest(unittest.TestCase):
         r = MonthlyMailHeadlineTest().rep(prevMonth={"month": "2026-01", "days": 31, "cost": 1, "clk": 1, "sales": 1, "profit": -20_000})
         self.assertTrue(month_headline(r).endswith("지난달 손해에서 이번 달 흑자로 돌아섰습니다."))
         self.assertTrue(monthly_subject(r, "샵").endswith(" · 흑자 전환"))
+
+
+class AutoOfferMailTest(unittest.TestCase):
+    """자동 운영이 꺼진 고객의 아침 메일: '이 중 N개는 켜면 알아서' + 설정의 운영 방식 칸으로 가는 링크."""
+
+    def setUp(self):
+        self.rep = build_report(FakeAPI(), {"id": "111", "name": "샵1"}, Settings(margin=25), dt.date(2026, 11, 30))
+
+    def test_offer_when_off(self):
+        n = sum(1 for x in self.rep["plan"][:5] if x.get("how") == "auto")
+        self.assertGreater(n, 0)
+        h = build_html(self.rep, "https://x/ads/r/tok", ["a"])
+        self.assertIn(f"위 할 일 중 {n}개는 자동 운영을 켜면 알아서 합니다", h)
+        self.assertIn('href="https://x/ads/r/tok/setup#mode"', h)
+
+    def test_no_offer_when_on_or_nothing_auto(self):
+        self.assertNotIn("자동 운영 켜기", build_html(self.rep, "https://x", ["a"], autopilot=True))
+        manual = {**self.rep, "plan": [{**x, "how": "manual"} for x in self.rep["plan"]]}
+        self.assertNotIn("자동 운영 켜기", build_html(manual, "https://x", ["a"]))
