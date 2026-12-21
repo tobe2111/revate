@@ -33,7 +33,10 @@ SCENARIOS = {
     # 마진율을 모르는 사장님('마진율을 몰라요'): 시작 전 매출 효율(ROAS 300%)을 손익분기 대신 씀 (투모로우 같은 계정)
     "마진모름·보통·관리안됨": {"conf": BL},
     "마진모름·흩어짐·관리안됨": {**LT, "conf": BL},
+    # 매출 성장 목표(손익분기까지 키움): 이익이 아니라 매출로 잼
+    "매출성장목표·보통·관리안됨": {"conf": {"goal": "growth"}},
 }
+METRIC = {"매출성장목표·보통·관리안됨": "sales"}     # 적힌 것 말고는 8주 실제 이익
 MATERIAL = 2.0   # 만 원, 8주 이익 차이가 이보다 작으면 같은 것으로
 MARKETS = {"시장1": {"elasticity": 0.8, "visible_ranks": 10}, "시장2": {"elasticity": 1.6, "visible_ranks": 5}}
 
@@ -62,7 +65,7 @@ def _one(job):
         S.MARKET.update(MARKETS[market])
         S.ABLATE.clear()
         S.ABLATE.update(SCENARIOS[scen])
-        return scen, market, seed, round(S.run(seed, "ours")["profit"])
+        return scen, market, seed, round(S.run(seed, "ours")[METRIC.get(scen, "profit")])
     finally:
         for k, v in saved.items():
             setattr(A, k, v)
@@ -80,7 +83,7 @@ def run_all(seeds: int = SEEDS, over: dict | None = None, first: int = 1) -> dic
 
 def compare(base: dict, now: dict) -> tuple[list[str], list[str]]:
     """(표 줄, 확실히 나빠진 칸). 차이 = 지금 − 기준, 만 원."""
-    lines, worse = ["| 계정 | 시장 | 차이(만 원) | 95% 범위 | 판정 |", "|---|---|---:|---|---|"], []
+    lines, worse = ["| 계정 (재는 것) | 시장 | 차이(만 원) | 95% 범위 | 판정 |", "|---|---|---:|---|---|"], []
     for scen in SCENARIOS:
         for m in MARKETS:
             b, n = base.get(scen, {}).get(m, {}), now.get(scen, {}).get(m, {})
@@ -96,7 +99,7 @@ def compare(base: dict, now: dict) -> tuple[list[str], list[str]]:
             verdict = ("확실히 나빠짐" if hi < 0 and mu <= -MATERIAL else "확실히 좋아짐" if lo > 0 and mu >= MATERIAL else "같음")
             if verdict == "확실히 나빠짐":
                 worse.append(f"{scen} {m}")
-            lines.append(f"| {scen} | {m} | {mu:+.1f} | {lo:+.1f} ~ {hi:+.1f} | {verdict} |")
+            lines.append(f"| {scen} ({'매출' if METRIC.get(scen) == 'sales' else '이익'}) | {m} | {mu:+.1f} | {lo:+.1f} ~ {hi:+.1f} | {verdict} |")
     return lines, worse
 
 
