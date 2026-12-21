@@ -130,6 +130,18 @@ def compare_table(this: dict, prev: dict, this_label: str, prev_label: str, effi
             f'{body}</table>')
 
 
+def _auto_offer(plan: list[dict], link: str) -> str:
+    """자동 운영이 꺼진 고객에게: 위 할 일 중 몇 개는 켜면 알아서 한다는 것을, 바로 켜는 곳(설정 · 운영 방식 칸) 링크와 함께.
+    할 일을 직접 할 시간이 없는 사장님이 '그럼 맡기자'를 메일 안에서 고를 수 있게. 자동으로 할 수 있는 할 일이 없으면 안 그림."""
+    n = sum(1 for x in plan if x.get("how") == "auto")
+    if not n:
+        return ""
+    return (f'<div style="margin-top:16px;padding:14px 16px;border-radius:4px;background:#eef2fd;font-size:13px;color:#0f1216;line-height:1.6">'
+            f'<b>위 할 일 중 {n}개는 자동 운영을 켜면 알아서 합니다.</b> '
+            f'정해 둔 광고비 한도 안에서만 움직이고, 바꾼 것은 모두 기록돼 버튼 하나로 되돌릴 수 있습니다. '
+            f'<a href="{_e(link)}/setup#mode" style="color:#0f36b8;font-weight:600">자동 운영 켜기</a></div>')
+
+
 def build_html(report: dict, link: str, comment_lines: list[str], variant: str = "daily", autopilot: bool = False) -> str:
     t, y = report["totals"], report["yesterday"]
     prof_color = "#059669" if t["profit"] >= 0 else "#dc2626"
@@ -198,10 +210,11 @@ def build_html(report: dict, link: str, comment_lines: list[str], variant: str =
   <h2 style="font-size:15px;font-weight:600;margin:20px 0 8px">💡 오늘의 코멘트</h2>
   <div style="font-size:14px;line-height:1.7;color:#334155">{comment}</div>
   {f'<h2 style="font-size:15px;font-weight:600;margin:20px 0 4px">{"이번에 할 일 (효과 큰 순)" if plan else "추천 조치"}</h2><table style="width:100%;border-collapse:collapse;font-size:13px">{rows}</table>' if rows else ''}
+  {_auto_offer(plan, link) if not autopilot else ''}
   <div style="text-align:center;margin:24px 0 4px">
    <a href="{_e(link)}" style="display:inline-block;background:#1747e6;color:#ffffff;text-decoration:none;font-weight:600;padding:13px 26px;border-radius:4px">전체 대시보드 보기</a>
   </div>
-  <div style="font-size:11px;color:#646b75;text-align:center">{"자동 운영이 켜져 있어 입찰가 · 끄기 · 제외 키워드 등은 정해진 한도 안에서 알아서 바뀝니다. 바뀐 것은 모두 대시보드 조치 기록에 남고 되돌릴 수 있습니다." if autopilot else "자동 운영이 꺼져 있어 광고 설정은 자동으로 바뀌지 않습니다. 추천 조치는 담당자와 상의 후 반영됩니다."}</div>
+  <div style="font-size:11px;color:#646b75;text-align:center">{"자동 운영이 켜져 있어 입찰가 · 끄기 · 제외 키워드 등은 정해진 한도 안에서 알아서 바뀝니다. 바뀐 것은 모두 대시보드 조치 기록에 남고 되돌릴 수 있습니다." if autopilot else "자동 운영이 꺼져 있어 광고 설정은 자동으로 바뀌지 않습니다. 할 일은 직접 하시거나 담당자에게 맡기시면 됩니다."}</div>
  </div>
 </div></body></html>"""
 
