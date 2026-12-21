@@ -412,6 +412,10 @@ def _extras(api, cid, s, result, daily, camp_name, group_names, product_items, t
     # 시간대 · 기기 나눔이 비었으면 네이버가 준 모양을 남김 (키 이름 · 구분값 형식만, 숫자 값은 _keys 가 형식으로 바꿈)
     if camp_name and (not breakdown.get("hour") or not breakdown.get("device")):
         for bdk in ("hh24", "pcMblTp"):
+            if bdk in NaverAds.unsupported_breakdowns:
+                # 이번 실행에서 이미 네이버가 거절한 나눔(400), 다시 물으면 매일 모든 고객에 '모양 실패' 줄만 남음 (12-21)
+                diagnostics.append(f"모양 나눔 {bdk}: 네이버가 이 나눔 조회를 받지 않음, 상세 보고서로 대신 (보고서가 늦으면 이번엔 빔)")
+                continue
             first = soft(f"{bdk} 모양", lambda bdk=bdk: api.breakdown_shape(cid, list(camp_name), since, until, bdk)) or []
             diagnostics.append(f"모양 나눔 {bdk} 첫줄={_keys(first[0]) if first else '없음'}")
     # 키워드마다 클릭이 많은 기기, 입찰가 예상치(네이버 추정)를 그 기기 기준으로 물어봄 (PC 손님이 많은 키워드를 휴대폰 기준으로 재지 않게)

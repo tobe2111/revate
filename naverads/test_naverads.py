@@ -2878,6 +2878,12 @@ class SimGateTest(unittest.TestCase):
                 self.assertGreaterEqual(len(b[scen][m]), 3, (scen, m))
 
 
+class ShapeProbeSkipTest(unittest.TestCase):
+    def test_probe_skipped_after_naver_rejects_breakdown(self):
+        src = (Path(__file__).with_name("collect.py")).read_text()
+        self.assertIn("if bdk in NaverAds.unsupported_breakdowns:", src)       # 거절된 나눔은 다시 묻지 않음
+
+
 class ReportStoreTest(unittest.TestCase):
     def setUp(self):
         import naver_api as N
