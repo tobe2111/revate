@@ -1,0 +1,38 @@
+name: 광고 분석 리허설 (실제 계정 · 읽기만)
+
+# 광고 분석 코드(naverads)를 바꾸는 PR 마다, 합치기 전에 실제 고객 설정 · 실제 네이버 자료로 한 번 돌려 봄 (naverads/rehearsal.py).
+# 리포트를 올리거나 메일을 보내거나 광고를 바꾸지 않음. 자동 운영 고객은 '이 리포트면 자동 운영이 무엇을 쉬겠나'를 홈페이지에 묻고,
+# 엔진과 홈페이지 조건이 어긋나면(12-19 · 12-21 같은 멈춤) 실패. 기록에는 고객 이름 · 번호 · 금액을 남기지 않음.
+# 같은 저장소의 PR 만 (포크에서 온 PR 은 비밀 값을 쓸 수 없고 쓰게 해서도 안 됨).
+on:
+  pull_request:
+    paths: [naverads/**, .github/workflows/naverads-rehearsal.yml]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: naverads-rehearsal-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  rehearsal:
+    if: github.repository == 'tobe2111/revate' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install --quiet -r naverads/requirements.txt
+      - name: 리허설
+        env:
+          NAVER_API_KEY: ${{ secrets.NAVER_API_KEY }}
+          NAVER_SECRET_KEY: ${{ secrets.NAVER_SECRET_KEY }}
+          NAVER_CUSTOMER_ID: ${{ secrets.NAVER_CUSTOMER_ID }}
+          NAVER_ACCOUNTS: ${{ secrets.NAVER_ACCOUNTS }}
+          DASHBOARD_URL: ${{ secrets.DASHBOARD_URL }}
+          DASHBOARD_TOKEN: ${{ secrets.DASHBOARD_TOKEN }}
+        run: python naverads/rehearsal.py

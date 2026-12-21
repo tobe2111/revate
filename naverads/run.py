@@ -968,6 +968,9 @@ def log_counts(report: dict, conf: dict) -> None:
         grp = {x.get("adgroupId") for x in held if x.get("useGroupBid")}
         # 광고그룹 단위로 판단하면 바꿀 수 있는 키워드(그룹 입찰가를 쓰는 것) · 그 광고그룹 수
         log(f"  판단 보류 중 그룹 입찰가: {sum(1 for x in held if x.get('useGroupBid'))}/{len(held)}개 · 광고그룹 {len(grp)}곳")
+        if conf.get("autopilotPlus"):   # 확장 운영: AI 가 새 문구 · 새 키워드를 실제로 만들었는지 (개수만, 안 보이면 조용히 실패한 것)
+            copies = sum(len(a.get("suggestions") or []) for a in report.get("adCopy") or [] if isinstance(a, dict))
+            log(f"  AI 새 문구 {copies}개 (대상 광고 {len(report.get('adCopy') or [])}개) · AI 새 키워드 {len(report.get('aiKeywords') or [])}개")
     eb = report.get("effBacktest")
     if eb:                        # 효율 모드 실제 계정 검증 (개수만): 최소 클릭 기준별 판정 수 · 다음 2주 적중
         log("  효율 판단 검증: " + " | ".join(

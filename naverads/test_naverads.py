@@ -2878,6 +2878,21 @@ class SimGateTest(unittest.TestCase):
                 self.assertGreaterEqual(len(b[scen][m]), 3, (scen, m))
 
 
+class RehearsalTest(unittest.TestCase):
+    def test_picks_autopilot_clients_first_then_a_few_others(self):
+        import rehearsal as R
+        clients = [{"id": str(i), "name": "x", "loginId": ""} for i in range(6)]
+        configs = {"0": {"managed": True}, "1": {"managed": True, "autopilot": True}, "2": {"managed": False, "autopilot": True},
+                   "3": {"managed": True}, "4": {"managed": True}, "5": {"managed": True}}
+        self.assertEqual([c["id"] for c in R.pick(clients, configs)], ["1", "0", "3"])   # 관리 안 하는 고객은 빼고, 자동 운영 먼저 + 2곳
+
+    def test_skips_without_secrets(self):
+        import rehearsal as R
+        from unittest import mock
+        with mock.patch.dict(os.environ, {"DASHBOARD_URL": "", "DASHBOARD_TOKEN": ""}):
+            self.assertEqual(R.main(), 0)
+
+
 class ShapeProbeSkipTest(unittest.TestCase):
     def test_probe_skipped_after_naver_rejects_breakdown(self):
         src = (Path(__file__).with_name("collect.py")).read_text()

@@ -1,0 +1,91 @@
+"""리허설: 코드를 합치기 전에 실제 고객 설정 · 실제 네이버 자료로 한 번 돌려 봄 (읽기만).
+
+- 홈페이지에서 고객 설정을 읽기만 함 (/ads/api/configs), 리포트를 올리거나 메일을 보내거나 광고를 바꾸지 않음
+- 자동 운영 고객 전부 + 그 밖의 AI 관리 고객 몇 곳을 실제 자료로 분석 (AI 글쓰기 없음)
+- 자동 운영 고객은 홈페이지에 '이 리포트가 오면 자동 운영이 무엇을 쉬겠나'를 물음 (/ads/api/gate-preview, 저장 · 실행 없음)
+  → 엔진과 홈페이지 조건이 어긋난 줄이 나오거나(12-19 · 12-21 같은 멈춤) 분석이 오류로 끝나면 실패
+- 공개 저장소의 실행 기록에는 고객 이름 · 번호 · 금액을 남기지 않음 (순번 · 판단 기준 · 개수만)
+"""
+from __future__ import annotations
+
+import datetime as dt
+import os
+import sys
+import time
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import naver_api  # noqa: E402
+from accounts import dashboard_accounts, load_accounts  # noqa: E402
+from analyze import Settings  # noqa: E402
+from collect import build_report  # noqa: E402
+from naver_api import NaverAds  # noqa: E402
+from run import KST, Dashboard, is_managed  # noqa: E402
+
+EXTRA = int(os.environ.get("REHEARSAL_EXTRA", "2"))        # 자동 운영 고객 말고 더 돌려 볼 AI 관리 고객 수
+CLIENT_S = 10 * 60
+naver_api.STAT_WAIT_BUDGET = float(os.environ.get("REHEARSAL_REPORT_WAIT", "120"))   # 보고서는 짧게만 기다림 (판정엔 통계가 중요)
+
+
+def pick(clients: list[dict], configs: dict) -> list[dict]:
+    managed = [c for c in clients if is_managed(configs.get(c["id"], {}))]
+    auto = [c for c in managed if configs.get(c["id"], {}).get("autopilot")]
+    rest = [c for c in managed if c not in auto][:EXTRA]
+    return auto + rest
+
+
+def main() -> int:
+    url, token = os.environ.get("DASHBOARD_URL", "").strip(), os.environ.get("DASHBOARD_TOKEN", "").strip()
+    if not (url and token):
+        print("리허설 건너뜀: 홈페이지 연동 설정이 없음 (포크에서 온 PR 은 비밀 값을 못 씀)")
+        return 0
+    dash = Dashboard(url, token)
+    configs = (dash.call("GET", "/ads/api/configs") or {}).get("clients", {})
+    web, note = dashboard_accounts()
+    accounts = load_accounts(make=NaverAds, extra=web)
+    clients = [{k: c[k] for k in ("id", "name", "loginId")} for c in accounts.clients]
+    targets = pick(clients, configs)
+    today = dt.datetime.now(KST).date()
+    print(f"리허설: AI 관리 {sum(1 for c in clients if is_managed(configs.get(c['id'], {})))}곳 중 {len(targets)}곳 "
+          f"(자동 운영 {sum(1 for c in targets if configs.get(c['id'], {}).get('autopilot'))}곳)")
+    problems: list[str] = []
+    for n, client in enumerate(targets, 1):
+        conf = configs.get(client["id"], {})
+        tag = f"{n}번째{' (자동 운영)' if conf.get('autopilot') else ''}"
+        t0 = time.time()
+        try:
+            api = accounts.api_for(client["id"])
+            api.deadline = time.time() + CLIENT_S
+            rep = build_report(api, client, Settings.from_dict(conf), today, use_ai=False, creative_ai=False)
+        except Exception as e:  # noqa: BLE001
+            problems.append(f"{tag}: 분석 오류 {type(e).__name__}")
+            print(f"{tag}: 분석 오류 {type(e).__name__}")
+            continue
+        items = rep.get("items") or []
+        verdicts: dict[str, int] = {}
+        for it in items:
+            verdicts[it.get("verdict", "?")] = verdicts.get(it.get("verdict", "?"), 0) + 1
+        line = (f"{tag}: 판단 기준 {rep.get('mode')} · 항목 {len(items)}개 · "
+                + " · ".join(f"{k} {v}" for k, v in sorted(verdicts.items(), key=lambda kv: -kv[1]))
+                + f" · {int(time.time() - t0)}초")
+        if conf.get("autopilot"):
+            g = dash.call("POST", "/ads/api/gate-preview", {"customerId": client["id"],
+                                                             "report": {"mode": rep.get("mode"), "settings": rep.get("settings") or {}}}) or {}
+            blocked = [t for t, why in (g.get("tasks") or {}).items() if why]
+            line += f" · 자동 운영이 쉴 일 {', '.join(blocked) if blocked else '없음'}"
+            if g.get("contractBreak"):
+                problems.append(f"{tag}: 엔진과 홈페이지 조건이 어긋나 자동 운영이 멈춤 (판단 기준 {rep.get('mode')})")
+        print(line)
+    summary = "\n".join(["## 리허설 (실제 계정 · 읽기만)", "", *(f"- ⚠ {p}" for p in problems)] or [])
+    if os.environ.get("GITHUB_STEP_SUMMARY"):
+        with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as f:
+            f.write(summary + ("\n문제 없음\n" if not problems else "\n"))
+    if problems:
+        print("문제: " + " / ".join(problems))
+        return 1
+    print("문제 없음")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
