@@ -2878,6 +2878,38 @@ class SimGateTest(unittest.TestCase):
                 self.assertGreaterEqual(len(b[scen][m]), 3, (scen, m))
 
 
+class ReportStoreTest(unittest.TestCase):
+    def setUp(self):
+        import naver_api as N
+        N.REPORT_STORE.clear()
+
+    def test_sealed_file_roundtrip_and_wrong_key(self):
+        import tempfile, os, datetime as dt, naver_api as N
+        N.REPORT_STORE.update({"9|AD_DETAIL|2026-11-01": [["a", "b"]], "9|AD_DETAIL|2026-01-01": [["old"]]})
+        p = os.path.join(tempfile.mkdtemp(), "s.bin")
+        self.assertEqual(N.save_report_store(p, "열쇠", dt.date(2026, 12, 21)), 1)   # 75일보다 오래된 날은 버림
+        blob = open(p, "rb").read()
+        self.assertNotIn(b"AD_DETAIL", blob)                                         # 암호화돼 있어 그대로 못 읽음
+        N.REPORT_STORE.clear()
+        self.assertEqual(N.load_report_store(p, "다른 열쇠"), 0)
+        self.assertEqual(N.load_report_store(p, "열쇠"), 1)
+        self.assertEqual(N.REPORT_STORE["9|AD_DETAIL|2026-11-01"], [["a", "b"]])
+
+    def test_old_days_come_from_store_recent_days_are_fetched(self):
+        import naver_api as N
+        api = N.NaverAds("k", "s", "0", min_interval=0)
+        old, new = "2020-01-01", "2999-01-01"
+        N.REPORT_STORE[N._store_key("9", "AD_DETAIL", old)] = [["kept"]]
+        asked = []
+        api._run_report_jobs_net = lambda cid, wanted, wait: asked.append(list(wanted)) or {w: [["net"]] for w in wanted}
+        got = api._run_report_jobs("9", [("AD_DETAIL", old), ("AD_DETAIL", new)], 30)
+        self.assertEqual(asked, [[("AD_DETAIL", new)]])                               # 보관함에 있는 날은 다시 신청 안 함
+        self.assertEqual(got[("AD_DETAIL", old)], [["kept"]])
+        self.assertNotIn(N._store_key("9", "AD_DETAIL", new), N.REPORT_STORE)        # 최근 날은 보관하지 않음
+        api._run_report_jobs("9", [("AD_DETAIL", "2020-01-02")], 30)
+        self.assertIn(N._store_key("9", "AD_DETAIL", "2020-01-02"), N.REPORT_STORE)   # 지난날 새로 받은 것은 보관
+
+
 class NoBaselineModeTest(unittest.TestCase):
     def _items(self, sales):
         return [Item(id=f"k{i}", name=f"키워드{i}", level="keyword", campaign="c", adgroup="g",
