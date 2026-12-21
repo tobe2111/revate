@@ -20,6 +20,7 @@ BASELINE = HERE / "sim_baseline.json"
 SEEDS = int(os.environ.get("SIM_GATE_SEEDS", "12"))
 LT = {"kw_lo": 15, "kw_hi": 30, "groups": 5, "vol_lo": 10, "vol_hi": 400}
 NC = {"no_conv": True, "intent_noise": 25}
+BL = {"marginUnknown": True, "marginConfirmed": False, "baselineRoas": 300}
 SCENARIOS = {
     "추적있음·보통·관리안됨": {},
     "추적있음·보통·잘관리됨": {"fair_start": True},
@@ -29,6 +30,9 @@ SCENARIOS = {
     "추적없음·보통·잘관리됨": {**NC, "fair_start": True},
     "추적없음·흩어짐·관리안됨": {**NC, **LT},
     "추적없음·흩어짐·잘관리됨": {**NC, **LT, "fair_start": True},
+    # 마진율을 모르는 사장님('마진율을 몰라요'): 시작 전 매출 효율(ROAS 300%)을 손익분기 대신 씀 (투모로우 같은 계정)
+    "마진모름·보통·관리안됨": {"conf": BL},
+    "마진모름·흩어짐·관리안됨": {**LT, "conf": BL},
 }
 MATERIAL = 2.0   # 만 원, 8주 이익 차이가 이보다 작으면 같은 것으로
 MARKETS = {"시장1": {"elasticity": 0.8, "visible_ranks": 10}, "시장2": {"elasticity": 1.6, "visible_ranks": 5}}
