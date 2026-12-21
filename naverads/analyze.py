@@ -528,6 +528,19 @@ def verdict_summary(items: list[Item], s: Settings, mode: str) -> dict:
 # 몇 달째 '판단 보류'라 돈 새는 키워드를 못 줄이고 잘 팔리는 키워드를 못 올림. 정답 대비(그대로 두기보다 늘린 이익):
 # 흩어진 계정 87→89% · 88→90%, 중간 계정 90→91% · 91→92% (새 시드 64개, 95% 범위 모두 +), 일반 계정 그대로.
 # 모든 계정을 20번으로 낮추면 일반 계정(시장 1)이 −24만이라 흩어진 계정에만 (SIMULATION.md)
+# 홈페이지(ads.js)의 기준선 조건과 같은 값: BASELINE_MIN_DAYS 14 · BASELINE_MIN_COST 100,000 · BASELINE_MIN_CONV 5 · ROAS 100~1500%
+SITE_BASELINE_MIN_COST, SITE_BASELINE_MIN_CONV = 100_000, 5
+
+
+def baseline_possible(items: list[Item], s: Settings) -> bool:
+    """이 기간 숫자로 홈페이지가 '시작 전 매출 효율' 기준선을 잡을 수 있나 (판단 기간은 28일이라 기간 조건은 늘 맞음)."""
+    cost = sum(it.cost for it in items)
+    conv = sum(it.conv for it in items)
+    real = sum(it.sales for it in items) * (1 - s.organic / 100) * (1 - s.refund / 100)
+    return (cost >= SITE_BASELINE_MIN_COST and conv >= SITE_BASELINE_MIN_CONV
+            and BASELINE_MIN <= real / cost * 100 <= BASELINE_MAX)
+
+
 LONGTAIL_MIN_CLICKS = 20
 LONGTAIL_THIN_SHARE = 0.1    # 광고비의 10% 넘게가 '클릭 30번이 안 되는 키워드'에서 나가는 계정
 
@@ -566,9 +579,9 @@ def analyze(items: list[Item], s: Settings) -> dict:
     # 마진율도 매출 기준선도 없는 계정(사장님이 '마진율을 몰라요'를 고름): 이익 판단은 '시작 전 매출 효율'을 손익분기 대신 쓰는데,
     # 매출이 광고비보다 적으면(ROAS 100% 미만, 전환이 막 잡히기 시작한 계정) 그 기준선을 잡을 수 없음. 12-21 투모로우: 전환 5건을 넘어
     # 이익 기준으로 넘어갔지만 기준선이 없어 자동 운영의 입찰가 · 예산 · 새 키워드가 멈춤 → 기준선을 잡을 만큼 팔릴 때까지 효율 기준으로
-    if mode == "profit" and not s.margin_confirmed and not s.baseline_roas:
-        t_real, t_cost = sum(it.sales for it in items), sum(it.cost for it in items)   # (판정 전이라 매출 원값으로)
-        if t_cost > 0 and t_real / t_cost * 100 < BASELINE_MIN:
+    # 홈페이지가 기준선을 잡는 조건(ads.js baselineFromReport)과 똑같이 봄, 두 쪽 조건이 어긋나면 한쪽은 '이익으로 판단', 다른 쪽은
+    # '기준선이 없어 쉼'이 되어 자동 운영이 멈춤 (12-21 원인). 조건을 바꾸면 BaselineContractTest · ads.js 를 함께 고칠 것
+    if mode == "profit" and not s.margin_confirmed and not s.baseline_roas and not baseline_possible(items, s):
             mode = "efficiency"
             for it in items:
                 it.extra["noBaseline"] = True
