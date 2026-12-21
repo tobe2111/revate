@@ -43,7 +43,7 @@ from channels import attach as attach_channels, fetch_store   # noqa: E402
 from analyze import Settings, rule_summary, won    # noqa: E402
 from collect import PERIOD_DAYS, add_baseline, build_monthly, build_report, previous_month   # noqa: E402
 from mailer import (Mailer, build_html, build_monthly_html, build_monthly_text,  # noqa: E402
-                    build_text, message, subject_line)
+                    build_text, message, monthly_subject, subject_line)
 from naver_api import NaverAds, NaverAdsError      # noqa: E402
 from accounts import dashboard_accounts, load_accounts, nothing_enabled   # noqa: E402
 
@@ -628,7 +628,7 @@ def send_monthly(dash, mailer, api, client, conf, s, month, emails) -> str:
         mlink = f"{link_base(dash)}/ads/r/{conf.get('token', '')}/m/{mrep['month']}"
         if emails and mrep["totals"]["cost"] > 0:
             mailer.send(message(", ".join(emails),
-                                f"[월간 광고 보고서] {client['name']} 님 · {month[0]}년 {month[1]}월",
+                                monthly_subject(mrep, client["name"]),
                                 build_monthly_html(mrep, mlink), build_monthly_text(mrep, mlink)), emails)
             time.sleep(3)
             return " · 월간 보고서 메일"

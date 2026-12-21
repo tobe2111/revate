@@ -5415,3 +5415,57 @@ class MailHeadlineTest(unittest.TestCase):
         self.assertTrue(headline({**self.rep, "plan": []}).endswith("오늘은 바꿀 것이 없습니다."))
         lead = {**self.rep, "mode": "leads", "leads": {"matched": 7, "cpl": 1000}}
         self.assertIn("문의 7건", headline(lead))
+
+
+class MonthlyMailHeadlineTest(unittest.TestCase):
+    """월간 메일: 지난달과 견준 결론 한 줄 (하루 평균 · 이익을 모르면 매출로 · 손해 달끼리는 비율을 말하지 않음)."""
+
+    def rep(self, **kw):
+        base = {"month": "2026-02", "mode": "profit", "settings": {"margin": 25, "marginConfirmed": True},
+                "period": {"days": 28}, "totals": {"cost": 400_000, "clk": 900, "sales": 1_400_000, "profit": 56_000},
+                "prevMonth": {"month": "2026-01", "days": 31, "cost": 450_000, "clk": 1000, "sales": 1_300_000, "profit": 31_000}}
+        base.update(kw)
+        return base
+
+    def test_profit_up_per_day(self):
+        from mailer import month_headline, monthly_subject
+        r = self.rep()       # 하루 평균 2,000원 vs 1,000원 → 100% 늘어남 (합계로 보면 81%)
+        self.assertEqual(month_headline(r), "2월 광고비 40만 원으로 매출 140만 원, 지난달보다 남은 돈이 100% 늘었습니다.")
+        self.assertEqual(monthly_subject(r, "샵"), "[월간 광고 보고서] 샵 님 · 2026년 2월 · 남은 돈 +100%")
+
+    def test_no_margin_uses_sales_and_loss_says_no_ratio(self):
+        from mailer import month_headline, monthly_subject
+        nm = self.rep(settings={"margin": 25, "marginConfirmed": False})
+        self.assertIn("지난달보다 매출이", month_headline(nm))
+        loss = self.rep(totals={"cost": 400_000, "clk": 900, "sales": 1_000_000, "profit": -10_000})
+        self.assertEqual(month_headline(loss), "2월 광고비 40만 원으로 매출 100만 원.")
+        self.assertEqual(monthly_subject(loss, "샵"), "[월간 광고 보고서] 샵 님 · 2026년 2월")
+        first = self.rep(prevMonth={})
+        self.assertEqual(monthly_subject(first, "샵"), "[월간 광고 보고서] 샵 님 · 2026년 2월")
+
+    def test_leads_and_clicks(self):
+        from mailer import month_headline
+        self.assertTrue(month_headline(self.rep(mode="leads", leads={"matched": 12, "cpl": 3000})).startswith("2월 광고비 40만 원으로 문의 12건"))
+        self.assertIn("지난달보다 클릭이", month_headline(self.rep(mode="efficiency", totals={"cost": 400_000, "clk": 1200, "sales": 0, "profit": 0})))
+        self.assertTrue(month_headline(self.rep(mode="efficiency")).endswith("하루 평균으로 지난달과 비슷합니다."))
+
+    def test_in_mail(self):
+        from collect import build_monthly
+        from mailer import build_monthly_html, build_monthly_text, month_headline
+        r = build_monthly(FakeAPI(), {"id": "1", "name": "샵"}, Settings(), 2026, 2)
+        import html as _h
+        self.assertEqual(build_monthly_html(r, "https://x").count(_h.escape(month_headline(r))), 2)
+        self.assertIn(month_headline(r), build_monthly_text(r, "https://x"))
+
+
+class LossDeltaTest(unittest.TestCase):
+    def test_turnaround_not_percent(self):
+        from mailer import _delta, month_headline, monthly_subject
+        self.assertIn("흑자 전환", _delta(3333, -645))
+        self.assertIn("적자 전환", _delta(-10, 500))
+        self.assertIn("손해 줄어듦", _delta(-100, -500))
+        self.assertNotIn("%", _delta(3333, -645))
+        self.assertIn("▲ 100%", _delta(200, 100))
+        r = MonthlyMailHeadlineTest().rep(prevMonth={"month": "2026-01", "days": 31, "cost": 1, "clk": 1, "sales": 1, "profit": -20_000})
+        self.assertTrue(month_headline(r).endswith("지난달 손해에서 이번 달 흑자로 돌아섰습니다."))
+        self.assertTrue(monthly_subject(r, "샵").endswith(" · 흑자 전환"))
