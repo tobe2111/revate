@@ -2910,16 +2910,37 @@ class ReportStoreTest(unittest.TestCase):
         self.assertIn(N._store_key("9", "AD_DETAIL", "2020-01-02"), N.REPORT_STORE)   # 지난날 새로 받은 것은 보관
 
 
+class BaselineContractTest(unittest.TestCase):
+    """홈페이지 ads.js 의 baselineFromReport 조건과 같은지 (값을 바꾸면 두 곳을 같이 고치라는 알림)."""
+    def test_same_numbers_as_site(self):
+        import analyze as A
+        self.assertEqual((A.SITE_BASELINE_MIN_COST, A.SITE_BASELINE_MIN_CONV, A.BASELINE_MIN, A.BASELINE_MAX), (100_000, 5, 100.0, 1500.0))
+
+    def test_every_profit_report_without_margin_can_get_a_site_baseline(self):
+        # 마진을 모르는 계정이 '이익' 리포트를 내면 홈페이지가 반드시 기준선을 잡을 수 있어야 함 (아니면 자동 운영이 멈춤)
+        from analyze import analyze
+        import itertools
+        for cost, conv, roas in itertools.product((50_000, 150_000), (2, 6), (50, 300, 3000)):
+            items = [Item(id=f"k{i}", name=f"키워드{i}", level="keyword", campaign="c", adgroup="g", cost=cost / 4,
+                          clk=50.0, imp=900.0, conv=conv / 4, sales=cost / 4 * roas / 100) for i in range(4)]
+            s = Settings.from_dict({"margin": 25})
+            s.margin_confirmed = False
+            res = analyze(items, s)
+            if res["mode"] == "profit":
+                site_ok = cost >= 100_000 and conv >= 5 and 100 <= roas <= 1500
+                self.assertTrue(site_ok, (cost, conv, roas))
+
+
 class NoBaselineModeTest(unittest.TestCase):
     def _items(self, sales):
         return [Item(id=f"k{i}", name=f"키워드{i}", level="keyword", campaign="c", adgroup="g",
-                     cost=10000.0, clk=40.0, imp=800.0, conv=1.0, sales=sales) for i in range(8)]
+                     cost=15000.0, clk=40.0, imp=800.0, conv=1.0, sales=sales) for i in range(8)]
 
     def test_unknown_margin_and_low_roas_stays_efficiency(self):
         from analyze import analyze
         s = Settings.from_dict({"margin": 25})
         s.margin_confirmed = False                                     # 마진을 모르고 기준선도 아직 없음
-        res = analyze(self._items(5000.0), s)                          # ROAS 50%
+        res = analyze(self._items(5000.0), s)                          # ROAS 33%
         self.assertEqual(res["mode"], "efficiency")
         self.assertTrue(all(it.extra.get("noBaseline") for it in res["items"]))
 
@@ -2928,7 +2949,7 @@ class NoBaselineModeTest(unittest.TestCase):
         self.assertEqual(analyze(self._items(5000.0), Settings.from_dict({"margin": 25}))["mode"], "profit")   # 마진을 앎
         s = Settings.from_dict({"margin": 25})
         s.margin_confirmed = False
-        self.assertEqual(analyze(self._items(30000.0), s)["mode"], "profit")                                    # ROAS 300%, 기준선 가능
+        self.assertEqual(analyze(self._items(30000.0), s)["mode"], "profit")                                    # ROAS 200% · 12만원 · 8건, 기준선 가능
 
 
 class SimSearchTest(unittest.TestCase):
