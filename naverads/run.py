@@ -43,7 +43,7 @@ from channels import attach as attach_channels, fetch_store   # noqa: E402
 from analyze import Settings, rule_summary, won    # noqa: E402
 from collect import PERIOD_DAYS, add_baseline, build_monthly, build_report, previous_month   # noqa: E402
 from mailer import (Mailer, build_html, build_monthly_html, build_monthly_text,  # noqa: E402
-                    build_text, message)
+                    build_text, message, subject_line)
 from naver_api import NaverAds, NaverAdsError      # noqa: E402
 from accounts import dashboard_accounts, load_accounts, nothing_enabled   # noqa: E402
 
@@ -514,8 +514,7 @@ def main() -> None:
                     failed_partial += 1
             if will_mail:
                 weekly = freq == "weekly" and not any(a.get("level") == "높음" for a in report.get("alerts", []))
-                kind = "주간 광고 리포트" if weekly else "광고 리포트"
-                subj = f"[{kind}{' ⚠️ 확인 필요' if alert_n else ''}] {client['name']} 님 · {today:%m월 %d일}"
+                subj = subject_line(report, client["name"], today, weekly)
                 try:
                     mailer.send(message(", ".join(emails), subj,
                                         build_html(report, link, lines, "weekly" if weekly else "daily", bool(conf.get("autopilot"))),

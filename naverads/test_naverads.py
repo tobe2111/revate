@@ -5354,3 +5354,49 @@ class DashRedirectTest(unittest.TestCase):
         self.assertIsNone(h.redirect_request(req, None, 301, "Moved", {}, "https://evil.example.com/x"))   # 다른 곳엔 키를 안 보냄
         self.assertIsNone(h.redirect_request(req, None, 301, "Moved", {}, "http://app.ur-team.com/x"))     # https 만
         self.assertTrue(dashhttp.trusted("https://ur-team.com/a") and not dashhttp.trusted("https://ur-team.com.evil.io/a"))
+
+
+class MailHeadlineTest(unittest.TestCase):
+    """받은편지함에서 열기 전에 보이는 것: 제목 · 미리보기 한 줄 · 본문 맨 위 결론 (대시보드 맨 위 줄과 같은 숫자)."""
+
+    def setUp(self):
+        self.rep = build_report(FakeAPI(), {"id": "111", "name": "샵1"}, Settings(margin=25), dt.date(2026, 11, 30))
+
+    def test_short_won(self):
+        from mailer import _man
+        self.assertEqual([_man(v) for v in (9_500, 30_107, 421_500, 1_300_000, -96_500)],
+                         ["9,500원", "3만 원", "42만 원", "130만 원", "-9.7만 원"])
+
+    def test_plan_month_matches_dashboard(self):
+        from mailer import plan_month
+        want = round(sum(max(x.get("saveDay") or 0, x.get("gainDay") or 0) for x in self.rep["plan"]) * 30)
+        self.assertEqual(plan_month(self.rep), want)
+
+    def test_subject_carries_effect(self):
+        from mailer import subject_line, plan_month, _man
+        s = subject_line(self.rep, "샵1", dt.date(2026, 12, 1))
+        self.assertTrue(s.startswith("[광고 리포트"))
+        self.assertIn("샵1 님 · 12월 01일", s)
+        self.assertIn(f"한 달 +{_man(plan_month(self.rep))}", s)
+        self.assertIn("주간 광고 리포트", subject_line(self.rep, "샵1", dt.date(2026, 12, 1), weekly=True))
+        empty = {**self.rep, "plan": [], "alerts": []}
+        self.assertEqual(subject_line(empty, "샵1", dt.date(2026, 12, 1)), "[광고 리포트] 샵1 님 · 12월 01일")
+
+    def test_headline_in_preview_body_and_text(self):
+        from mailer import headline
+        h = headline(self.rep)
+        self.assertRegex(h, r"^광고비 .+으로 매출 .+\. 할 일 [1-5]개만 하면 한 달 약 .+ 더 남습니다\.$")
+        html_ = build_html(self.rep, "https://x/r/tok", ["a"])
+        import html as _h
+        self.assertEqual(html_.count(_h.escape(h)), 2, "미리보기(숨김) 한 번 + 본문 맨 위 한 번")
+        self.assertLess(html_.index("display:none"), html_.index("max-width:600px"), "미리보기는 본문보다 앞에")
+        self.assertIn(h, build_text(self.rep, "https://x", ["a"]))
+        self.assertNotIn("—", h)
+
+    def test_headline_without_margin_or_plan(self):
+        from mailer import headline
+        nm = {**self.rep, "settings": {**self.rep["settings"], "marginConfirmed": False}}
+        self.assertTrue(headline(nm).endswith("효과가 납니다."))
+        self.assertTrue(headline({**self.rep, "plan": []}).endswith("오늘은 바꿀 것이 없습니다."))
+        lead = {**self.rep, "mode": "leads", "leads": {"matched": 7, "cpl": 1000}}
+        self.assertIn("문의 7건", headline(lead))
