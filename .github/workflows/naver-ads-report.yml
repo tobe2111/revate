@@ -172,11 +172,21 @@ jobs:
           key: naver-ads-ai-cache-shard${{ matrix.shard }}-${{ github.run_id }}
           restore-keys: naver-ads-ai-cache-shard${{ matrix.shard }}-
 
+      # 지난날 네이버 보고서 보관함 (그날이 지나면 안 바뀜, 7일 지난 날만 · 75일 보관). 대시보드 열쇠로 암호화돼 있어 캐시를 꺼내도 못 읽음
+      - name: 보고서 보관함 꺼내기
+        if: steps.done.outputs.cache-hit != 'true'
+        uses: actions/cache/restore@v4
+        with:
+          path: .report-store.bin
+          key: naver-ads-report-store-shard${{ matrix.shard }}-${{ github.run_id }}
+          restore-keys: naver-ads-report-store-shard${{ matrix.shard }}-
+
       - name: 리포트 만들기·보내기
         id: run
         if: steps.done.outputs.cache-hit != 'true'
         env:
           AI_CACHE_FILE: .ai-cache.json
+          REPORT_STORE_FILE: .report-store.bin
           HOURLY_PROFILE_FILE: hourly-profile-${{ matrix.shard }}.json
           ONLY: ${{ inputs.only }}
           # 'resend' 를 켠 손 실행만 오늘 이미 보낸 고객에게도 다시 보냄 (기본은 못 받은 고객에게만)
@@ -209,6 +219,13 @@ jobs:
           SMTP_PASS: ${{ secrets.SMTP_PASS }}
           REPORT_TO: ${{ secrets.REPORT_TO }}
         run: python naverads/run.py
+
+      - name: 보고서 보관함 저장
+        if: always() && steps.run.outcome != 'skipped' && hashFiles('.report-store.bin') != ''
+        uses: actions/cache/save@v4
+        with:
+          path: .report-store.bin
+          key: naver-ads-report-store-shard${{ matrix.shard }}-${{ github.run_id }}
 
       - name: AI 답 보관함 저장
         if: always() && steps.run.outcome != 'skipped' && hashFiles('.ai-cache.json') != ''

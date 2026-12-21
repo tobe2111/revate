@@ -267,6 +267,10 @@ def main() -> None:
     for note in accounts.notes:
         log(note)
     log(f"관리 중인 광고주 {len(clients)}곳")
+    from naver_api import load_report_store
+    n_store = load_report_store(os.environ.get("REPORT_STORE_FILE", ""), os.environ.get("DASHBOARD_TOKEN", ""))
+    if n_store:
+        log(f"지난날 네이버 보고서 보관함 {n_store}개")
     ag = getattr(accounts, "agency", {}) or {}
     if ag and not ag.get("loginId"):
         # 대행사 아이디가 안 왔을 때, 네이버가 준 칸 이름만 남김 (값은 남기지 않음 · 공개 로그)
@@ -380,7 +384,7 @@ def main() -> None:
             api = accounts.api_for(client["id"])
             api.deadline = time.time() + CLIENT_BUDGET_S       # 여러 고객이 같은 키(같은 연결)를 쓰므로 고객마다 새로 정함
             before = api.calls
-            api.report_wait_s, api.report_jobs, api.report_late = 0.0, 0, 0
+            api.report_wait_s, api.report_jobs, api.report_late, api.report_hits = 0.0, 0, 0, 0
             api.call_kinds = {}
             t0 = time.time()                                  # 고객 한 곳에 걸린 시간 (느린 날 어디서 늦는지 보이게)
             pre_diags: list[str] = []
@@ -460,7 +464,8 @@ def main() -> None:
                 + f" · 걸린 시간 {elapsed_label(time.time() - t0)}"
                 + top_calls(api.call_kinds)
                 + (f" · 네이버 보고서 {api.report_jobs}개 기다림 {int(api.report_wait_s)}초" if api.report_jobs else "")
-                + (f" · 못 받은 보고서 {api.report_late}개" if api.report_late else ""))
+                + (f" · 못 받은 보고서 {api.report_late}개" if api.report_late else "")
+                + (f" · 보관함에서 꺼낸 보고서 {api.report_hits}개" if getattr(api, "report_hits", 0) else ""))
             log_counts(report, conf)
 
             if mode == "dry-run":
@@ -585,6 +590,11 @@ def main() -> None:
                                   "targets": len(targets), "ok": done_n, "failed": failed, "auto": auto_n, "skipped": skip_n})
         except Exception as e:  # noqa: BLE001
             log(f"실행 결과 알리기 실패 ({type(e).__name__})")
+    try:                                     # 보관함 저장이 실패해도 리포트는 그대로 (다음 날 다시 받을 뿐)
+        from naver_api import save_report_store
+        save_report_store(os.environ.get("REPORT_STORE_FILE", ""), os.environ.get("DASHBOARD_TOKEN", ""))
+    except Exception as e:  # noqa: BLE001
+        log(f"보고서 보관함 저장 실패 ({type(e).__name__})")
     print("\n" + summary)
     if os.environ.get("GITHUB_STEP_SUMMARY"):
         with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as f:

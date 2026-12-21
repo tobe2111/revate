@@ -27,6 +27,81 @@ STAT_FIELDS = ["impCnt", "clkCnt", "salesAmt", "ccnt", "convAmt", "avgRnk"]
 STAT_WAIT_BUDGET = 480.0   # 한 고객에게 보고서 기다림을 최대 8분까지 (그 뒤는 짧게만)
 
 
+# ───────── 지난날 보고서 보관함 ─────────
+# 네이버 보고서는 그날이 지나면 바뀌지 않지만(전환은 며칠 늦게 붙으므로 REPORT_STORE_MIN_AGE 일 지난 날만), 매일 28일치를 다시 신청했음.
+# 실행 사이에는 GitHub 캐시로 이어 붙이고, 공개 저장소라 파일은 비밀 값(대시보드 열쇠)으로 암호화해 둠 (포크 PR 이 캐시를 꺼내도 못 읽게).
+REPORT_STORE: dict[str, list] = {}
+REPORT_STORE_MIN_AGE = 7     # 오늘 기준 이만큼 지난 날의 보고서만 보관 (최근 날은 전환이 더 붙을 수 있음)
+REPORT_STORE_KEEP = 75       # 이보다 오래된 날은 버림
+
+
+def _store_key(cid, tp, day) -> str:
+    return f"{cid}|{tp}|{day}"
+
+
+def _store_cutoff(today=None) -> str:
+    import datetime as _dt
+    t = today or _dt.datetime.now(_dt.timezone(_dt.timedelta(hours=9))).date()
+    return (t - _dt.timedelta(days=REPORT_STORE_MIN_AGE)).isoformat()
+
+
+def _keystream(key: bytes, nonce: bytes, n: int) -> bytes:
+    out, i = bytearray(), 0
+    while len(out) < n:
+        out += hmac.new(key, nonce + i.to_bytes(8, "big"), hashlib.sha256).digest()
+        i += 1
+    return bytes(out[:n])
+
+
+def seal(data: bytes, secret: str) -> bytes:
+    """HMAC-SHA256 카운터 방식 암호화 + 위조 확인 꼬리표 (표준 라이브러리만)."""
+    import os
+    k = hashlib.sha256(("naverads-report-store|" + secret).encode()).digest()
+    enc_k, mac_k = k[:16] + b"enc", k[16:] + b"mac"
+    nonce = os.urandom(16)
+    body = bytes(a ^ b for a, b in zip(data, _keystream(enc_k, nonce, len(data))))
+    tag = hmac.new(mac_k, nonce + body, hashlib.sha256).digest()
+    return b"NRS1" + nonce + tag + body
+
+
+def unseal(blob: bytes, secret: str) -> bytes | None:
+    if not blob.startswith(b"NRS1") or len(blob) < 52:
+        return None
+    k = hashlib.sha256(("naverads-report-store|" + secret).encode()).digest()
+    enc_k, mac_k = k[:16] + b"enc", k[16:] + b"mac"
+    nonce, tag, body = blob[4:20], blob[20:52], blob[52:]
+    if not hmac.compare_digest(tag, hmac.new(mac_k, nonce + body, hashlib.sha256).digest()):
+        return None
+    return bytes(a ^ b for a, b in zip(body, _keystream(enc_k, nonce, len(body))))
+
+
+def load_report_store(path: str, secret: str) -> int:
+    """보관함 읽기 (없거나 열쇠가 다르면 빈 채로). 읽은 보고서 수."""
+    import gzip
+    import os
+    if not path or not secret or not os.path.exists(path):
+        return 0
+    try:
+        raw = unseal(open(path, "rb").read(), secret)
+        data = json.loads(gzip.decompress(raw)) if raw else {}
+    except Exception:  # noqa: BLE001, 깨진 보관함은 버리고 새로
+        data = {}
+    REPORT_STORE.update({k: v for k, v in data.items() if isinstance(v, list)})
+    return len(data)
+
+
+def save_report_store(path: str, secret: str, today=None) -> int:
+    import datetime as _dt
+    import gzip
+    if not path or not secret:
+        return 0
+    t = today or _dt.datetime.now(_dt.timezone(_dt.timedelta(hours=9))).date()
+    oldest = (t - _dt.timedelta(days=REPORT_STORE_KEEP)).isoformat()
+    keep = {k: v for k, v in REPORT_STORE.items() if k.rsplit("|", 1)[-1] >= oldest}
+    open(path, "wb").write(seal(gzip.compress(json.dumps(keep, ensure_ascii=False, separators=(",", ":")).encode()), secret))
+    return len(keep)
+
+
 def report_poll_s(waited: float) -> float:
     """보고서가 다 됐나 다시 물을 간격: 처음 1분은 5초, 그 뒤 10초."""
     return 5.0 if waited < 60 else 10.0
@@ -366,6 +441,17 @@ class NaverAds:
         return out
 
     def _run_report_jobs(self, cid: str, wanted: list[tuple[str, str]], wait: float) -> dict[tuple[str, str], list[list[str]]]:
+        # 지난날 보고서는 바뀌지 않음, 보관함에 있으면 다시 신청하지 않음 (12-21: 고객 한 곳 보고서 75~106개 중 8분 안에 41~95개를 못 받음)
+        hit = {(tp, day): REPORT_STORE[_store_key(cid, tp, day)] for tp, day in wanted if _store_key(cid, tp, day) in REPORT_STORE}
+        self.report_hits = getattr(self, "report_hits", 0) + len(hit)
+        got = self._run_report_jobs_net(cid, [w for w in wanted if w not in hit], wait) if len(hit) < len(wanted) else {}
+        cutoff = _store_cutoff()
+        for (tp, day), rows in got.items():
+            if day <= cutoff:
+                REPORT_STORE[_store_key(cid, tp, day)] = rows
+        return {**hit, **got}
+
+    def _run_report_jobs_net(self, cid: str, wanted: list[tuple[str, str]], wait: float) -> dict[tuple[str, str], list[list[str]]]:
         jobs: dict[tuple[str, str], int] = {}
         for tp, day in wanted:
             try:
