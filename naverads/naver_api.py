@@ -316,7 +316,10 @@ class NaverAds:
             return fn()
         except NaverAdsError as e:
             if e.status == 400:
+                # 거절은 '실패'가 아니라 '이 나눔은 안 받음': 빈 결과를 돌려 상세 보고서로 대신 채우게 함
+                # (12-22 실측: 묶음마다 첫 계정이 '부가 분석 실패'로 찍혔지만 상세 보고서로 다 채워졌음, 가짜 실패 줄만 남음)
                 NaverAds.unsupported_breakdowns.add(breakdown)
+                return {}
             raise
 
     def _skip(self, ids: list[str], breakdown: str = "") -> list[str]:

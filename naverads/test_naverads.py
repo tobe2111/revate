@@ -5145,8 +5145,8 @@ class BreakdownUnsupportedTest(unittest.TestCase):
             api = Api()
             api.bad_stat_ids = set()
             api.no_conv_amt = False
-            with self.assertRaises(NaverAdsError):
-                api.stats_breakdown("1", ["cmp-1"], "2026-11-01", "2026-11-28", "hh24")
+            # 첫 거절도 실패로 올리지 않고 빈 결과 (상세 보고서가 대신 채움, '부가 분석 실패' 가짜 줄 없음)
+            self.assertEqual(api.stats_breakdown("1", ["cmp-1"], "2026-11-01", "2026-11-28", "hh24"), {})
             self.assertEqual(api.stats_breakdown("2", ["cmp-2"], "2026-11-01", "2026-11-28", "hh24"), {})
             self.assertEqual(api.stats_breakdown_by_id("2", ["nkw-1"], "2026-11-01", "2026-11-28", "hh24"), {})
             self.assertEqual(calls, ["1"])
