@@ -159,8 +159,11 @@ jobs:
         if: steps.done.outputs.cache-hit != 'true'
         run: pip install --quiet -r naverads/requirements.txt
 
+      # 시험은 코드를 합칠 때 '광고 분석 검사'가 이미 돌림. 여기서 실패해도(날짜가 지나 깨진 시험 하나 등) 그날 리포트 전체를 멈추지 않고
+      # 기록만 남김 (예전엔 시험 하나가 깨지면 17곳 모두 리포트 없음). 매일 아침 점검이 이 단계의 실패 표시를 봄
       - name: 테스트
         if: steps.done.outputs.cache-hit != 'true'
+        continue-on-error: true
         run: python -m unittest naverads/test_naverads.py
 
       # AI 답 보관함 (키워드 · 검색어 뜻은 날마다 안 바뀜, 30일 보관해 같은 질문을 매일 다시 묻지 않음)
