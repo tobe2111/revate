@@ -1305,10 +1305,13 @@ def build_report(api: NaverAds, client: dict, s: Settings, today: dt.date, *,
     # 전환 상세 · 검색어 보고서를 한꺼번에 등록해 한 번에 기다림 (종류마다 따로 기다리던 시간 절약).
     # 진짜 네이버 연결에서만 (시뮬레이션 · 테스트용 가짜는 stat_reports 를 직접 흉내 냄)
     if kind == "daily" and type(api).stat_reports is NaverAds.stat_reports:
-        specs = {"EXPKEYWORD": [(last_day - dt.timedelta(days=b)).isoformat() for b in range(SEARCH_TERM_DAYS)],
-                 "AD_DETAIL": [(last_day - dt.timedelta(days=b)).isoformat() for b in range(DETAIL_DAYS)]}
+        # 신청 순서 = 네이버가 만드는 순서(먼저 신청한 것이 먼저 나옴). 판단에 가장 중요한 전환 상세를 맨 앞에, 최근 날부터.
+        # (예전엔 맨 뒤라 8분 안에 못 받는 일이 잦았고, 하루라도 빠지면 '구매만' 기준을 못 써 그날 광고비 늘리기를 쉼)
+        specs: dict[str, list[str]] = {}
         if s.conv_basis != "all":
-            specs["AD_CONVERSION_DETAIL"] = [(since + dt.timedelta(days=i)).isoformat() for i in range((last_day - since).days + 1)]
+            specs["AD_CONVERSION_DETAIL"] = [(last_day - dt.timedelta(days=b)).isoformat() for b in range((last_day - since).days + 1)]
+        specs["EXPKEYWORD"] = [(last_day - dt.timedelta(days=b)).isoformat() for b in range(SEARCH_TERM_DAYS)]
+        specs["AD_DETAIL"] = [(last_day - dt.timedelta(days=b)).isoformat() for b in range(DETAIL_DAYS)]
         try:
             if items:
                 api.prefetch_reports(cid, specs)
