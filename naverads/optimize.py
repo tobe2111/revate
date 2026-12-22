@@ -940,9 +940,10 @@ EXT_CHECK_GROUPS = 15     # 광고비 큰 광고그룹부터 이만큼만 확장
 EXT_MIN_SHARE = 0.03      # 계정 광고비의 3% 이상 쓰는 그룹만
 
 
-def extension_audit(api, cid: str, items: list[Item]) -> list[dict]:
+def extension_audit(api, cid: str, items: list[Item], info: dict | None = None) -> list[dict]:
     """확장소재(이미지 · 서브링크 · 가격 · 홍보문구 · 전화 등)가 없거나 1종뿐인 큰 광고그룹.
-    확장소재를 붙이면 광고가 크게 보여 같은 순위에서도 클릭률이 오르고, 품질지수가 올라 클릭 단가가 내려감."""
+    확장소재를 붙이면 광고가 크게 보여 같은 순위에서도 클릭률이 오르고, 품질지수가 올라 클릭 단가가 내려감.
+    info 를 주면 noPromo(홍보문구가 빠진 그룹 이름, 광고비 큰 순) · profile(종류별 개수)을 담아 줌."""
     total = sum(it.cost for it in items) or 1
     by: dict[str, list] = {}
     for it in items:
@@ -950,7 +951,8 @@ def extension_audit(api, cid: str, items: list[Item]) -> list[dict]:
             by.setdefault(it.adgroup_id, [it.adgroup, 0.0])[1] += it.cost
     big = sorted(((gid, n, c) for gid, (n, c) in by.items() if c / total >= EXT_MIN_SHARE), key=lambda x: -x[2])[:EXT_CHECK_GROUPS]
     none, thin = [], []
-    has_promo: set[str] = set()
+    no_promo: list[str] = []
+    seen: dict[str, int] = {}
     for gid, name, cost in big:
         try:
             exts = api.ad_extensions(cid, gid)
@@ -958,16 +960,21 @@ def extension_audit(api, cid: str, items: list[Item]) -> list[dict]:
             continue
         kinds = {str(e.get("type", "")).upper() for e in exts if isinstance(e, dict) and str(e.get("status", "")).upper() != "DELETED"}
         (none if not kinds else thin if len(kinds) == 1 else []).append((name, cost))
-        if "PROMOTION" in kinds:
-            has_promo.add(name)            # 홍보문구 초안(AI)은 이미 홍보문구가 있는 그룹엔 만들지 않음 (홈페이지가 매주 헛시도하지 않게)
+        for k in kinds or {"없음"}:
+            seen[k] = seen.get(k, 0) + 1
+        if "PROMOTION" not in kinds:       # 홍보문구 초안(AI)은 이미 홍보문구가 있는 그룹엔 만들지 않음 (홈페이지가 매주 헛시도하지 않게)
+            no_promo.append(name)
     out = []
+    if info is not None:
+        info["noPromo"] = no_promo
+        info["profile"] = f"큰 광고그룹 {len(big)}곳 · 홍보문구 없는 곳 {len(no_promo)}곳 · " + " · ".join(f"{k} {n}" for k, n in sorted(seen.items(), key=lambda t: -t[1]))
     if none:
-        out.append({"type": "structure", "groups": [n for n, _ in none], "title": f"확장소재가 하나도 없는 광고그룹 {len(none)}개",
+        out.append({"type": "structure", "title": f"확장소재가 하나도 없는 광고그룹 {len(none)}개",
                     "detail": "광고비가 큰 그룹인데 이미지 · 서브링크 · 가격 · 홍보문구 같은 확장소재가 없습니다. 붙이면 광고가 크게 보여 "
                               "같은 순위에서도 더 많이 눌리고, 품질지수가 올라 클릭 단가가 내려갑니다. 예) "
                               + ", ".join(n for n, _ in none[:5])})
     if thin:
-        out.append({"type": "structure", "groups": [n for n, _ in thin if n not in has_promo], "title": f"확장소재가 한 종류뿐인 광고그룹 {len(thin)}개",
+        out.append({"type": "structure", "title": f"확장소재가 한 종류뿐인 광고그룹 {len(thin)}개",
                     "detail": "2~3종류(예: 파워링크 이미지 + 서브링크 + 홍보문구)를 함께 쓰면 노출 면적이 커집니다. 예) "
                               + ", ".join(n for n, _ in thin[:5])})
     return out

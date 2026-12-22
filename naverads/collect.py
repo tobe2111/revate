@@ -727,16 +727,19 @@ def _extras(api, cid, s, result, daily, camp_name, group_names, product_items, t
 
     # 계정 구조 (중복 키워드 · 문구 하나뿐 · 예산 없음 · 너무 큰 광고그룹)
     struct = soft("계정 구조 점검", lambda: structure_audit(result["items"], text_ads, campaigns or [])) or []
-    struct += soft("확장소재 점검", lambda: extension_audit(api, cid, result["items"])) or []
+    ext_info: dict = {}
+    struct += soft("확장소재 점검", lambda: extension_audit(api, cid, result["items"], ext_info)) or []
+    out["extProfile"] = ext_info.get("profile", "")
     shapes = soft("설정 모양 확인", lambda: shape_probe(api, cid, result["items"])) or []
     diagnostics.extend(shapes)
     struct += soft("업체명 키워드 점검", lambda: brand_audit(result["items"], brand)) or []
     struct = review_audit(blocked or []) + struct      # 노출 자체가 안 되는 문제가 가장 급함
     struct += silent_audit(silent or [])
     struct += competition_alert(result["items"])
-    ext_groups = [g for x in struct for g in x.get("groups", [])][:EXT_IDEA_GROUPS]
-    for x in struct:
-        x.pop("groups", None)
+    # 홍보문구가 빠진 큰 그룹 모두. 예전엔 확장소재가 0 · 1종류인 그룹만 봐서, 이미지 + 서브링크만 있는 그룹은 영영 빠졌음.
+    # 문구를 읽을 수 있는 그룹만 고른 뒤 자르기 (파워링크가 아닌 그룹이 자리를 차지하지 않게)
+    readable = {a.get("adgroup") for a in text_ads}
+    ext_groups = [g for g in ext_info.get("noPromo", []) if g in readable][:EXT_IDEA_GROUPS]
     if use_ai and creative_ai and ext_groups:   # 홍보 문구(확장소재)도 확장 운영이 켜진 업체만
         def ext():
             brief = []
