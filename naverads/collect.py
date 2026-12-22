@@ -1162,7 +1162,25 @@ def ai_keywords(api, cid, items, text_ads, brand, ai_flag, lenient: bool = False
             "estDaily": round(vol[c["keyword"]] / 30 * AI_KW_EST_CTR * cpc[c["adgroupId"]])}
            for c in cands if AI_KW_MIN_MONTHLY <= vol.get(c["keyword"], 0) <= AI_KW_MAX_MONTHLY
            and not any(junk_hit(w, c["keyword"].lower()) for w in JUNK_WORDS)]
-    return sorted(out, key=lambda x: -x["monthly"])[:AI_KW_MAX]
+    return buy_first(out, brand)[:AI_KW_MAX]
+
+
+def buy_first(cands: list[dict], brand: str) -> list[dict]:
+    """새 키워드 후보 순서: 살 마음이 큰 말(AI 의도 점수 70 이상 → 40 이상 → 그 아래)부터, 같은 칸 안에서는 검색 많은 순.
+    자동 운영은 줄인 광고비 안에서 앞에서부터 하루 몇 개만 등록하는데, 예전엔 검색량 순서뿐이라 자리를 넓은 말이 먼저 가져갔음.
+    12-22 실측(전환 있는 계정 1곳 · 90일): 70점 이상 전환율 1.00% · 40~69점 0.42%, 팔린 키워드가 2개뿐이라 방향만 참고 → 광고비가 늘지 않는 '순서'에만 씀.
+    점수를 못 받으면 예전처럼 검색량 순."""
+    from ai import intent_scores
+    from analyze import intent_band
+    try:
+        sc = intent_scores([c["term"] for c in cands], brand) if cands else {}
+    except Exception:  # noqa: BLE001, 순서만 못 정할 뿐 후보는 그대로
+        sc = {}
+    for c in cands:
+        if c["term"] in sc:
+            c["intent"] = sc[c["term"]]
+    band = lambda c: intent_band(c.get("intent")) if c.get("intent") is not None else 1      # noqa: E731, 점수 없는 말은 가운데
+    return sorted(cands, key=lambda c: (-band(c), -c["monthly"]))
 
 
 def alert_causes(api, cid, alerts, camp_name, yday: dt.date, s, use_ai: bool) -> None:
