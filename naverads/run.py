@@ -40,7 +40,7 @@ import dashhttp                                    # noqa: E402
 from ai import _payload, weekly_memo, write_comment   # noqa: E402
 from calibrate import tune                         # noqa: E402
 from channels import attach as attach_channels, fetch_store   # noqa: E402
-from analyze import Settings, rule_summary, won    # noqa: E402
+from analyze import Settings, eff_tracked, eff_why, rule_summary, won    # noqa: E402
 from collect import PERIOD_DAYS, add_baseline, build_monthly, build_report, previous_month   # noqa: E402
 from mailer import (Mailer, build_html, build_monthly_html, build_monthly_text,  # noqa: E402
                     build_text, message, monthly_subject, subject_line)
@@ -561,7 +561,7 @@ def main() -> None:
             # 운영사 요약 메일에 자동 운영이 한 일을 그대로 (개수 · 종류만, 고객 이름 · 키워드는 넣지 않음). 첫 고객부터 매일 아침 눈으로 확인
             results.append(f"{n}번째: 대시보드 갱신 · {note}" + (" · 🚀 오늘부터 자동 운영 실제 적용 시작, 첫 주는 조치 기록을 같이 봐 주세요" if stage == "start" else "") + (f" · {auto_line.split(' 대시보드의')[0]}" if auto_line else "")
                            + (f" · 이상 신호 {alert_n}건" if alert_n else "")
-                           + (" · 전환 추적 없음" if report.get("mode") == "efficiency" else " · 문의 기준" if report.get("mode") == "leads" else ""))
+                           + (f" · 클릭 효율로 판단 ({eff_why(report)})" if eff_tracked(report) else " · 전환 추적 없음" if report.get("mode") == "efficiency" else " · 문의 기준" if report.get("mode") == "leads" else ""))
         except Exception as e:  # 한 고객 실패가 전체를 멈추지 않게
             log(f"{n}번째: 실패 {type(e).__name__}")
             # 공개 저장소 로그라 오류 내용(네이버 응답 본문에 계정·ID 가 들어 있을 수 있음)은 남기지 않음

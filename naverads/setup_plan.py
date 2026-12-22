@@ -9,6 +9,8 @@ from __future__ import annotations
 
 import re
 
+from analyze import eff_tracked, eff_why
+
 LOCAL_END = re.compile(r"(점|지점|본점|직영점|매장|카페|식당)$")          # '○○ 이대점' 처럼 끝에 붙는 것
 LOCAL_ANY = re.compile(r"(병원|의원|치과|한의원|법무법인|법률사무소|세무사|변호사|학원|센터|헬스|필라테스|미용실|피부과)")
 NIGHT_HOURS = {"00", "01", "02", "03", "04", "05"}
@@ -74,6 +76,8 @@ def setup_plan(report: dict) -> dict:
     elif li.get("used"):
         add("전환 추적", "ok", "홈페이지 문의 추적이 돌고 있어 키워드별 문의 수로 판단합니다"
             + (" (문의 1건 가치를 알려 주면 이익까지 계산)" if li.get("implied") else ""))
+    elif eff_tracked(report):
+        add("전환 추적", "ok", f"구매 · 예약은 잡히고 있습니다. {eff_why(report)} 이익 대신 클릭 효율로 판단합니다")
     elif li.get("installed"):
         add("전환 추적", "todo", "홈페이지 문의 추적 코드는 붙었지만 아직 판단에 쓸 만큼 쌓이지 않았습니다",
             li.get("note") or "", impact=4)

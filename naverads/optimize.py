@@ -185,6 +185,8 @@ def efficiency_bids(api, cid: str, items: list[Item], s: Settings, diagnostics: 
     cands = sorted([it for it in items if it.level == "keyword" and it.bid > 0 and it.clk >= 10
                     and it.verdict in ("유지", "감액")], key=lambda i: i.cost, reverse=True)[:MAX_BID_OPT]
     vat = 1.1 if s.vat else 1
+    from analyze import eff_note
+    why = eff_note(items)
     n = 0
     for it in cands:
         g = grp.get(it.adgroup_id)
@@ -214,8 +216,8 @@ def efficiency_bids(api, cid: str, items: list[Item], s: Settings, diagnostics: 
         if best["bid"] == it.bid or abs(best["bid"] - it.bid) / it.bid < 0.05:
             continue
         up = best["bid"] > it.bid
-        if not up and brand_guard(it):
-            continue
+        if not up and (brand_guard(it) or it.extra.get("soldKeep")):
+            continue           # 업체명 · 실제로 팔린 키워드는 클릭 값만 보고 내리지 않음
         if up and it.verdict != "유지":
             continue           # 앞선 판단(검색 의도 낮음 · 비싼 클릭)이 '감액'이면 예상치가 좋아도 올리지 않음
         dk, dc = best["clicks"] - cur["clicks"], (best["cost"] - cur["cost"]) * vat
@@ -233,7 +235,7 @@ def efficiency_bids(api, cid: str, items: list[Item], s: Settings, diagnostics: 
                    if not up else
                    f"가성비 지점: 올려서 늘어나는 클릭이 평균({won(avg)})보다 싸게 들어옴, "
                    f"네이버 추정으로 클릭 약 {pc(best['clicks'], cur['clicks'])}% 늘고 광고비 {pc(best['cost'], cur['cost'])}% 늘어남") \
-            + " · 전환 추적이 없어 효율로만 판단"
+            + f" · {why} 효율로만 판단"
         n += 1
     if cands and not n:
         diagnostics.append("가성비 입찰가: 네이버 예상치로 바꿀 만한 키워드 없음")

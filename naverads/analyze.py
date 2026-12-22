@@ -179,7 +179,7 @@ class Item:
             "rank": round(self.rank, 1), "bid": round(self.bid),
             "campaignId": self.campaign_id, "adgroupId": self.adgroup_id, "useGroupBid": self.use_group_bid,
             "suggestedBid": round(self.suggested_bid),
-            **{k: self.extra[k] for k in ("rawRoas", "qi", "maxCpc", "experiment", "intent", "leads", "cpl", "untracked", "brand", "reach") if self.extra.get(k) is not None},
+            **{k: self.extra[k] for k in ("rawRoas", "qi", "maxCpc", "experiment", "intent", "leads", "cpl", "untracked", "brand", "reach", "soldKeep") if self.extra.get(k) is not None},
             "verdict": self.verdict, "action": self.action, "note": self.note,
         }
 
@@ -328,6 +328,60 @@ def _fit_ctr(rows: list[tuple[float, float, float]]) -> tuple[float, float] | No
     return (best[1], best[2]) if best else None
 
 
+EFF_REASONS = {      # 효율 기준으로 판단하는 까닭 (리포트 · 메일 · 콘솔이 같은 말을 쓰게 한 곳에)
+    "noTracking": "전환 추적이 없어",
+    "fewConv": "전환이 아직 적어",
+    "noBaseline": "마진율을 모르고 매출이 광고비보다 적어",
+    "noValue": "전환에 제대로 된 매출 금액이 없어",
+}
+
+
+def eff_reason(items: list[Item]) -> str:
+    """효율 기준인 까닭. 전환이 잡히는데 '전환 추적 없음'이라고 말하지 않게 (12-22 투모로우)."""
+    for k in ("noBaseline", "fewConv"):
+        if any(it.extra.get(k) for it in items):
+            return k
+    return "noValue" if has_conversion_data(items) else "noTracking"
+
+
+EFF_NOTRACK = ("", "noTracking")      # 이 까닭이면(옛 리포트의 빈 값 포함) 정말 전환 추적이 없는 것
+
+
+def eff_tracked(report: dict) -> bool:
+    """효율 기준이지만 전환은 잡히는 리포트인가 (문구에서 '전환 추적 없음'이라고 말하면 안 되는 경우)."""
+    return report.get("mode") == "efficiency" and report.get("effReason", "") not in EFF_NOTRACK
+
+
+def eff_why(report: dict) -> str:
+    return EFF_REASONS.get(report.get("effReason") or "noTracking", EFF_REASONS["noTracking"])
+
+
+def eff_note(items: list[Item]) -> str:
+    return EFF_REASONS[eff_reason(items)]
+
+
+SOLD_KEEP = 1.3          # 팔린 값이 손익분기의 이 배수 이상일 때만 보호 (0 = 끔)
+SOLD_MIN_CONV = 1        # 전환이 이만큼은 있어야
+SOLD_PRIOR_CLICKS = 40   # 클릭이 적은 키워드의 우연한 한 건을 계정 평균 쪽으로 당기는 세기
+
+
+def mark_sold(items: list[Item], s: Settings) -> None:
+    """효율 기준으로 판단하지만 매출은 잡히는 계정: 값을 하는 키워드를 표시해, 클릭이 비싸다는 이유만으로 입찰가를 내리지 않게 함.
+    클릭 1번의 매출(계정 평균 쪽으로 보정) × 마진 이 클릭 1번의 광고비를 넘을 때만. '한 건이라도 팔리면 보호'는 시뮬레이션에서 크게 나빠짐
+    (팔려도 손해인 키워드까지 지킴, SIMULATION.md). 마진율을 모르는 계정은 기본 마진율로 어림."""
+    kw = [it for it in items if it.level == "keyword"]
+    clk = sum(it.clk for it in kw)
+    real = lambda it: it.sales * (1 - s.organic / 100) * (1 - s.refund / 100)
+    avg = sum(real(it) for it in kw) / clk if clk else 0
+    for it in items:
+        it.extra.pop("soldKeep", None)
+        if not SOLD_KEEP or it.level != "keyword" or it.conv < SOLD_MIN_CONV or it.sales <= 0 or it.cost <= 0 or it.clk <= 0:
+            continue
+        val = (real(it) + SOLD_PRIOR_CLICKS * avg) / (it.clk + SOLD_PRIOR_CLICKS)
+        if val * s.margin_for(it) / 100 >= SOLD_KEEP * it.cost / it.clk:
+            it.extra["soldKeep"] = True
+
+
 def judge_efficiency(items: list[Item], s: Settings) -> None:
     """전환 추적이 없는 계정용. 이익을 알 수 없으므로 '증액·중단'은 내지 않고
     클릭당 비용·클릭률·순위만으로 비싸게 사는 클릭을 찾아 감액을 권합니다."""
@@ -373,6 +427,8 @@ def judge_efficiency(items: list[Item], s: Settings) -> None:
             if len(xs) >= 2 and pc >= min_clk and a_cpc and pk / pc > a_cpc * EFF_DOWN_CPC and pi and pc / pi < a_ctr:
                 pooled_down |= {id(x) for x in xs}
     fit = ctr_curve(items) if EFF_CTR_RANKADJ else None
+    mark_sold(items, s)
+    why = eff_note(items) + " 효율로만 판단"
     for it in items:
         avg_cpc, avg_ctr = base.get(it.adgroup_id, (acct_cpc, acct_ctr))
         jc, ji, jk = J[id(it)]
@@ -409,7 +465,10 @@ def judge_efficiency(items: list[Item], s: Settings) -> None:
             it.verdict = "유지"
             if avg_ctr and ctr >= avg_ctr * 1.5 and cpc <= avg_cpc:
                 notes.append("클릭 효율 좋음")
-        notes.append("전환 추적이 없어 효율로만 판단")
+        if it.verdict == "감액" and it.extra.get("soldKeep"):
+            it.verdict = "유지"
+            notes = [f"클릭은 비싸지만 실제로 팔린 키워드(전환 {it.conv:g}건)라 입찰가를 내리지 않음"]
+        notes.append(why)
         it.note = " · ".join(notes)
         it.action = s.action_text(it.verdict)
 
@@ -603,6 +662,7 @@ def analyze(items: list[Item], s: Settings) -> dict:
     items.sort(key=lambda it: it.cost, reverse=True)
     return {
         "mode": mode,
+        **({"effReason": eff_reason(items)} if mode == "efficiency" else {}),
         "totals": tot.to_dict(),
         **verdict_summary(items, s, mode),
         "breakEvenRoas": round(1 / (s.margin / 100), 3),
@@ -636,6 +696,9 @@ def rule_summary(result: dict, s: Settings, label: str = "항목") -> list[str]:
     items: list[Item] = result["items"]
     if result.get("mode") == "efficiency":
         lines = [f"광고비 {won(t['cost'])}, 클릭 {t['clk']:,}회 (클릭당 {won(t['cost'] / t['clk'] if t['clk'] else 0)}).",
+                 f"전환 {t['conv']:g}건 · 매출 {won(t['sales'])}이 잡혔지만 {eff_why(result)} 이익 대신 클릭 효율로 판단했습니다. "
+                 "광고비보다 값을 하는 키워드는 클릭이 비싸도 입찰가를 내리지 않습니다."] if eff_tracked(result) else [
+                 f"광고비 {won(t['cost'])}, 클릭 {t['clk']:,}회 (클릭당 {won(t['cost'] / t['clk'] if t['clk'] else 0)}).",
                  "이 계정은 네이버 전환 추적이 설정되어 있지 않아 실제로 남은 돈을 계산할 수 없습니다. "
                  "전환 추적(프리미엄 로그 분석)을 설정하면 키워드별 이익까지 알려드릴 수 있습니다.",
                  "그 전까지는 클릭당 비용과 클릭률로 '비싸게 사는 클릭'만 찾아드립니다."]
@@ -692,6 +755,7 @@ def apply_intent(items: list[Item], scores: dict[str, int], s: Settings) -> dict
     clk = sum(it.clk for it in kw)
     avg_cpc = total / clk if clk else 0
     low_cost = 0.0
+    why = eff_note(items) + " 효율 · 의도로 판단"
     for it in kw:
         sc = scores.get(it.name)
         if sc is None:
@@ -701,11 +765,13 @@ def apply_intent(items: list[Item], scores: dict[str, int], s: Settings) -> dict
             low_cost += it.cost
         cpc = it.cost / it.clk if it.clk else 0
         # 의도가 약해도 싸게 사는 클릭이면 그대로, 계정 평균의 80% 이상 값을 치를 때만 감액
+        if it.extra.get("soldKeep"):
+            continue           # AI 짐작보다 실제 전환이 먼저
         low_ok = it.verdict == "유지" and it.clk >= s.min_clicks
         if INTENT_LOW_MIN_CLICKS and it.verdict == "판단 보류" and it.clk >= INTENT_LOW_MIN_CLICKS:
             low_ok = True
         if low_ok and sc < INTENT_LOW and it.cost > 0 and avg_cpc and cpc >= avg_cpc * 0.8:
-            set_verdict(it, "감액", s, f"검색 의도가 약함 (AI 점수 {sc}), 손님이 될 클릭이 적음", "전환 추적이 없어 효율 · 의도로 판단")
+            set_verdict(it, "감액", s, f"검색 의도가 약함 (AI 점수 {sc}), 손님이 될 클릭이 적음", why)
         elif it.verdict == "감액" and sc >= INTENT_HIGH:
             # 예전엔 '유지'로 되돌렸는데, 시뮬레이션(전환 추적 없는 계정 · 2개 시장 × 100개)에서 돈 새는 계정이 그대로 새서 나빠짐.
             # 줄이는 폭을 절반만 남기면 돈 새는 계정 · 잘 관리되던 계정 4곳 모두 지금보다 나음 (AI 점수가 많이 틀려도)
@@ -713,10 +779,10 @@ def apply_intent(items: list[Item], scores: dict[str, int], s: Settings) -> dict
                 tgt = it.suggested_bid if it.suggested_bid and it.suggested_bid < it.bid else it.bid * 0.8
                 nb = max(70, round((it.bid - (it.bid - tgt) * INTENT_HIGH_KEEP) / 10) * 10)
                 if nb < it.bid:
-                    set_verdict(it, "감액", s, f"구매 · 방문 의도가 강함 (AI 점수 {sc}), 줄이는 폭을 절반으로", "전환 추적이 없어 효율 · 의도로 판단")
+                    set_verdict(it, "감액", s, f"구매 · 방문 의도가 강함 (AI 점수 {sc}), 줄이는 폭을 절반으로", why)
                     it.suggested_bid = nb
                     it.action = f"입찰가 {round(it.bid):,}원 → {nb:,}원"
                     continue
-            set_verdict(it, "유지", s, f"구매 · 방문 의도가 강함 (AI 점수 {sc}), 비싸도 지킴", "전환 추적이 없어 효율 · 의도로 판단")
+            set_verdict(it, "유지", s, f"구매 · 방문 의도가 강함 (AI 점수 {sc}), 비싸도 지킴", why)
     return {"scored": sum(1 for it in kw if "intent" in it.extra), "lowShare": round(low_cost / total, 3) if total else 0,
             "lowCost": round(low_cost)}

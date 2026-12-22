@@ -10,7 +10,7 @@ from email.headerregistry import Address
 from email.message import EmailMessage
 from email.utils import format_datetime, make_msgid
 
-from analyze import pct, won
+from analyze import eff_tracked, eff_why, pct, won
 
 
 def _no_margin(report: dict) -> bool:
@@ -195,7 +195,7 @@ def build_html(report: dict, link: str, comment_lines: list[str], variant: str =
    {_kpi('어제 광고비', won(y['cost']), f"클릭 {y['clk']:,}회 · 전환매출 {won(y['sales'])}")}
    {_kpi(f"{p['days']}일 광고비", won(t['cost']), f"클릭당 {won(t['cost'] / t['clk'] if t['clk'] else 0)}") if efficiency else _kpi(f"{p['days']}일 광고로 생긴 구매 매출", won(t['sales']), f"광고비 {won(t['cost'])} · 마진율을 넣으면 이익 계산") if nm else _kpi(f"{p['days']}일 실제 남은 돈", won(t['profit']), f"광고비 {won(t['cost'])}", prof_color)}
   </tr><tr>
-   {_kpi('광고로 온 문의', f"{li['matched']:,}건", f"문의 1건에 {won(li['cpl'])} (전화 · 카톡 · 신청)") if li else _kpi('전환 추적', '설정 안 됨', '이익 계산 불가 · 효율로만 판단', '#d97706') if efficiency else _kpi('네이버 표시 ROAS', pct((report.get('naverShown') or t)['roas']), f"전환매출 {won((report.get('naverShown') or t)['sales'])}")}
+   {_kpi('광고로 온 문의', f"{li['matched']:,}건", f"문의 1건에 {won(li['cpl'])} (전화 · 카톡 · 신청)") if li else _kpi('광고로 생긴 매출', won(t['sales']), f"{eff_why(report)} 이익 대신 클릭 효율로 판단") if eff_tracked(report) else _kpi('전환 추적', '설정 안 됨', '이익 계산 불가 · 효율로만 판단', '#d97706') if efficiency else _kpi('네이버 표시 ROAS', pct((report.get('naverShown') or t)['roas']), f"전환매출 {won((report.get('naverShown') or t)['sales'])}")}
    {_kpi('아낄 수 있는 돈', '약 ' + won(report['saving']), '비싼 클릭 입찰가를 낮추면') if efficiency or nm else _kpi('손해 중인 광고비', won(report['lossCost']), f"아낄 수 있는 돈 약 {won(report['saving'])}", '#dc2626' if report['lossCost'] else '#0f172a')}
   </tr></table>
   {f'<div style="margin-top:16px">{alerts}</div>' if alerts else ''}
@@ -296,7 +296,7 @@ def build_monthly_html(report: dict, link: str) -> str:
  {compare_table(this, pm, f"{int(m)}월", f"{int(pmm)}월" if pmm else "지난달", efficiency,
                 (report["period"].get("days") or 0, pm.get("days") or 0))}
  {(f'<p style="font-size:14px;margin-top:12px">📞 광고로 온 문의 <b>{li["matched"]:,}건</b> · 문의 1건에 <b>{won(li["cpl"])}</b> (전화 · 카톡 · 상담 신청)</p>') if li.get("matched") else ''}
- {'<p style="font-size:13px;color:#d97706;margin-top:12px">전환 추적이 설정되지 않아 이익은 계산하지 않았습니다.</p>' if report.get("mode") == "efficiency" else ''}
+ {'<p style="font-size:13px;color:#d97706;margin-top:12px">' + (eff_why(report) if eff_tracked(report) else "전환 추적이 설정되지 않아") + ' 이익은 계산하지 않았습니다.</p>' if report.get("mode") == "efficiency" else ''}
  {f'<h2 style="font-size:15px;font-weight:600;margin:20px 0 0">캠페인 상위 5개</h2><table style="width:100%;border-collapse:collapse;font-size:13px"><tr style="color:#646b75;font-size:12px"><td></td><td style="text-align:right;padding:0 6px">광고비</td><td style="text-align:right;padding:0 6px">실제 이익</td></tr>{camps}</table>' if camps else ''}
  <div style="text-align:center;margin:24px 0 4px">
   <a href="{_e(link)}" style="display:inline-block;background:#1747e6;color:#ffffff;text-decoration:none;font-weight:600;padding:13px 26px;border-radius:4px">월간 보고서 보기 · PDF 저장</a>

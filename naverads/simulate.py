@@ -622,7 +622,9 @@ def sim_intent(kws, rep, noise, rng):
             out.append(it); continue
         sc = pct[k.id] + rng.gauss(0, noise)
         cpc = it["cost"] / it["clk"] if it.get("clk") else 0
-        if it["verdict"] == "감액" and sc >= _an.INTENT_HIGH:
+        if it.get("soldKeep"):
+            pass
+        elif it["verdict"] == "감액" and sc >= _an.INTENT_HIGH:
             soft = ABLATE.get("intent_soft")    # None: 감액 취소 · 숫자: 줄이는 폭에 이 비율만 남김 (0.5 = 절반만)
             if soft is None:
                 it = {**it, "verdict": "유지", "suggestedBid": None}

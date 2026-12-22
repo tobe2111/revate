@@ -8,7 +8,7 @@ import json
 from alerts import find_alerts
 from ai import (classify_search_terms, explain_alert, extension_ideas, suggest_ad_copy,
                 suggest_keywords)
-from analyze import (TARGET_CPC_SHARE, Item, bid_in_range, Settings, analyze, evaluate, judge_efficiency, rule_summary, set_verdict, shrink_and_judge,
+from analyze import (TARGET_CPC_SHARE, Item, bid_in_range, Settings, analyze, evaluate, has_conversion_data, judge_efficiency, rule_summary, set_verdict, shrink_and_judge,
                      verdict_summary, won)
 from insights import (JUNK_WORDS, junk_hit, winning_ads, breakdown_rows, low_ctr_ads, negative_candidates, parse_search_terms,
                       segment_insights, weekday_rows, hour_blocks, detail_breakdown, detail_index)
@@ -1483,7 +1483,8 @@ def build_report(api: NaverAds, client: dict, s: Settings, today: dt.date, *,
                         brand=brand_name(client.get("name", "")), blocked=blocked, silent=silent, exp_groups=exp_groups,
                         creative_ai=creative_ai)
         try:
-            extra["tracking"] = assess(*landing_order(landing_urls, landing_group, result["items"]), result["mode"] == "profit")
+            extra["tracking"] = assess(*landing_order(landing_urls, landing_group, result["items"]),
+                                       result["mode"] == "profit" or has_conversion_data(result["items"]))
         except Exception as e:  # noqa: BLE001
             diagnostics.append(f"전환 추적 점검 실패: {type(e).__name__}")
         try:

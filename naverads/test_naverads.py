@@ -15,6 +15,7 @@ import os
 import sys
 import types
 import unittest
+import unittest.mock
 import urllib.parse
 from pathlib import Path
 from unittest import mock
@@ -2971,6 +2972,62 @@ class NoBaselineModeTest(unittest.TestCase):
         s = Settings.from_dict({"margin": 25})
         s.margin_confirmed = False
         self.assertEqual(analyze(self._items(30000.0), s)["mode"], "profit")                                    # ROAS 200% · 12만원 · 8건, 기준선 가능
+
+
+class SoldKeepTest(unittest.TestCase):
+    """효율 기준이어도 전환이 잡히면: 값을 하는 키워드는 안 내리고, '전환 추적 없음'이라고 말하지 않음 (12-22 투모로우)."""
+    def _items(self, sales, n=8):
+        base = [Item(id=f"nkw-{i}", name=f"키워드{i}", level="keyword", campaign="c", adgroup="g", adgroup_id="grp-1",
+                     cost=10000.0, clk=100.0, imp=2000.0) for i in range(n)]
+        pricey = Item(id="nkw-x", name="비싼클릭", level="keyword", campaign="c", adgroup="g", adgroup_id="grp-1",
+                      cost=40000.0, clk=100.0, imp=8000.0, conv=3.0 if sales else 0.0, sales=float(sales), bid=500)
+        return base + [pricey]
+
+    def _run(self, sales):
+        import analyze as A
+        s = Settings.from_dict({"margin": 25})
+        s.margin_confirmed = False
+        with unittest.mock.patch.object(A, "PROFIT_MIN_CONV", 5), unittest.mock.patch.object(A, "PROFIT_MIN_KEYWORDS", 1):
+            res = A.analyze(self._items(sales), s)
+        return s, res, next(i for i in res["items"] if i.id == "nkw-x")
+
+    def test_worth_it_is_kept_but_barely_sold_is_cut(self):
+        self.assertEqual(self._run(0)[2].verdict, "감액")            # 안 팔림
+        self.assertEqual(self._run(30000)[2].verdict, "감액")        # 팔렸지만 광고비만 못함: 보호하지 않음
+        _, res, x = self._run(600000)
+        self.assertEqual(res["mode"], "efficiency")
+        self.assertEqual(x.verdict, "유지")
+        self.assertIn("전환 3건", x.note)
+
+    def test_intent_and_bid_estimate_respect_sales(self):
+        from analyze import apply_intent
+        from optimize import efficiency_bids
+        s, res, x = self._run(600000)
+        apply_intent(res["items"], {"비싼클릭": 5}, s)
+        self.assertEqual(x.verdict, "유지")
+
+        class Api:
+            def performance(self, cid, kid, bids, dev):
+                return [{"bid": b, "clicks": 100 + n, "cost": 10000 * (n + 1)} for n, b in enumerate(sorted(bids))]
+        efficiency_bids(Api(), "1", res["items"], s, [])
+        self.assertEqual(x.verdict, "유지")
+        x.extra.pop("soldKeep")
+        efficiency_bids(Api(), "1", res["items"], s, [])
+        self.assertEqual(x.verdict, "감액")                           # 표시가 없으면 원래대로 내림
+
+    def test_words(self):
+        from analyze import eff_tracked, rule_summary
+        s, res, _ = self._run(600000)
+        self.assertEqual(res["effReason"], "fewConv")
+        self.assertTrue(eff_tracked(res))
+        text = " ".join(rule_summary(res, s)) + " ".join(i.note for i in res["items"])
+        self.assertNotIn("전환 추적이 없", text)
+        self.assertNotIn("설정되어 있지 않아", text)
+        s, res, _ = self._run(0)
+        self.assertEqual(res["effReason"], "noTracking")
+        self.assertFalse(eff_tracked(res))
+        self.assertIn("전환 추적", " ".join(rule_summary(res, s)))
+        self.assertFalse(eff_tracked({"mode": "efficiency"}))         # 옛 리포트
 
 
 class SimSearchTest(unittest.TestCase):
