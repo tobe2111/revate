@@ -5618,6 +5618,31 @@ class AutoOfferMailTest(unittest.TestCase):
         self.assertIsNone(own["List-Unsubscribe"])
         self.assertNotIn("그만 받기", own.as_string())
 
+    def test_outbox_sends_and_reports_each(self):
+        import smtplib
+        from outbox import plain, send_all
+        box = [{"id": i, "to": f"u{i}@x.kr", "subject": "제목", "html": '<p>안녕</p><a href="https://x/a?b=1&amp;c=2">그만</a>'} for i in (1, 2, 3)]
+        done, out = [], []
+
+        class Dash:
+            def call(self, method, path, body=None):
+                if path.endswith("/claim"):
+                    r, box[:] = list(box), []
+                    return {"mails": r}
+                done.append(body)
+
+        class M:
+            def send(self, msg, to):
+                if to == ["u2@x.kr"]:
+                    raise smtplib.SMTPRecipientsRefused({"u2@x.kr": (550, b"no")})
+                if to == ["u3@x.kr"]:
+                    raise smtplib.SMTPServerDisconnected("x")
+                out.append(msg)
+        self.assertEqual(send_all(Dash(), M()), (1, 2))
+        self.assertEqual([(d["ok"], d["final"]) for d in done], [(True, False), (False, True), (False, False)])
+        self.assertEqual(out[0]["To"], "u1@x.kr")
+        self.assertIn("그만 (https://x/a?b=1&c=2)", plain('<p>안녕</p><a href="https://x/a?b=1&amp;c=2">그만</a>'))
+
     def test_stopped_customer_gets_no_mail(self):
         from run import customer_emails
         self.assertEqual(customer_emails({"email": "a@b.c; d@e.f", "enabled": True}), ["a@b.c", "d@e.f"])

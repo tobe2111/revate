@@ -1,0 +1,32 @@
+name: 네이버 광고 바로 보내는 메일 (확인 메일 · 새 문의 알림)
+
+on:
+  # 예약 없음, 홈페이지가 보낼 메일이 있을 때만 시작함 (5분마다 확인)
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: naver-ads-mail
+  cancel-in-progress: false
+
+jobs:
+  mail:
+    if: github.repository == 'tobe2111/revate'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: naverads
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: 보내기
+        env:
+          DASHBOARD_URL: ${{ secrets.DASHBOARD_URL }}
+          DASHBOARD_TOKEN: ${{ secrets.DASHBOARD_TOKEN }}
+          SMTP_USER: ${{ secrets.SMTP_USER }}
+          SMTP_PASS: ${{ secrets.SMTP_PASS }}
+        run: python naverads/outbox.py
