@@ -5579,6 +5579,29 @@ class HeldProfileTest(unittest.TestCase):
         self.assertIn("팔렸어야 할 클릭 수라", go(2000))
         self.assertNotIn("아직 판매가 없습니다", go(10))
 
+    def test_responsive_ad_text(self):
+        """반응형(RSA_AD): 제목 · 설명이 assets 에 있음, 검수에서 막힌 것은 뺌"""
+        from collect import text_of
+        from optimize import quality_fix
+        def asset(kind, text, st="ELIGIBLE"):
+            return {"linkType": kind, "assetType": "TEXT", "assetData": {"text": text}, "inspectStatus": st}
+        rsa = {"type": "RSA_AD", "ad": {"pc": {"final": "https://x"}}, "assets": [asset("HEADLINE", "막힘", "REJECTED"), asset("HEADLINE", "원목 침대"),
+               asset("HEADLINE", "퀸 침대"), asset("DESCRIPTION", "튼튼한 원목 침대를 만나 보세요")]}
+        t = text_of(rsa)
+        self.assertEqual((t["headline"], t["headlines"], len(t["descriptions"])), ("원목 침대", ["원목 침대", "퀸 침대"], 1))
+        self.assertEqual(text_of({"type": "TEXT_45", "ad": {"headline": "a", "description": "b"}}), {"headline": "a", "description": "b"})
+        for bad in ({}, {"ad": None, "assets": None}, {"assets": [None, {"assetData": "x"}]}, {"type": "LOCAL_AD", "ad": {"description": "d"}}):
+            self.assertEqual(text_of(bad), {})
+        it = Item(id="nkw-1", name="퀸침대", level="keyword", imp=10, clk=1)
+        self.assertNotEqual(quality_fix(it, [t], 0.1)[0], "copy")          # 두 번째 제목에 키워드가 있음
+
+    def test_ad_profile(self):
+        from insights import ad_profile
+        ads = [{"adgroupId": "a", "imp": 1500, "clk": 30}, {"adgroupId": "b", "imp": 250, "clk": 0}, {"adgroupId": "b", "imp": 250, "clk": 0}]
+        p = ad_profile(ads, 1, True)
+        assert "광고 3개 · 광고그룹 2곳 · 문구 하나뿐인 그룹 1곳(노출의 75%)" in p and "1,000 넘는 광고 1개" in p and "1.50%" in p
+        assert "노출 없음" in ad_profile([{"adgroupId": "a"}], 0, False)
+
     def test_exposure_and_trials(self):
         from analyze import exposure_profile, trial_profile
         items = [{"level": "keyword", "name": "비밀 하나", "adgroupId": "g1", "imp": 300, "clk": 0, "rank": 8.0, "cost": 0},

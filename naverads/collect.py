@@ -10,7 +10,7 @@ from ai import (classify_search_terms, explain_alert, extension_ideas, suggest_a
                 suggest_keywords)
 from analyze import (TARGET_CPC_SHARE, Item, bid_in_range, Settings, analyze, evaluate, has_conversion_data, judge_efficiency, rule_summary, set_verdict, shrink_and_judge,
                      verdict_summary, won)
-from insights import (JUNK_WORDS, junk_hit, winning_ads, breakdown_rows, low_ctr_ads, negative_candidates, parse_search_terms,
+from insights import (JUNK_WORDS, junk_hit, winning_ads, breakdown_rows, low_ctr_ads, ad_profile, negative_candidates, parse_search_terms,
                       segment_insights, weekday_rows, hour_blocks, detail_breakdown, detail_index)
 from conversions import BASIS_NAMES, aggregate, parse_rows as parse_conv, trustworthy
 from conversions import apply as apply_conv
@@ -46,6 +46,28 @@ TABLE_LIMIT = 300         # 보고서에 담을 최대 줄 수 (광고비 큰 �
 
 def _active(obj: dict) -> bool:
     return str(obj.get("status", "")).upper() not in {"DELETED"} and not obj.get("delFlag")
+
+
+def text_of(a: dict) -> dict:
+    """문구 광고의 제목 · 설명. 단일형(TEXT_45)은 ad 안에, 반응형(RSA_AD)은 assets 에 제목 3~15개 · 설명 2~4개로 들어 있음.
+    12-22 투모로우: 파워링크 광고 6개가 모두 반응형이라 문구 분석 · 새 문구 · 품질지수 원인이 하나도 돌지 않았음."""
+    ad = a.get("ad") if isinstance(a.get("ad"), dict) else {}
+    heads, descs = [], []
+    for s in a.get("assets") if isinstance(a.get("assets"), list) else []:
+        if not isinstance(s, dict) or "REJECT" in str(s.get("inspectStatus", "")).upper():
+            continue
+        t = str((s.get("assetData") or {}).get("text") or "").strip() if isinstance(s.get("assetData"), dict) else ""
+        if t and "HEADLINE" in str(s.get("linkType", "")).upper():
+            heads.append(t)
+        elif t and "DESCRIPTION" in str(s.get("linkType", "")).upper():
+            descs.append(t)
+    head = ad.get("headline") or (heads[0] if heads else "")
+    if not head:
+        return {}
+    out = {"headline": head, "description": ad.get("description") or (descs[0] if descs else "")}
+    if heads:
+        out |= {"headlines": heads, "descriptions": descs}
+    return out
 
 
 def _fill(item: Item, st: dict | None) -> Item:
@@ -488,6 +510,7 @@ def _extras(api, cid, s, result, daily, camp_name, group_names, product_items, t
             from optimize import ctr_curve, weak_groups
             weak = soft("문구 · 연관성 약한 광고그룹", lambda: weak_groups(result["items"])) or {}
             curve_ok = bool(soft("순위별 클릭률", lambda: ctr_curve(result["items"])))
+            out["adProfile"] = soft("광고 문구 분포", lambda: ad_profile(text_ads, len(weak), curve_ok)) or ""
             n_ads: dict[str, int] = {}
             for a in text_ads:
                 n_ads[a.get("adgroupId", "")] = n_ads.get(a.get("adgroupId", ""), 0) + 1
@@ -1233,6 +1256,8 @@ def build_report(api: NaverAds, client: dict, s: Settings, today: dt.date, *,
     device_groups: list[dict] = []       # 광고그룹마다 PC · 모바일 노출 설정 (입찰 비율 · 노출 매체)
     landing_group: list[tuple[str, str]] = []   # (페이지 주소, 광고그룹), 광고비 큰 페이지부터 점검하고, 그 그룹 키워드가 페이지에 있는지 봄
     ads_failed = False
+    ad_kinds: dict[str, int] = {}        # 소재 종류별 개수 (문구 분석이 못 읽는 종류가 있는지)
+    ad_shape: dict[str, str] = {}        # 못 읽는 종류의 모양 (칸 이름만, 내용 없음)
     diagnostics: list[str] = []
     blocked: list[dict] = []           # 네이버 검수 보류로 노출 안 되는 키워드·소재
     for c in campaigns:
@@ -1249,6 +1274,10 @@ def build_report(api: NaverAds, client: dict, s: Settings, today: dt.date, *,
             if kind == "daily":
                 try:
                     for a in api.ads(cid, g["nccAdgroupId"]):
+                        kind_ = str(a.get("type") or "?") + ("" if _active(a) else "(꺼짐)") + ("(검수)" if review_block(a) else "")
+                        ad_kinds[kind_] = ad_kinds.get(kind_, 0) + 1
+                        if "SHOPPING" not in kind_.upper() and not text_of(a):
+                            ad_shape.setdefault(str(a.get("type") or "?"), f"ad={_keys(a.get('ad'))} assets={_keys(a.get('assets'))} 칸={','.join(sorted(map(str, a)))}")
                         if not _active(a):
                             continue
                         if review_block(a):
@@ -1264,11 +1293,9 @@ def build_report(api: NaverAds, client: dict, s: Settings, today: dt.date, *,
                                 id=a["nccAdId"], name=ref.get("productName") or ad.get("productName") or a["nccAdId"],
                                 level="product", campaign=camp_name[c["nccCampaignId"]], adgroup=gname,
                                 campaign_id=c["nccCampaignId"], adgroup_id=g["nccAdgroupId"]))
-                        elif ad.get("headline"):
+                        elif text_of(a):
                             text_ads.append({"adId": a["nccAdId"], "campaign": camp_name[c["nccCampaignId"]],
-                                             "adgroup": gname, "adgroupId": g["nccAdgroupId"],
-                                             "headline": ad.get("headline", ""),
-                                             "description": ad.get("description", "")})
+                                             "adgroup": gname, "adgroupId": g["nccAdgroupId"], **text_of(a)})
                 except NaverAdsError:
                     ads_failed = True
             kws = [k for k in api.keywords(cid, g["nccAdgroupId"]) if _active(k)] if keyword_type else []
@@ -1482,6 +1509,9 @@ def build_report(api: NaverAds, client: dict, s: Settings, today: dt.date, *,
                         camp_items=camp_items, do_backtest=backtest_today, today=today, lag_info=lag_info,
                         brand=brand_name(client.get("name", "")), blocked=blocked, silent=silent, exp_groups=exp_groups,
                         creative_ai=creative_ai)
+        extra["adKinds"] = " · ".join(f"{k} {n}개" for k, n in sorted(ad_kinds.items(), key=lambda x: -x[1])) or "없음"
+        if ad_shape:       # 문구 분석이 못 읽는 소재가 있음 (칸 이름만)
+            extra["adShape"] = " / ".join(f"{k}: {v}" for k, v in ad_shape.items())[:3000]
         try:
             extra["tracking"] = assess(*landing_order(landing_urls, landing_group, result["items"]),
                                        result["mode"] == "profit" or has_conversion_data(result["items"]))
