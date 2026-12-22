@@ -21,6 +21,7 @@ SEEDS = int(os.environ.get("SIM_GATE_SEEDS", "12"))
 LT = {"kw_lo": 15, "kw_hi": 30, "groups": 5, "vol_lo": 10, "vol_hi": 400}
 NC = {"no_conv": True, "intent_noise": 25}
 BL = {"marginUnknown": True, "marginConfirmed": False, "baselineRoas": 300}
+EF = {"intent_noise": 25, "patch": {"analyze.PROFIT_MIN_CONV": 10**9, "analyze.PROFIT_MIN_KEYWORDS": 0}}
 SCENARIOS = {
     "추적있음·보통·관리안됨": {},
     "추적있음·보통·잘관리됨": {"fair_start": True},
@@ -35,6 +36,9 @@ SCENARIOS = {
     "마진모름·흩어짐·관리안됨": {**LT, "conf": BL},
     # 매출 성장 목표(손익분기까지 키움): 이익이 아니라 매출로 잼
     "매출성장목표·보통·관리안됨": {"conf": {"goal": "growth"}},
+    # 매출은 잡히지만 효율 기준으로 판단 (전환이 적거나 마진율 · 기준선이 없는 계정, 12-22 투모로우): 값을 하는 키워드 지키기(SOLD_KEEP)
+    "매출있는효율·보통·잘관리됨": {**EF, "fair_start": True},
+    "매출있는효율·흩어짐·관리안됨": {**EF, **LT},
 }
 METRIC = {"매출성장목표·보통·관리안됨": "sales"}     # 적힌 것 말고는 8주 실제 이익
 MATERIAL = 2.0   # 만 원, 8주 이익 차이가 이보다 작으면 같은 것으로

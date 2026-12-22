@@ -25,7 +25,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from analyze import TARGET_CPC_SHARE, Item, Settings, analyze, pct, rule_summary, won   # noqa: E402
+from analyze import TARGET_CPC_SHARE, Item, Settings, analyze, eff_tracked, eff_why, pct, rule_summary, won   # noqa: E402
 from insights import JUNK_WORDS, breakdown_rows, hour_blocks, segment_insights, weekday_rows  # noqa: E402
 from naver_api import to_num                                                            # noqa: E402
 
@@ -422,7 +422,7 @@ def first_actions(a: dict) -> list[str]:
     """보고서 맨 위 '가장 먼저 할 일', 돈이 큰 순서로 최대 3개."""
     unit = "소재" if a.get("platform") == "gfa" else "키워드"
     acts = []   # (금액, 문장)
-    if a["mode"] == "efficiency":
+    if a["mode"] == "efficiency" and not eff_tracked(a):
         acts.append((10**12, "네이버 전환 추적(프리미엄 로그분석)부터 설치, 이게 없으면 어떤 키워드가 돈을 버는지 알 수 없습니다"))
     stops = [i for i in a["items"] if i["verdict"] == "중단 검토"]
     if stops:
@@ -622,7 +622,7 @@ def consult(report_path, margin: float, *, organic: float = 0, name: str = "", t
                        {"since": min(rep["span"]), "until": max(rep["span"]),
                         "days": (dt.date.fromisoformat(max(rep["span"])) - dt.date.fromisoformat(min(rep["span"]))).days + 1}
                        if rep["span"] else None),
-            "mode": result["mode"], "totals": t, "byVerdict": result["byVerdict"], "lossCost": result["lossCost"],
+            "mode": result["mode"], "effReason": result.get("effReason", ""), "totals": t, "byVerdict": result["byVerdict"], "lossCost": result["lossCost"],
             "saving": result["saving"], "breakEvenRoas": result["breakEvenRoas"],
             "summary": rule_summary(result, s, "키워드"), "insights": insights, "negatives": negatives,
             "storeSales": sales_info, "columns": rep["columns"],
@@ -649,6 +649,7 @@ def to_markdown(a: dict) -> str:
     L += ["## 한눈에 보기", ""]
     if a["mode"] == "efficiency":
         L += [f"- 광고비 **{won(t['cost'])}**, 클릭 {t['clk']:,}회",
+              f"- ⚠️ **{eff_why(a)} 실제 이익 대신 클릭 효율로 판단했습니다.**" if eff_tracked(a) else
               "- ⚠️ **전환(구매) 기록이 없어 실제 이익을 계산할 수 없습니다.** 네이버 전환 추적(프리미엄 로그분석) 설치가 가장 먼저입니다.", ""]
     else:
         shown = a.get("shownSales") or t["sales"]

@@ -15,6 +15,7 @@ import os
 import time
 import urllib.request
 
+from analyze import eff_tracked, eff_why
 from numcheck import unknown_numbers
 
 MODEL = os.environ.get("AI_MODEL", "").strip() or "claude-sonnet-5-5"
@@ -115,6 +116,7 @@ SYSTEM = """당신은 한국 온라인 광고 대행사의 시니어 퍼포먼�
 - 데이터가 적어 어떤 판단을 못 하면, 못 하는 그 항목만 '클릭이 N번뿐이라 아직 판단 보류'처럼 짧게 말하고 나머지 세팅 제안은 그대로 씁니다.
 - '판단방식'이 실제 이익 기준이면 이익(남은 돈) 기준으로 말합니다. 네이버 전환매출에는 광고가 아니어도 생겼을 매출이 섞일 수 있습니다.
 - '판단방식'이 전환 추적 없음이면 이익 · 손해를 말하지 말고 클릭률 · 클릭당 비용 · 순위로 판단합니다. 전환 추적 설정은 '바꿀 세팅'의 한 줄로만 권합니다.
+- '판단방식'이 '전환은 잡히지만'으로 시작하면 전환 추적이 없다거나 설치하라고 말하지 않습니다. 이익 · 손해 금액 대신 클릭 효율과 실제 전환 · 매출로 말하고, 마진율을 몰라서라면 마진율 입력을 한 줄로 권합니다.
 - '판단방식'에 '마진율을 아직 받지 않아'가 있으면 이익 · 손해 금액(남은 돈, 손해 중인 광고비)을 말하지 않습니다. 광고비 대비 구매 매출 배수와 키워드끼리의 비교로 말하고, 끄기 대신 입찰가를 조금 낮추기를 권하고, 마진율 입력을 한 줄로 권합니다.
 - '판단방식'이 이전 성과 기준이면 이익 · 손해 금액을 말하지 않습니다. 기준선(시작 전 ROAS)보다 지금이 나아졌는지, 키워드마다 기준선보다 효율이 좋은지 나쁜지로 말하고, 마진율을 알려 주면 실제 이익까지 본다는 말을 한 줄 덧붙입니다.
 - '판단방식'이 홈페이지 문의 추적 기준이면 매출 · 이익 · ROAS 를 말하지 말고, 키워드별 문의 수와 문의당 비용으로 씁니다."""
@@ -133,7 +135,8 @@ def _payload(report: dict) -> dict:
     items = report.get("items", [])
     by = lambda v, n: [pick(it) for it in items if it["verdict"] == v][:n]
     return {
-        "판단방식": ("전환 추적 없음, 이익 계산 불가, 클릭 효율로만 판단" if report.get("mode") == "efficiency"
+        "판단방식": (f"전환은 잡히지만 {eff_why(report)} 이익 계산 불가, 클릭 효율로 판단 (팔린 값을 하는 키워드는 지킴)" if eff_tracked(report)
+                    else "전환 추적 없음, 이익 계산 불가, 클릭 효율로만 판단" if report.get("mode") == "efficiency"
                     else "홈페이지 문의 추적 기준, 키워드별 문의 수 · 문의당 비용으로 판단 (문의 1건 가치를 몰라 이익 금액은 계산하지 않음)"
                     if report.get("mode") == "leads"
                     else f"이전 성과 기준, 마진율을 몰라 서비스 시작 전 실제 ROAS {(report.get('settings') or {}).get('baselineRoas', 0):,.0f}%를 기준선으로 삼음"
