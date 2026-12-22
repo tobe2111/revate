@@ -747,7 +747,8 @@ def _extras(api, cid, s, result, daily, camp_name, group_names, product_items, t
                 ad = next((a for a in text_ads if a.get("adgroup") == name), None)
                 kws = [it.name for it in result["items"] if it.level == "keyword" and it.adgroup == name][:8]
                 if ad:
-                    brief.append({"adgroup": name, "headline": ad.get("headline", ""), "description": ad.get("description", ""), "keywords": kws})
+                    brief.append({"adgroup": name, "headline": ad.get("headline", ""), "description": ad.get("description", ""), "keywords": kws,
+                                  **({"headlines": ad["headlines"][:15], "descriptions": ad.get("descriptions", [])[:4]} if ad.get("headlines") else {})})
             return extension_ideas(brief)
         ideas = soft("AI 확장소재 문구", ext) or []
         # 홈페이지가 홍보문구를 바로 등록할 수 있게 광고그룹 번호를 붙임 (이름이 같은 그룹이 여럿이면 붙이지 않음, 엉뚱한 그룹에 달지 않게)
