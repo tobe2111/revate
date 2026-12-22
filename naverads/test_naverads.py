@@ -5331,7 +5331,7 @@ class RankTableTest(unittest.TestCase):
 
             def performance(self, cid, kid, bids, device="MOBILE"):
                 return [{"bid": b, "clicks": b * 0.1, "cost": b * b * 0.1 * 0.8, "impressions": 10000} for b in bids]
-        it = Item(id="nkw-1", name="잔디", level="keyword", clk=100, cost=50000, conv=4, bid=500, rank=3.2)
+        it = Item(id="nkw-1", level="keyword", name="잔디", level="keyword", clk=100, cost=50000, conv=4, bid=500, rank=3.2)
         out = rank_table(Api(), "1", [it], Settings(margin=30, vat=False), [], has_conv=True)
         self.assertEqual(len(out), 1)
         r = out[0]
@@ -5553,8 +5553,8 @@ class HeldProfileTest(unittest.TestCase):
     def test_bands_and_privacy(self):
         from analyze import held_profile
         from analyze import Item
-        a = Item(id="nkw-1", name="비밀키워드", clk=12, imp=100, cost=7_777, conv=1, sales=50_000)
-        b = Item(id="nkw-2", name="다른비밀", clk=2, imp=100, cost=2_223)
+        a = Item(id="nkw-1", level="keyword", name="비밀키워드", clk=12, imp=100, cost=7_777, conv=1, sales=50_000)
+        b = Item(id="nkw-2", level="keyword", name="다른비밀", clk=2, imp=100, cost=2_223)
         for x, h in ((a, 20), (b, 1)):
             x.level, x.adgroup_id = "keyword", "g1"
             x.extra["histClk"] = h
