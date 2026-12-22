@@ -5579,6 +5579,15 @@ class HeldProfileTest(unittest.TestCase):
         self.assertIn("팔렸어야 할 클릭 수라", go(2000))
         self.assertNotIn("아직 판매가 없습니다", go(10))
 
+    def test_new_keywords_buy_intent_first(self):
+        from collect import buy_first
+        mk = lambda: [{"term": "넓은말", "monthly": 9000}, {"term": "뜻", "monthly": 8000}, {"term": "가격", "monthly": 300}, {"term": "예약", "monthly": 700}]
+        with mock.patch("ai.intent_scores", return_value={"넓은말": 50, "뜻": 10, "가격": 90, "예약": 75}):
+            self.assertEqual([c["term"] for c in buy_first(mk(), "")], ["예약", "가격", "넓은말", "뜻"])
+        for bad in ({"return_value": {}}, {"side_effect": RuntimeError}):      # 점수를 못 받으면 예전 순서 그대로
+            with mock.patch("ai.intent_scores", **bad):
+                self.assertEqual([c["term"] for c in buy_first(mk(), "")], ["넓은말", "뜻", "예약", "가격"])
+
     def test_spend_profile(self):
         from analyze import spend_profile
         rep = {"totals": {"cost": 1000, "sales": 500}, "items": [{"id": "nkw-1", "cost": 300, "clk": 40, "verdict": "유지", "sales": 100}, {"id": "grp-1", "cost": 700, "verdict": "감액", "sales": 400}],
