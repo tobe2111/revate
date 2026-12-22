@@ -962,6 +962,7 @@ def log_counts(report: dict, conf: dict) -> None:
         log("  검색 의도: 실패" if fail else f"  검색 의도: {n_sc}개 점수")
     if conf.get("autopilot"):     # 자동 운영 업체: 판정 분포(개수만), '왜 바꿀 게 없나'를 숫자로 보려고
         log("  키워드 판정: " + verdict_counts(report))
+        log("  키워드 클릭 분포: " + str(report.get("heldProfile") or "모름"))
         kws = [x for x in report.get("items") or [] if isinstance(x, dict) and str(x.get("id", "")).startswith("nkw-")]
         held = [x for x in kws if x.get("verdict") == "판단 보류"]
         grp = {x.get("adgroupId") for x in held if x.get("useGroupBid")}

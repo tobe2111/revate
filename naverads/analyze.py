@@ -568,6 +568,28 @@ def shrink_and_judge(items: list[Item], s: Settings) -> None:
         set_verdict(it, verdict, s, *extra)
 
 
+def held_profile(items: list[Item]) -> str:
+    """'판단 보류'가 왜 많은지 한 줄로 (공개 실행 기록용: 개수와 비율만, 이름 · 금액 없음).
+    클릭 구간마다 키워드 수(광고비 비율), 앞 4주를 합치면 · 광고그룹으로 묶으면 판단할 수 있는 몫."""
+    kws = [it for it in items if it.level == "keyword"]
+    cost = sum(it.cost for it in kws)
+    if not kws or cost <= 0:
+        return "광고비를 쓴 키워드 없음"
+
+    def part(xs):
+        return f"{len(xs)}개({sum(x.cost for x in xs) / cost * 100:.0f}%)"
+    bands = [("클릭 0", 0, 1), ("1~4", 1, 5), ("5~9", 5, 10), ("10~19", 10, 20), ("20~29", 20, 30), ("30+", 30, float("inf"))]
+    both = [it for it in kws if it.clk + (it.extra.get("histClk") or 0) >= 30]
+    groups: dict[str, list[Item]] = {}
+    for it in kws:
+        groups.setdefault(it.adgroup_id, []).append(it)
+    big = [xs for xs in groups.values() if sum(x.clk for x in xs) >= 30]
+    sold = [it for it in kws if it.conv > 0]
+    return (" · ".join(f"{n} {part([it for it in kws if lo <= it.clk < hi])}" for n, lo, hi in bands)
+            + f" | 8주 합치면 30+ {part(both)} | 클릭 30+ 광고그룹 {len(big)}/{len(groups)}곳({sum(x.cost for xs in big for x in xs) / cost * 100:.0f}%)"
+            + f" | 팔린 키워드 {part(sold)}")
+
+
 def verdict_summary(items: list[Item], s: Settings, mode: str) -> dict:
     """판정별 합계·손해 중인 광고비·아낄 수 있는 돈. 판정이 나중에 바뀌면(입찰가 최적화 등) 다시 부름."""
     by_verdict = {v: {"count": 0, "cost": 0.0, "profit": 0.0} for v in VERDICT_ORDER}
@@ -663,6 +685,7 @@ def analyze(items: list[Item], s: Settings) -> dict:
     return {
         "mode": mode,
         **({"effReason": eff_reason(items)} if mode == "efficiency" else {}),
+        "heldProfile": held_profile(items),
         "totals": tot.to_dict(),
         **verdict_summary(items, s, mode),
         "breakEvenRoas": round(1 / (s.margin / 100), 3),
