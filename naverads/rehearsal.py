@@ -17,7 +17,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import naver_api  # noqa: E402
 from accounts import dashboard_accounts, load_accounts  # noqa: E402
-from analyze import Settings  # noqa: E402
+from analyze import Settings, exposure_profile, trial_profile  # noqa: E402
 from collect import build_report  # noqa: E402
 from naver_api import NaverAds  # noqa: E402
 from run import KST, Dashboard, is_managed  # noqa: E402
@@ -73,6 +73,11 @@ def main() -> int:
                                                              "report": {"mode": rep.get("mode"), "settings": rep.get("settings") or {}}}) or {}
             blocked = [t for t, why in (g.get("tasks") or {}).items() if why]
             line += f" · 클릭 분포 {rep.get('heldProfile')}"
+            line += f" | {exposure_profile(items)}"
+            try:
+                line += f" | 새 키워드 시험: {trial_profile(dash.actions('2026-11-01'), client['id'], items, today.isoformat())}"
+            except Exception as e:  # noqa: BLE001  (진단 한 줄 때문에 리허설이 실패하지 않게)
+                line += f" | 새 키워드 시험: 모름 ({type(e).__name__})"
             line += f" · 자동 운영이 쉴 일 {', '.join(blocked) if blocked else '없음'}"
             if g.get("contractBreak"):
                 problems.append(f"{tag}: 엔진과 홈페이지 조건이 어긋나 자동 운영이 멈춤 (판단 기준 {rep.get('mode')})")
