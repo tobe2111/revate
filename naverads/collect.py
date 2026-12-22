@@ -1275,8 +1275,10 @@ def build_report(api: NaverAds, client: dict, s: Settings, today: dt.date, *,
                 try:
                     for a in api.ads(cid, g["nccAdgroupId"]):
                         kind_ = str(a.get("type") or "?") + ("" if _active(a) else "(꺼짐)") + ("(검수)" if review_block(a) else "")
+                        lock = "·".join(n for n, o in (("캠페인", c), ("그룹", g), ("광고", a)) if o.get("userLock"))
+                        kind_ += f"[{lock} 꺼 둠]" if lock else "" if str(a.get("status", "")).upper() in ("", "ELIGIBLE") else f"[{a.get('statusReason') or a.get('status')}]"
                         ad_kinds[kind_] = ad_kinds.get(kind_, 0) + 1
-                        if "SHOPPING" not in kind_.upper() and not text_of(a):
+                        if "SHOPPING" not in str(a.get("type", "")).upper() and not text_of(a):
                             ad_shape.setdefault(str(a.get("type") or "?"), f"ad={_keys(a.get('ad'))} assets={_keys(a.get('assets'))} 칸={','.join(sorted(map(str, a)))}")
                         if not _active(a):
                             continue
