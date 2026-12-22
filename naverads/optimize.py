@@ -517,8 +517,8 @@ def quality_fix(it: Item, group_ads: list[dict], group_ctr: float) -> tuple[str,
     """품질지수가 낮은 이유를 가장 흔한 순서로 짚습니다 → (원인 코드, 고칠 방법).
     네이버 품질지수는 '키워드 ↔ 광고 문구 ↔ 랜딩 페이지'가 얼마나 맞는지와 클릭률로 매겨집니다."""
     kw = _squash(it.name)
-    if group_ads and kw and not any(kw in _squash(a.get("headline", "")) or kw in _squash(a.get("description", ""))
-                                    or "{keyword" in str(a.get("headline", "")).lower() for a in group_ads):
+    texts = [str(t) for a in group_ads for t in [a.get("headline", ""), a.get("description", ""), *a.get("headlines", []), *a.get("descriptions", [])]]
+    if group_ads and kw and not any(kw in _squash(t) or "{keyword" in t.lower() for t in texts):
         return "copy", "이 광고그룹의 광고 문구 어디에도 이 키워드가 없습니다, 제목에 키워드를 넣거나 '키워드 삽입' 기능을 쓰세요"
     ctr = it.clk / it.imp if it.imp else 0
     if it.imp >= 100 and group_ctr > 0 and ctr < group_ctr * QI_LOW_CTR:

@@ -48,6 +48,28 @@ def _active(obj: dict) -> bool:
     return str(obj.get("status", "")).upper() not in {"DELETED"} and not obj.get("delFlag")
 
 
+def text_of(a: dict) -> dict:
+    """문구 광고의 제목 · 설명. 단일형(TEXT_45)은 ad 안에, 반응형(RSA_AD)은 assets 에 제목 3~15개 · 설명 2~4개로 들어 있음.
+    12-22 투모로우: 파워링크 광고 6개가 모두 반응형이라 문구 분석 · 새 문구 · 품질지수 원인이 하나도 돌지 않았음."""
+    ad = a.get("ad") if isinstance(a.get("ad"), dict) else {}
+    heads, descs = [], []
+    for s in a.get("assets") if isinstance(a.get("assets"), list) else []:
+        if not isinstance(s, dict) or "REJECT" in str(s.get("inspectStatus", "")).upper():
+            continue
+        t = str((s.get("assetData") or {}).get("text") or "").strip() if isinstance(s.get("assetData"), dict) else ""
+        if t and "HEADLINE" in str(s.get("linkType", "")).upper():
+            heads.append(t)
+        elif t and "DESCRIPTION" in str(s.get("linkType", "")).upper():
+            descs.append(t)
+    head = ad.get("headline") or (heads[0] if heads else "")
+    if not head:
+        return {}
+    out = {"headline": head, "description": ad.get("description") or (descs[0] if descs else "")}
+    if heads:
+        out |= {"headlines": heads, "descriptions": descs}
+    return out
+
+
 def _fill(item: Item, st: dict | None) -> Item:
     st = st or {}
     item.imp = to_num(st.get("impCnt"))
@@ -1254,7 +1276,7 @@ def build_report(api: NaverAds, client: dict, s: Settings, today: dt.date, *,
                     for a in api.ads(cid, g["nccAdgroupId"]):
                         kind_ = str(a.get("type") or "?") + ("" if _active(a) else "(꺼짐)") + ("(검수)" if review_block(a) else "")
                         ad_kinds[kind_] = ad_kinds.get(kind_, 0) + 1
-                        if "SHOPPING" not in kind_.upper() and not (a.get("ad") or {}).get("headline"):
+                        if "SHOPPING" not in kind_.upper() and not text_of(a):
                             ad_shape.setdefault(str(a.get("type") or "?"), f"ad={_keys(a.get('ad'))} assets={_keys(a.get('assets'))} 칸={','.join(sorted(map(str, a)))}")
                         if not _active(a):
                             continue
@@ -1271,11 +1293,9 @@ def build_report(api: NaverAds, client: dict, s: Settings, today: dt.date, *,
                                 id=a["nccAdId"], name=ref.get("productName") or ad.get("productName") or a["nccAdId"],
                                 level="product", campaign=camp_name[c["nccCampaignId"]], adgroup=gname,
                                 campaign_id=c["nccCampaignId"], adgroup_id=g["nccAdgroupId"]))
-                        elif ad.get("headline"):
+                        elif text_of(a):
                             text_ads.append({"adId": a["nccAdId"], "campaign": camp_name[c["nccCampaignId"]],
-                                             "adgroup": gname, "adgroupId": g["nccAdgroupId"],
-                                             "headline": ad.get("headline", ""),
-                                             "description": ad.get("description", "")})
+                                             "adgroup": gname, "adgroupId": g["nccAdgroupId"], **text_of(a)})
                 except NaverAdsError:
                     ads_failed = True
             kws = [k for k in api.keywords(cid, g["nccAdgroupId"]) if _active(k)] if keyword_type else []
