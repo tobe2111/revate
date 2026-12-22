@@ -958,7 +958,8 @@ def extension_audit(api, cid: str, items: list[Item], info: dict | None = None) 
             exts = api.ad_extensions(cid, gid)
         except Exception:  # noqa: BLE001, 확인 못 한 그룹은 말하지 않음
             continue
-        kinds = {str(e.get("type", "")).upper() for e in exts if isinstance(e, dict) and str(e.get("status", "")).upper() != "DELETED"}
+        kinds = {str(e.get("type", "")).upper() for e in exts if isinstance(e, dict) and str(e.get("status", "")).upper() != "DELETED"
+                 and not review_block(e)}       # 검수에서 반려된 것은 나가지 않으니 '있음'이 아님
         (none if not kinds else thin if len(kinds) == 1 else []).append((name, cost))
         for k in kinds or {"없음"}:
             seen[k] = seen.get(k, 0) + 1
