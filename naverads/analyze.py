@@ -603,6 +603,46 @@ def held_profile(items: list[Item]) -> str:
             + f" (판정 {' '.join(sorted(it.verdict or '-' for it in dry))})")
 
 
+def _mid(xs: list[float]) -> float:
+    xs = sorted(xs)
+    return xs[len(xs) // 2] if xs else 0.0
+
+
+def exposure_profile(items: list[dict]) -> str:
+    """노출은 되는데 클릭이 0번인 키워드가 왜 그런지 (순위가 낮아서인지, 노출 자체가 적어서인지). 개수 · 비율만."""
+    kws = [x for x in items if isinstance(x, dict) and x.get("level") == "keyword"]
+    imp = sum(x.get("imp") or 0 for x in kws) or 1
+    zero = [x for x in kws if not x.get("clk")]
+    if not zero:
+        return "클릭 0번 키워드 없음"
+    bands = [("1~9", 1, 10), ("10~49", 10, 50), ("50~199", 50, 200), ("200+", 200, float("inf"))]
+    ranks = [x.get("rank") or 0 for x in zero if x.get("rank")]
+    hit = [x.get("rank") or 0 for x in kws if x.get("clk") and x.get("rank")]
+    return (f"클릭 0번 {len(zero)}개 = 노출의 {sum(x.get('imp') or 0 for x in zero) / imp * 100:.0f}% · 노출 "
+            + " · ".join(f"{n} {sum(1 for x in zero if lo <= (x.get('imp') or 0) < hi)}개" for n, lo, hi in bands)
+            + f" · 평균 순위 중간값 {_mid(ranks):.1f}위 (클릭 난 키워드 {_mid(hit):.1f}위) · 6위 밖 {sum(1 for r in ranks if r > 6)}개")
+
+
+def trial_profile(actions: list[dict], customer_id: str, items: list[dict], today: str) -> str:
+    """자동 운영이 시험 등록한 새 키워드의 성적 (개수 · 비율만). actions: 홈페이지 조치 목록, itemId 는 'pos:광고그룹|검색어'."""
+    import datetime as dt
+    mine = {}
+    for a in actions:
+        if str(a.get("customerId")) == str(customer_id) and a.get("action") == "add_keyword" and a.get("applied"):
+            gid, _, term = str(a.get("itemId") or "").removeprefix("pos:").partition("|")
+            mine[(gid, term.replace(" ", "").lower())] = str(a.get("doneAt") or "")[:10]
+    if not mine:
+        return "시험 등록한 새 키워드 없음"
+    by = {(str(x.get("adgroupId")), str(x.get("name", "")).replace(" ", "").lower()): x
+          for x in items if isinstance(x, dict) and x.get("level") == "keyword"}
+    cost = sum(x.get("cost") or 0 for x in by.values()) or 1
+    got = [by[k] for k in mine if k in by]
+    old = [k for k, d in mine.items() if d and (dt.date.fromisoformat(today) - dt.date.fromisoformat(d)).days >= 21]
+    return (f"등록 {len(mine)}개 (3주 지남 {len(old)}개) · 노출됨 {len(got)}개 · 클릭 남 {sum(1 for x in got if x.get('clk'))}개 · "
+            f"팔림 {sum(1 for x in got if x.get('conv'))}개 · 광고비의 {sum(x.get('cost') or 0 for x in got) / cost * 100:.0f}% · "
+            f"평균 순위 중간값 {_mid([x['rank'] for x in got if x.get('rank')]):.1f}위")
+
+
 def verdict_summary(items: list[Item], s: Settings, mode: str) -> dict:
     """판정별 합계·손해 중인 광고비·아낄 수 있는 돈. 판정이 나중에 바뀌면(입찰가 최적화 등) 다시 부름."""
     by_verdict = {v: {"count": 0, "cost": 0.0, "profit": 0.0} for v in VERDICT_ORDER}

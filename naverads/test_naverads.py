@@ -5578,3 +5578,16 @@ class HeldProfileTest(unittest.TestCase):
         self.assertIn("안팔림", go(40)); self.assertIn("우연일 수 있습니다", go(40))
         self.assertIn("팔렸어야 할 클릭 수라", go(2000))
         self.assertNotIn("아직 판매가 없습니다", go(10))
+
+    def test_exposure_and_trials(self):
+        from analyze import exposure_profile, trial_profile
+        items = [{"level": "keyword", "name": "비밀 하나", "adgroupId": "g1", "imp": 300, "clk": 0, "rank": 8.0, "cost": 0},
+                 {"level": "keyword", "name": "비밀둘", "adgroupId": "g1", "imp": 700, "clk": 10, "rank": 2.0, "cost": 9_000, "conv": 1}]
+        t = exposure_profile(items)
+        self.assertIn("클릭 0번 1개 = 노출의 30%", t); self.assertIn("200+ 1개", t); self.assertIn("6위 밖 1개", t)
+        acts = [{"customerId": 1, "action": "add_keyword", "applied": True, "itemId": f"pos:g1|{n}", "doneAt": d}
+                for n, d in (("비밀하나", "2026-11-20T00:00:00Z"), ("비밀 둘", "2026-12-20T00:00:00Z"), ("비밀셋", "2026-12-20T00:00:00Z"))]
+        r = trial_profile(acts, "1", items, "2026-12-22")
+        self.assertIn("등록 3개 (3주 지남 1개) · 노출됨 2개 · 클릭 남 1개 · 팔림 1개 · 광고비의 100%", r)
+        self.assertNotIn("비밀", t + r); self.assertNotIn("9000", t + r)
+        self.assertEqual(trial_profile([], "1", items, "2026-12-22"), "시험 등록한 새 키워드 없음")
