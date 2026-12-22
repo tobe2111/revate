@@ -5566,3 +5566,15 @@ class HeldProfileTest(unittest.TestCase):
         for secret in ("비밀", "7,777", "7777", "50000"):
             self.assertNotIn(secret, t)
         self.assertEqual(held_profile([]), "광고비를 쓴 키워드 없음")
+
+    def test_dry_line_in_summary(self):
+        from analyze import Item, rule_summary
+        def go(clk_dry):
+            a = Item(id="nkw-1", level="keyword", name="안팔림", clk=clk_dry, imp=2000, cost=50_000)
+            b = Item(id="nkw-2", level="keyword", name="팔림", clk=100, imp=2000, cost=50_000, conv=4, sales=40_000)
+            res = analyze([a, b], Settings(margin=25, margin_confirmed=False))
+            self.assertEqual(res["mode"], "efficiency")
+            return " ".join(rule_summary(res, Settings(margin=25), "키워드"))
+        self.assertIn("안팔림", go(40)); self.assertIn("우연일 수 있습니다", go(40))
+        self.assertIn("팔렸어야 할 클릭 수라", go(2000))
+        self.assertNotIn("아직 판매가 없습니다", go(10))
