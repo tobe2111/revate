@@ -2783,6 +2783,22 @@ class AiMarketingOpsTest(unittest.TestCase):
             optimize.extension_audit(SimpleNamespace(ad_extensions=lambda c, g: [{"type": "PROMOTION", "status": "PAUSED", "inspectStatus": status}]), "1", items, info)
             self.assertEqual(info["noPromo"], want, status)
 
+    def test_refusals_stay_in_the_log_even_when_something_worked(self):
+        import run
+        from unittest import mock
+        no = "네이버가 요청을 거절했습니다: Invalid ad extension type · 원목침대 는 안 됩니다. (코드 4003) 직접 등록해 주세요."
+        self.assertEqual(run._public_reason(no), "네이버 거절: Invalid ad extension type (코드 4003)")      # 키워드가 섞일 수 있는 말은 공개 기록에 안 남김
+        self.assertNotIn("원목", run._public_reason("네이버가 요청을 거절했습니다: 원목침대 중복. (코드 3)"))
+        self.assertEqual(run._public_reason("한도 1,000원에 도달"), "한도 #원에 도달")
+
+        class Dash:
+            def call(self, m, path, *a):
+                return {"ok": True, "done": [{"name": "새 문구"}], "skipped": [{"name": "g", "reason": no}]} if path.endswith("/copy") else {"ok": True, "done": [], "skipped": []}
+        lines: list[str] = []
+        with mock.patch.object(run, "log", lines.append):
+            run.run_autopilot(Dash(), "1")
+        self.assertTrue(any("거절:copy" in x and "4003" in x for x in lines), lines)
+
     def test_made_up_claims_never_reach_the_ad(self):
         # 사람 확인 없이 나가는 문구: 업체가 쓴 글에 없는 약속 · 숫자가 있으면 버림
         import ai

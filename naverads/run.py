@@ -863,6 +863,15 @@ def save_hourly(cid: str, prof: dict | None) -> None:
         pass
 
 
+def _public_reason(s: str, n: int = 90) -> str:
+    """공개 기록에 남길 이유: 숫자는 가림. 네이버가 거절한 이유는 분류(title)와 오류 번호까지만, 자세한 말에는 키워드 · 문구가 섞일 수 있어 콘솔에서만."""
+    m = re.search(r"거절했습니다: ([^·]*?)(?: · .*?)?\.?(?: \(코드 (\w+)\)|$)", s)
+    if m:
+        title = m[1].strip() if re.fullmatch(r"[\x20-\x7e]+", m[1].strip()) else "(콘솔에서 확인)"
+        return f"네이버 거절: {re.sub(r'[0-9]+', '#', title)[:60]}" + (f" (코드 {m[2]})" if m[2] else "")
+    return re.sub(r"[0-9][0-9,]*", "#", s)[:n]
+
+
 def run_autopilot(dash, cid: str) -> str:
     """홈페이지의 자동 운영을 일마다 한 번씩 부름 (네이버 호출 한도 때문에 나눔). 한 일을 한 줄로 돌려줌.
     무엇을 할지·안전장치(±30%·7일·대조군·이상 신호 날 쉼)는 홈페이지가 판단. 로그에는 개수만."""
@@ -884,10 +893,15 @@ def run_autopilot(dash, cid: str) -> str:
                 break
             if isinstance(r.get("skipped"), str) and r["skipped"]:
                 # 그 일을 통째로 쉰 이유 (마진 확인 전 · 기준선 · 2주 · 확장 운영 꺼짐 등), 숫자는 가려서 공개 로그에 남김
-                why[task] = re.sub(r"[0-9][0-9,]*", "#", r["skipped"])[:90]
+                why[task] = _public_reason(r["skipped"])
             elif isinstance(r.get("skipped"), list) and r["skipped"] and not r.get("done"):
-                reasons = sorted({re.sub(r"[0-9][0-9,]*", "#", str(x.get("reason", "")))[:60] for x in r["skipped"] if isinstance(x, dict)})
+                reasons = sorted({_public_reason(str(x.get("reason", "")), 60) for x in r["skipped"] if isinstance(x, dict)})
                 why[task] = " / ".join(reasons[:2])
+            if isinstance(r.get("skipped"), list):
+                # 네이버가 거절 · 반려한 것은 다른 것이 성공한 날에도 남김. 예전엔 하나라도 되면 나머지 거절이 기록에서 사라졌음
+                no = [_public_reason(str(x.get("reason", ""))) for x in r["skipped"] if isinstance(x, dict) and re.search("거절했|반려", str(x.get("reason", "")))]
+                if no:
+                    why["거절:" + task] = f"⚠ {len(no)}개, " + " / ".join(sorted(set(no))[:3])
             if r.get("skipped") and "이상 신호" in str(r["skipped"]):
                 return "자동 운영: 오늘은 이상 신호가 있어 아무것도 바꾸지 않았습니다."
             if r.get("skipped") and str(r["skipped"]).startswith("자동 브레이크"):
