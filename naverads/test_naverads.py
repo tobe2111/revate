@@ -4789,7 +4789,7 @@ class AutopilotStageTest(unittest.TestCase):
         self.assertEqual(autopilot_stage({**on, "autopilotWarmEarly": True}, dt.date(2026, 12, 2), "profit"), "")
 
     def test_no_undo_button_promised(self):
-        """되돌리기 단추는 운영사에게만 있음. 고객 메일이 '버튼 하나로 되돌릴 수 있다'고 하지 않게."""
+        """고객이 직접 못 되돌리는 조치도 있음(한도 · 제외 키워드 등). 메일이 무조건 '버튼 하나로 되돌릴 수 있다'고 하지 않게."""
         here = Path(__file__).parent
         for f in ("mailer.py", "run.py"):
             self.assertNotIn("버튼 하나로 되돌릴", (here / f).read_text())
