@@ -2773,6 +2773,21 @@ class AiMarketingOpsTest(unittest.TestCase):
             got = ai.extension_ideas([{"adgroup": "침대", "headline": "h", "description": "d", "keywords": []}])
         self.assertEqual(got, [{"adgroup": "침대", "promo": ["원목 그대로"], "sublinks": ["신상품"]}])
 
+    def test_made_up_claims_never_reach_the_ad(self):
+        # 사람 확인 없이 나가는 문구: 업체가 쓴 글에 없는 약속 · 숫자가 있으면 버림
+        import ai
+        from unittest import mock
+        facts = ["원목 침대 10% 할인", "퀸 · 킹 사이즈, 무료배송"]
+        for ok in ("원목 침대 할인 중", "10% 할인 원목침대", "무료 배송 퀸 침대", "아늑한 원목 침대", "2인용 원목 침대"):
+            self.assertEqual(ai.made_up(ok, facts, ["2인용침대"]), [], ok)
+        for bad in ("20% 할인", "최고의 침대", "판매 1위 침대", "무료 상담", "당일 출발", "최저가 침대", "정품 원목", "10만원 할인", "쿠폰 증정"):
+            self.assertTrue(ai.made_up(bad, facts, ["2인용침대"]), bad)
+        self.assertTrue(ai.made_up("특가 침대", ["원목 침대"], ["침대특가"]))       # 키워드에 있다고 사실은 아님
+        data = {"groups": [{"adgroup": "침대", "promo": ["전 상품 50% 할인", "원목 그대로", "퀸 사이즈"], "sublinks": ["무료상담", "신상품"]}]}
+        with mock.patch.object(ai, "_ask_json", lambda *a, **k: data):
+            got = ai.extension_ideas([{"adgroup": "침대", "headline": "원목 침대", "description": "퀸 사이즈", "keywords": []}])
+        self.assertEqual(got, [{"adgroup": "침대", "promo": ["원목 그대로", "퀸 사이즈"], "sublinks": ["신상품"]}])
+
     def test_4_weekly_memo_blocks_made_up_numbers(self):
         import ai
         from unittest import mock
@@ -5160,7 +5175,7 @@ class AiSchemaContractTest(unittest.TestCase):
     """AI 에 보낸 '답 형식'(schema)대로 답이 오면, 읽는 쪽이 그것을 실제로 읽어 내는지 기능마다 확인.
     12-01~12-12 검색어 분류가 '형식'과 '읽는 칸 이름'이 어긋나 매일 빈손이던 사고를 모든 AI 기능에서 막음."""
     VALUES = {"adId": "nad-1", "adgroupId": "grp-1", "adgroup": "그룹", "term": "침대 단점", "keyword": "침대추천",
-              "headline": "침대 할인", "description": "튼튼한 원목 침대", "intent": "info", "why": "정보", "score": 80}
+              "headline": "원목 침대", "description": "튼튼한 원목 침대", "intent": "info", "why": "정보", "score": 80}
 
     @classmethod
     def sample(cls, schema, name=""):

@@ -12,6 +12,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import time
 import urllib.request
 
@@ -280,6 +281,35 @@ def write_comment(report: dict) -> str | None:
         return None
 
 
+# ───────── 광고에 그대로 나가는 문구 검사 ─────────
+# AI 가 쓴 문구는 사람 확인 없이 등록될 수 있음(확장 운영). "지어내지 마라"는 부탁일 뿐이라, 업체가 쓴 문구에 없는 약속 · 숫자가 있으면 버림.
+# 한 묶음 = 같은 뜻의 약속. 문구에 있는데 업체가 쓴 글에는 그 묶음이 하나도 없으면 지어낸 것
+CLAIMS = [re.compile(p, re.I) for p in (
+    r"할인|세일(?!즈)|특가|반값", r"최저가|최저\s*가격|가장\s*(싼|저렴)", r"쿠폰", r"적립|포인트", r"증정|사은품", r"이벤트|프로모션",
+    r"무료\s*배송|배송비\s*(무료|0)|무배", r"무료\s*(상담|견적)", r"무료\s*체험", r"무료\s*설치",
+    r"무료(?!\s*(배송|상담|견적|체험|설치))|공짜",
+    r"당일|오늘\s*(출발|발송|도착)|새벽\s*배송|내일\s*도착|빠른\s*배송|익일", r"최고|최상|최대|최초|유일|완벽|1\s*위|NO\.?\s*1|넘버원",
+    r"한정|마감|품절|매진", r"정품", r"공식", r"인증|특허", r"보증|보장|환불|무상|\bA/?S\b", r"직영|공장\s*직", r"국내산|국산|국내\s*제작",
+    r"수제|핸드메이드", r"친환경|무독성|천연|유기농|무해", r"항균|살균|효능|효과|치료|개선|완화")]
+_NUM = re.compile(r"\d[\d,.]*\s*[%a-zA-Z가-힣]?")
+
+
+def made_up(text: str, facts: list[str], names: list[str] | None = None) -> list[str]:
+    """text 에서 업체가 쓴 글(facts)로 뒷받침되지 않는 약속 · 숫자. names(키워드)는 숫자(예: 2인용)만 인정:
+    '무료배송 침대'를 찾는 사람이 있다고 우리가 무료배송인 것은 아님."""
+    src = " \n ".join(str(f or "") for f in facts)
+    out = [m.group(0) for c in CLAIMS if (m := c.search(text)) and not c.search(src)]
+
+    def nums(t):
+        return {re.sub(r"[\s,]", "", n).rstrip(".") for n in _NUM.findall(t)}
+    return out + sorted(nums(text) - nums(src + " \n " + " \n ".join(names or [])))
+
+
+def _say_dropped(what: str, n: int) -> None:
+    if n:       # 공개 기록이라 문구 내용은 적지 않음
+        print(f"  {what}: 업체 문구에 없는 약속 · 숫자가 있어 {n}개 버림", flush=True)
+
+
 AD_COPY_SYSTEM = """당신은 네이버 파워링크 광고 문구를 쓰는 카피라이터입니다.
 클릭률이 낮은 광고 문구마다 더 잘 눌릴 대안을 2개씩 씁니다.
 규칙
@@ -340,7 +370,8 @@ def suggest_ad_copy(candidates: list[dict], winners: list[dict] | None = None) -
     except Exception as e:  # noqa: BLE001
         print(f"  광고 문구 제안 실패: {_why(e)}", flush=True)
         return {}
-    valid_ids = {c["adId"] for c in candidates}
+    valid_ids = {c["adId"]: c for c in candidates}
+    dropped = 0
     out: dict[str, list[dict]] = {}
     for ad in data.get("ads", []):
         if ad.get("adId") not in valid_ids:
@@ -348,8 +379,13 @@ def suggest_ad_copy(candidates: list[dict], winners: list[dict] | None = None) -
         ok = [{"headline": x["headline"].strip(), "description": x["description"].strip()}
               for x in ad.get("suggestions", [])
               if 0 < len(x["headline"].strip()) <= HEADLINE_MAX and 0 < len(x["description"].strip()) <= DESC_MAX]
-        if ok:
-            out[ad["adId"]] = ok[:3]
+        c = valid_ids[ad["adId"]]
+        facts = [c["headline"], c["description"], *c.get("headlines", []), *c.get("descriptions", [])]
+        true = [x for x in ok if not made_up(x["headline"] + " " + x["description"], facts, c.get("keywords"))]
+        dropped += len(ok) - len(true)
+        if true:
+            out[ad["adId"]] = true[:3]
+    _say_dropped("AI 새 문구", dropped)
     return out
 
 
@@ -537,7 +573,7 @@ def suggest_keywords(groups: list[dict], existing: set[str], business: str = "")
 # ───────── 3. 확장소재 문구 ─────────
 EXT_SYSTEM = """당신은 네이버 파워링크 확장소재 카피라이터입니다. 확장소재가 없거나 부족한 광고그룹마다,
 광고 문구에 있는 사실만으로 확장소재 초안을 씁니다. 없는 할인·무료배송·1위 같은 주장을 지어내지 않습니다.
-- 홍보문구: 공백 포함 14자 이하 2개 / 서브링크 이름: 6자 이하 3개 (예: 신상품, 베스트, 후기)
+- 홍보문구: 공백 포함 14자 이하 3개 / 서브링크 이름: 6자 이하 3개 (예: 신상품, 베스트, 후기)
 - 과장·최상급 표현과 특수문자 남용을 피합니다 (네이버 검수 기준)."""
 EXT_SCHEMA = {"type": "object", "properties": {"groups": {"type": "array", "items": {
     "type": "object", "properties": {"adgroup": {"type": "string"},
@@ -552,15 +588,22 @@ def extension_ideas(groups: list[dict]) -> list[dict]:
     if not groups:
         return []
     data = _ask_json(EXT_SYSTEM, json.dumps(groups, ensure_ascii=False), EXT_SCHEMA)
-    want = {g["adgroup"] for g in groups}
-    out = []
+    want = {g["adgroup"]: g for g in groups}
+    out, dropped = [], 0
     for g in (data or {}).get("groups", []):
         if g.get("adgroup") not in want:
             continue
-        promo = [p.strip() for p in g.get("promo", []) if 0 < len(p.strip()) <= 14][:2]
-        subs = [p.strip() for p in g.get("sublinks", []) if 0 < len(p.strip()) <= 6][:3]
+        b = want[g["adgroup"]]
+        facts = [b.get("headline", ""), b.get("description", ""), *b.get("headlines", []), *b.get("descriptions", [])]
+        promo = [p.strip() for p in g.get("promo", []) if 0 < len(p.strip()) <= 14]
+        subs = [p.strip() for p in g.get("sublinks", []) if 0 < len(p.strip()) <= 6]
+        n = len(promo) + len(subs)
+        promo, subs = ([p for p in xs if not made_up(p, facts, b.get("keywords"))] for xs in (promo, subs))
+        dropped += n - len(promo) - len(subs)
+        promo, subs = promo[:2], subs[:3]
         if promo or subs:
             out.append({"adgroup": g["adgroup"], "promo": promo, "sublinks": subs})
+    _say_dropped("AI 홍보문구", dropped)
     return out
 
 
