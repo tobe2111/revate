@@ -70,6 +70,7 @@ def main() -> int:
                 + f" · {int(time.time() - t0)}초")
         if conf.get("autopilot"):
             g = dash.call("POST", "/ads/api/gate-preview", {"customerId": client["id"],
+                                                             "adIds": [a.get("adId") for a in (rep.get("adCopy") or [])[:3]],
                                                              "report": {"mode": rep.get("mode"), "settings": rep.get("settings") or {}}}) or {}
             blocked = [t for t, why in (g.get("tasks") or {}).items() if why]
             line += f" · 클릭 분포 {rep.get('heldProfile')}"
@@ -84,6 +85,10 @@ def main() -> int:
             except Exception as e:  # noqa: BLE001  (진단 한 줄 때문에 리허설이 실패하지 않게)
                 line += f" | 새 키워드 시험: 모름 ({type(e).__name__})"
             line += f" · 자동 운영이 쉴 일 {', '.join(blocked) if blocked else '없음'}"
+            c = g.get("copy") or {}
+            if c:
+                line += (f" | 새 문구 예행연습(보내지 않음): {c.get('ok')}/{c.get('checked')}개 만들 수 있음 · {c.get('shape') or ''}"
+                         f" {' / '.join(c.get('why') or [])} {c.get('error') or ''}").rstrip()
             x = g.get("expand") or {}
             if x:
                 line += (f" | 오늘 아침 리포트로 새 키워드 등록을 돌리면: 후보 {x.get('candidates')}개 중 {x.get('fits')}개 등록"
