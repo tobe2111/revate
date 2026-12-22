@@ -1234,6 +1234,8 @@ def build_report(api: NaverAds, client: dict, s: Settings, today: dt.date, *,
     device_groups: list[dict] = []       # 광고그룹마다 PC · 모바일 노출 설정 (입찰 비율 · 노출 매체)
     landing_group: list[tuple[str, str]] = []   # (페이지 주소, 광고그룹), 광고비 큰 페이지부터 점검하고, 그 그룹 키워드가 페이지에 있는지 봄
     ads_failed = False
+    ad_kinds: dict[str, int] = {}        # 소재 종류별 개수 (문구 분석이 못 읽는 종류가 있는지)
+    ad_shape: dict[str, str] = {}        # 못 읽는 종류의 모양 (칸 이름만, 내용 없음)
     diagnostics: list[str] = []
     blocked: list[dict] = []           # 네이버 검수 보류로 노출 안 되는 키워드·소재
     for c in campaigns:
@@ -1250,6 +1252,10 @@ def build_report(api: NaverAds, client: dict, s: Settings, today: dt.date, *,
             if kind == "daily":
                 try:
                     for a in api.ads(cid, g["nccAdgroupId"]):
+                        kind_ = str(a.get("type") or "?") + ("" if _active(a) else "(꺼짐)") + ("(검수)" if review_block(a) else "")
+                        ad_kinds[kind_] = ad_kinds.get(kind_, 0) + 1
+                        if "SHOPPING" not in kind_.upper() and not (a.get("ad") or {}).get("headline"):
+                            ad_shape.setdefault(str(a.get("type") or "?"), f"ad={_keys(a.get('ad'))} assets={_keys(a.get('assets'))} 칸={','.join(sorted(map(str, a)))}")
                         if not _active(a):
                             continue
                         if review_block(a):
@@ -1483,6 +1489,9 @@ def build_report(api: NaverAds, client: dict, s: Settings, today: dt.date, *,
                         camp_items=camp_items, do_backtest=backtest_today, today=today, lag_info=lag_info,
                         brand=brand_name(client.get("name", "")), blocked=blocked, silent=silent, exp_groups=exp_groups,
                         creative_ai=creative_ai)
+        extra["adKinds"] = " · ".join(f"{k} {n}개" for k, n in sorted(ad_kinds.items(), key=lambda x: -x[1])) or "없음"
+        if ad_shape:       # 문구 분석이 못 읽는 소재가 있음 (칸 이름만)
+            extra["adShape"] = " / ".join(f"{k}: {v}" for k, v in ad_shape.items())[:3000]
         try:
             extra["tracking"] = assess(*landing_order(landing_urls, landing_group, result["items"]),
                                        result["mode"] == "profit" or has_conversion_data(result["items"]))
