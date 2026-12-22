@@ -5331,7 +5331,7 @@ class RankTableTest(unittest.TestCase):
 
             def performance(self, cid, kid, bids, device="MOBILE"):
                 return [{"bid": b, "clicks": b * 0.1, "cost": b * b * 0.1 * 0.8, "impressions": 10000} for b in bids]
-        it = Item(id="nkw-1", level="keyword", name="잔디", level="keyword", clk=100, cost=50000, conv=4, bid=500, rank=3.2)
+        it = Item(id="nkw-1", name="잔디", level="keyword", clk=100, cost=50000, conv=4, bid=500, rank=3.2)
         out = rank_table(Api(), "1", [it], Settings(margin=30, vat=False), [], has_conv=True)
         self.assertEqual(len(out), 1)
         r = out[0]
