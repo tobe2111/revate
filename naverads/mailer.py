@@ -139,7 +139,7 @@ def _auto_offer(plan: list[dict], link: str) -> str:
     return (f'<div style="margin-top:16px;padding:14px 16px;border-radius:4px;background:#eef2fd;font-size:13px;color:#0f1216;line-height:1.6">'
             f'<b>위 할 일 중 {n}개는 자동 운영을 켜면 알아서 합니다.</b> '
             f'정해 둔 광고비 한도 안에서만 움직이고, 바꾼 것은 모두 기록돼 버튼 하나로 되돌릴 수 있습니다. '
-            f'<a href="{_e(link)}/setup#mode" style="color:#0f36b8;font-weight:600">자동 운영 켜기</a></div>')
+            f'<a href="{_e(link)}/setup?from=mail#mode" style="color:#0f36b8;font-weight:600">자동 운영 켜기</a></div>')
 
 
 def build_html(report: dict, link: str, comment_lines: list[str], variant: str = "daily", autopilot: bool = False) -> str:
