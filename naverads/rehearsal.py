@@ -17,7 +17,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import naver_api  # noqa: E402
 from accounts import dashboard_accounts, load_accounts  # noqa: E402
-from analyze import Settings, exposure_profile, trial_profile  # noqa: E402
+from analyze import Settings, exposure_profile, spend_profile, trial_profile  # noqa: E402
 from collect import build_report  # noqa: E402
 from naver_api import NaverAds  # noqa: E402
 from run import KST, Dashboard, is_managed  # noqa: E402
@@ -74,6 +74,7 @@ def main() -> int:
             blocked = [t for t, why in (g.get("tasks") or {}).items() if why]
             line += f" · 클릭 분포 {rep.get('heldProfile')}"
             line += f" | {exposure_profile(items)}"
+            line += f" | 광고비 나눔: {spend_profile(rep)}"
             line += f" | 문구: {rep.get('adProfile') or '모름'} · 새 문구 대상 {len(rep.get('adCopy') or [])}개 · 소재 종류 {rep.get('adKinds')}"
             if rep.get("adShape"):
                 print(f"{tag}: 못 읽는 소재 모양 {rep['adShape']}")

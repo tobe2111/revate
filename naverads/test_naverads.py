@@ -5579,6 +5579,14 @@ class HeldProfileTest(unittest.TestCase):
         self.assertIn("팔렸어야 할 클릭 수라", go(2000))
         self.assertNotIn("아직 판매가 없습니다", go(10))
 
+    def test_spend_profile(self):
+        from analyze import spend_profile
+        rep = {"totals": {"cost": 1000, "sales": 500}, "items": [{"id": "nkw-1", "cost": 300, "clk": 40, "verdict": "유지", "sales": 100}, {"id": "grp-1", "cost": 700, "verdict": "감액", "sales": 400}],
+               "shoppingProducts": [{"id": "nad-1", "cost": 650, "verdict": "감액", "sales": 400}]}
+        p = spend_profile(rep)
+        self.assertIn("키워드 1개 30%", p); self.assertIn("광고그룹 1개 70%", p); self.assertIn("쇼핑 상품 1개 65% (매출의 80%", p)
+        self.assertEqual(spend_profile({}), "광고비 없음")
+
     def test_responsive_ad_text(self):
         """반응형(RSA_AD): 제목 · 설명이 assets 에 있음, 검수에서 막힌 것은 뺌"""
         from collect import text_of
