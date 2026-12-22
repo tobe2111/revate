@@ -17,7 +17,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import naver_api  # noqa: E402
 from accounts import dashboard_accounts, load_accounts  # noqa: E402
-from analyze import Settings, exposure_profile, trial_profile  # noqa: E402
+from analyze import Settings, exposure_profile, spend_profile, trial_profile  # noqa: E402
 from collect import build_report  # noqa: E402
 from naver_api import NaverAds  # noqa: E402
 from run import KST, Dashboard, is_managed  # noqa: E402
@@ -74,6 +74,7 @@ def main() -> int:
             blocked = [t for t, why in (g.get("tasks") or {}).items() if why]
             line += f" · 클릭 분포 {rep.get('heldProfile')}"
             line += f" | {exposure_profile(items)}"
+            line += f" | 광고비 나눔: {spend_profile(rep)}"
             line += f" | 문구: {rep.get('adProfile') or '모름'} · 새 문구 대상 {len(rep.get('adCopy') or [])}개 · 소재 종류 {rep.get('adKinds')}"
             if rep.get("adShape"):
                 print(f"{tag}: 못 읽는 소재 모양 {rep['adShape']}")
@@ -82,6 +83,11 @@ def main() -> int:
             except Exception as e:  # noqa: BLE001  (진단 한 줄 때문에 리허설이 실패하지 않게)
                 line += f" | 새 키워드 시험: 모름 ({type(e).__name__})"
             line += f" · 자동 운영이 쉴 일 {', '.join(blocked) if blocked else '없음'}"
+            x = g.get("expand") or {}
+            if x:
+                line += (f" | 오늘 아침 리포트로 새 키워드 등록을 돌리면: 후보 {x.get('candidates')}개 중 {x.get('fits')}개 등록"
+                         f" (빈자리 {x.get('room')} · 시험 중 {x.get('live')}{' · 켠 직후' if x.get('warm') else ''})"
+                         f" {x.get('stop') or ''} {x.get('why') or ''} {x.get('error') or ''}").rstrip()
             if g.get("contractBreak"):
                 problems.append(f"{tag}: 엔진과 홈페이지 조건이 어긋나 자동 운영이 멈춤 (판단 기준 {rep.get('mode')})")
         print(line)

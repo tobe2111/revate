@@ -623,6 +623,28 @@ def exposure_profile(items: list[dict]) -> str:
             + f" · 평균 순위 중간값 {_mid(ranks):.1f}위 (클릭 난 키워드 {_mid(hit):.1f}위) · 6위 밖 {sum(1 for r in ranks if r > 6)}개")
 
 
+def spend_profile(rep: dict) -> str:
+    """광고비가 어떤 종류의 광고에 나가고, 자동 운영이 그중 얼마를 다루는지 (비율 · 개수만).
+    12-22: 자동 운영은 키워드만 다루는데 쇼핑 상품에 얼마가 나가는지 어디에도 보이지 않았음."""
+    items = [x for x in rep.get("items") or [] if isinstance(x, dict)]
+    prods = [x for x in rep.get("shoppingProducts") or [] if isinstance(x, dict)]
+    tot = float((rep.get("totals") or {}).get("cost") or 0)
+    if tot <= 0:
+        return "광고비 없음"
+    def part(name, xs):
+        v: dict[str, int] = {}
+        for x in xs:
+            v[x.get("verdict") or "?"] = v.get(x.get("verdict") or "?", 0) + 1
+        sales = sum(x.get("sales") or 0 for x in xs)
+        cost = sum(x.get("cost") or 0 for x in xs)
+        return (f"{name} {len(xs)}개 {cost / tot * 100:.0f}% (매출의 {sales / all_sales * 100:.0f}% · 클릭 30+ {sum(1 for x in xs if (x.get('clk') or 0) >= 30)}개 · "
+                + " ".join(f"{k} {n}" for k, n in sorted(v.items(), key=lambda t: -t[1])) + ")")
+    all_sales = float((rep.get("totals") or {}).get("sales") or 0) or 1.0
+    kw = [x for x in items if str(x.get("id", "")).startswith("nkw-")]
+    other = [x for x in items if x not in kw]
+    return " · ".join(part(n, xs) for n, xs in (("키워드", kw), ("광고그룹", other), ("쇼핑 상품", prods)) if xs) or "항목 없음"
+
+
 def trial_profile(actions: list[dict], customer_id: str, items: list[dict], today: str) -> str:
     """자동 운영이 시험 등록한 새 키워드의 성적 (개수 · 비율만). actions: 홈페이지 조치 목록, itemId 는 'pos:광고그룹|검색어'."""
     import datetime as dt
