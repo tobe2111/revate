@@ -5579,6 +5579,13 @@ class HeldProfileTest(unittest.TestCase):
         self.assertIn("팔렸어야 할 클릭 수라", go(2000))
         self.assertNotIn("아직 판매가 없습니다", go(10))
 
+    def test_ad_profile(self):
+        from insights import ad_profile
+        ads = [{"adgroupId": "a", "imp": 1500, "clk": 30}, {"adgroupId": "b", "imp": 250, "clk": 0}, {"adgroupId": "b", "imp": 250, "clk": 0}]
+        p = ad_profile(ads, 1, True)
+        assert "광고 3개 · 광고그룹 2곳 · 문구 하나뿐인 그룹 1곳(노출의 75%)" in p and "1,000 넘는 광고 1개" in p and "1.50%" in p
+        assert "노출 없음" in ad_profile([{"adgroupId": "a"}], 0, False)
+
     def test_exposure_and_trials(self):
         from analyze import exposure_profile, trial_profile
         items = [{"level": "keyword", "name": "비밀 하나", "adgroupId": "g1", "imp": 300, "clk": 0, "rank": 8.0, "cost": 0},

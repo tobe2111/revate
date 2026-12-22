@@ -74,6 +74,7 @@ def main() -> int:
             blocked = [t for t, why in (g.get("tasks") or {}).items() if why]
             line += f" · 클릭 분포 {rep.get('heldProfile')}"
             line += f" | {exposure_profile(items)}"
+            line += f" | 문구: {rep.get('adProfile') or '모름'} · 새 문구 대상 {len(rep.get('adCopy') or [])}개"
             try:
                 line += f" | 새 키워드 시험: {trial_profile(dash.actions('2026-11-01'), client['id'], items, today.isoformat())}"
             except Exception as e:  # noqa: BLE001  (진단 한 줄 때문에 리허설이 실패하지 않게)

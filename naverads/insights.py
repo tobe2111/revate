@@ -245,6 +245,22 @@ def low_ctr_ads(ads: list[dict], min_imp: int = 1000, limit: int = 5) -> list[di
     return out[:limit]
 
 
+def ad_profile(ads: list[dict], weak: int, curve_ok: bool) -> str:
+    """새 문구를 써 볼 대상이 왜 있고 없는지 (개수 · 비율만). 12-21 투모로우: 월요일인데 '대상 광고 0개'라 새 문구가 하나도 안 나감."""
+    groups: dict[str, list[float]] = {}
+    for a in ads:
+        groups.setdefault(a.get("adgroupId") or a.get("adgroup") or "", []).append(a.get("imp") or 0)
+    tot = sum(sum(v) for v in groups.values())
+    if not tot:
+        return f"광고 {len(ads)}개 · 노출 없음"
+    one = [sum(v) for v in groups.values() if len(v) == 1]
+    top = max(sum(v) for v in groups.values())
+    clk = sum(a.get("clk") or 0 for a in ads)
+    return (f"광고 {len(ads)}개 · 광고그룹 {len(groups)}곳 · 문구 하나뿐인 그룹 {len(one)}곳(노출의 {sum(one) / tot * 100:.0f}%) · "
+            f"노출 1,000 넘는 광고 {sum(1 for a in ads if (a.get('imp') or 0) >= 1000)}개 · 가장 큰 그룹이 노출의 {top / tot * 100:.0f}% · "
+            f"전체 클릭률 {clk / tot * 100:.2f}% · 순위별 기준 {'있음' if curve_ok else '없음'} · 약한 그룹 {weak}곳")
+
+
 def winning_ads(ads: list[dict], min_imp: int = 1000, limit: int = 5) -> list[dict]:
     """이 계정에서 가장 잘 눌린 문구 (노출이 충분한 것 중 클릭률 높은 순), AI 가 새 문구를 쓸 때 참고."""
     rows = [{**a, "ctr": a["clk"] / a["imp"]} for a in ads if a.get("imp", 0) >= min_imp and a.get("headline")]

@@ -10,7 +10,7 @@ from ai import (classify_search_terms, explain_alert, extension_ideas, suggest_a
                 suggest_keywords)
 from analyze import (TARGET_CPC_SHARE, Item, bid_in_range, Settings, analyze, evaluate, has_conversion_data, judge_efficiency, rule_summary, set_verdict, shrink_and_judge,
                      verdict_summary, won)
-from insights import (JUNK_WORDS, junk_hit, winning_ads, breakdown_rows, low_ctr_ads, negative_candidates, parse_search_terms,
+from insights import (JUNK_WORDS, junk_hit, winning_ads, breakdown_rows, low_ctr_ads, ad_profile, negative_candidates, parse_search_terms,
                       segment_insights, weekday_rows, hour_blocks, detail_breakdown, detail_index)
 from conversions import BASIS_NAMES, aggregate, parse_rows as parse_conv, trustworthy
 from conversions import apply as apply_conv
@@ -488,6 +488,7 @@ def _extras(api, cid, s, result, daily, camp_name, group_names, product_items, t
             from optimize import ctr_curve, weak_groups
             weak = soft("문구 · 연관성 약한 광고그룹", lambda: weak_groups(result["items"])) or {}
             curve_ok = bool(soft("순위별 클릭률", lambda: ctr_curve(result["items"])))
+            out["adProfile"] = soft("광고 문구 분포", lambda: ad_profile(text_ads, len(weak), curve_ok)) or ""
             n_ads: dict[str, int] = {}
             for a in text_ads:
                 n_ads[a.get("adgroupId", "")] = n_ads.get(a.get("adgroupId", ""), 0) + 1
