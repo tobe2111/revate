@@ -5539,7 +5539,7 @@ class AutoOfferMailTest(unittest.TestCase):
         self.assertGreater(n, 0)
         h = build_html(self.rep, "https://x/ads/r/tok", ["a"])
         self.assertIn(f"위 할 일 중 {n}개는 자동 운영을 켜면 알아서 합니다", h)
-        self.assertIn('href="https://x/ads/r/tok/setup#mode"', h)
+        self.assertIn('href="https://x/ads/r/tok/setup?from=mail#mode"', h)
 
     def test_no_offer_when_on_or_nothing_auto(self):
         self.assertNotIn("자동 운영 켜기", build_html(self.rep, "https://x", ["a"], autopilot=True))
