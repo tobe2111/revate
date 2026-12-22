@@ -83,6 +83,11 @@ def main() -> int:
             except Exception as e:  # noqa: BLE001  (진단 한 줄 때문에 리허설이 실패하지 않게)
                 line += f" | 새 키워드 시험: 모름 ({type(e).__name__})"
             line += f" · 자동 운영이 쉴 일 {', '.join(blocked) if blocked else '없음'}"
+            x = g.get("expand") or {}
+            if x:
+                line += (f" | 오늘 아침 리포트로 새 키워드 등록을 돌리면: 후보 {x.get('candidates')}개 중 {x.get('fits')}개 등록"
+                         f" (빈자리 {x.get('room')} · 시험 중 {x.get('live')}{' · 켠 직후' if x.get('warm') else ''})"
+                         f" {x.get('stop') or ''} {x.get('why') or ''} {x.get('error') or ''}").rstrip()
             if g.get("contractBreak"):
                 problems.append(f"{tag}: 엔진과 홈페이지 조건이 어긋나 자동 운영이 멈춤 (판단 기준 {rep.get('mode')})")
         print(line)
