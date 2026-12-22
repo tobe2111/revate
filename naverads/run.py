@@ -43,7 +43,7 @@ from channels import attach as attach_channels, fetch_store   # noqa: E402
 from analyze import Settings, eff_tracked, eff_why, rule_summary, won    # noqa: E402
 from collect import PERIOD_DAYS, add_baseline, build_monthly, build_report, previous_month   # noqa: E402
 from mailer import (Mailer, build_html, build_monthly_html, build_monthly_text,  # noqa: E402
-                    build_text, message, monthly_subject, subject_line)
+                    build_text, message, monthly_subject, stop_url, subject_line)
 from naver_api import NaverAds, NaverAdsError      # noqa: E402
 from accounts import dashboard_accounts, load_accounts, nothing_enabled   # noqa: E402
 
@@ -369,7 +369,7 @@ def main() -> None:
                     mapi.deadline = time.time() + CLIENT_BUDGET_S
                     mnote = send_monthly(dash, mailer, mapi, {**client, "name": conf.get("name") or client["name"]},
                                          conf, Settings.from_dict(conf), month,
-                                         [e.strip() for e in str(conf.get("email", "")).replace(";", ",").split(",") if e.strip()])
+                                         customer_emails(conf), stop=True)   # 발송을 끈 고객은 보고서만 다시 만들고 메일은 안 보냄
                 except Exception as e:  # noqa: BLE001
                     mnote = f" · 월간 보고서 실패({type(e).__name__})"
                 line += " (일일 메일)" + mnote
@@ -518,7 +518,8 @@ def main() -> None:
                 try:
                     mailer.send(message(", ".join(emails), subj,
                                         build_html(report, link, lines, "weekly" if weekly else "daily", bool(conf.get("autopilot"))),
-                                        build_text(report, link, lines)), emails)
+                                        build_text(report, link, lines),
+                                        stop_url(link) if mode == "send" else ""), emails)   # 시험 메일은 운영사가 받으므로 넣지 않음
                 except Exception:
                     if reserved:
                         unmark_sent_safely(dash, client["id"])     # 못 보냈으니 다음 실행이 다시 보내게
@@ -551,7 +552,7 @@ def main() -> None:
                     log(f"{n}번째: 보냄 기록 실패")
 
             if month:   # 월말 보고서, 실패해도 이 고객의 일일 처리는 성공으로 둠 (실패는 따로 세어 알림)
-                mnote = send_monthly(dash, mailer, api, client, conf, s, month, emails)
+                mnote = send_monthly(dash, mailer, api, client, conf, s, month, emails, stop=mode == "send")
                 note += mnote
                 if "실패" in mnote:
                     failed_partial += 1
@@ -616,7 +617,14 @@ def main() -> None:
         sys.exit(PARTIAL_EXIT)
 
 
-def send_monthly(dash, mailer, api, client, conf, s, month, emails) -> str:
+def customer_emails(conf: dict) -> list[str]:
+    """고객 메일 주소들. '리포트 · 메일 발송'이 꺼져 있으면(운영사가 끔 · 고객이 '그만 받기') 빈 목록."""
+    if not conf.get("enabled"):
+        return []
+    return [e.strip() for e in str(conf.get("email", "")).replace(";", ",").split(",") if e.strip()]
+
+
+def send_monthly(dash, mailer, api, client, conf, s, month, emails, stop: bool = False) -> str:
     """월말 보고서를 만들어 올리고(메일 주소가 있으면 보냄) 결과 한 마디를 돌려줌. 실패해도 예외를 밖으로 내지 않음."""
     try:
         mrep = build_monthly(api, client, s, *month,
@@ -629,7 +637,8 @@ def send_monthly(dash, mailer, api, client, conf, s, month, emails) -> str:
         if emails and mrep["totals"]["cost"] > 0:
             mailer.send(message(", ".join(emails),
                                 monthly_subject(mrep, client["name"]),
-                                build_monthly_html(mrep, mlink), build_monthly_text(mrep, mlink)), emails)
+                                build_monthly_html(mrep, mlink), build_monthly_text(mrep, mlink),
+                                stop_url(f"{link_base(dash)}/ads/r/{conf.get('token', '')}") if stop else ""), emails)
             time.sleep(3)
             return " · 월간 보고서 메일"
         return " · 월간 보고서 저장"

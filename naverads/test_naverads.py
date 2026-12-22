@@ -5587,6 +5587,26 @@ class AutoOfferMailTest(unittest.TestCase):
         self.assertIn(f"위 할 일 중 {n}개는 자동 운영을 켜면 알아서 합니다", h)
         self.assertIn('href="https://x/ads/r/tok/setup?from=mail#mode"', h)
 
+    def test_stop_link_only_for_customer_mail(self):
+        from mailer import message, stop_url
+        u = stop_url("https://x/ads/r/tok")
+        self.assertEqual(u, "https://x/ads/r/tok/mail")
+        m = message("a@b.c", "s", build_html(self.rep, "https://x/ads/r/tok", ["a"]), "글", u)
+        h = m.get_body(("html",)).get_content()
+        self.assertEqual(m["List-Unsubscribe"], f"<{u}>")
+        self.assertEqual(h.count("메일 그만 받기"), 1)
+        self.assertLess(h.index("메일 그만 받기"), h.index("</body>"))
+        self.assertIn(u, m.get_body(("plain",)).get_content())
+        self.assertIn(u, message("a@b.c", "s", "<p>x</p>", "x", u).get_body(("html",)).get_content())   # 긴급 알림처럼 틀이 없는 메일
+        own = message("a@b.c", "s", "<p>x</p>", "x")                                                      # 운영사에게 가는 메일
+        self.assertIsNone(own["List-Unsubscribe"])
+        self.assertNotIn("그만 받기", own.as_string())
+
+    def test_stopped_customer_gets_no_mail(self):
+        from run import customer_emails
+        self.assertEqual(customer_emails({"email": "a@b.c; d@e.f", "enabled": True}), ["a@b.c", "d@e.f"])
+        self.assertEqual(customer_emails({"email": "a@b.c", "enabled": False}), [])
+
     def test_no_offer_when_on_or_nothing_auto(self):
         self.assertNotIn("자동 운영 켜기", build_html(self.rep, "https://x", ["a"], autopilot=True))
         manual = {**self.rep, "plan": [{**x, "how": "manual"} for x in self.rep["plan"]]}

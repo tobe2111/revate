@@ -24,7 +24,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from analyze import won                                      # noqa: E402
-from mailer import Mailer, message                           # noqa: E402
+from mailer import Mailer, message, stop_url                 # noqa: E402
 from naver_api import NaverAds, NaverAdsError, to_num         # noqa: E402
 from run import KST, Dashboard, env, is_managed, log         # noqa: E402
 from accounts import dashboard_accounts, load_accounts, nothing_enabled       # noqa: E402
@@ -291,7 +291,7 @@ def send_alerts(found: list[tuple[str, dict, dict]], sent_today: set, dash, now)
                 mailer.send(message(", ".join(emails), f"[광고 확인 필요] {c.get('name', '')} 님 · {a['title']}",
                                     f"<p>{html.escape(a['title'])}</p><p>{html.escape(a['detail'])}</p>"
                                     f"<p><a href=\"{html.escape(_base(dash))}/ads/r/{html.escape(c.get('token', ''))}\">대시보드 보기</a></p>",
-                                    text), emails)
+                                    text, stop_url(f"{_base(dash)}/ads/r/{c.get('token', '')}")), emails)
                 sent_today.add(f"{key}:client")
             except Exception as e:  # noqa: BLE001
                 failed = True

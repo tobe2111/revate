@@ -328,8 +328,20 @@ def build_text(report: dict, link: str, comment_lines: list[str]) -> str:
     ])
 
 
-def message(to_addr: str, subject: str, html_body: str, text_body: str) -> EmailMessage:
+def stop_url(link: str) -> str:
+    """고객 리포트 주소(…/ads/r/토큰) → '메일 그만 받기' 화면. 여는 것만으로는 꺼지지 않고 단추를 눌러야 꺼짐."""
+    return link.rstrip("/") + "/mail"
+
+
+def message(to_addr: str, subject: str, html_body: str, text_body: str, stop: str = "") -> EmailMessage:
+    """stop = '그만 받기' 주소 (고객에게 가는 메일만). 본문 맨 아래와 메일 앱의 '수신 거부' 자리에 같이 넣음."""
     msg = EmailMessage()
+    if stop:
+        msg["List-Unsubscribe"] = f"<{stop}>"
+        foot = ('<div style="font-size:12px;color:#646b75;text-align:center;padding:14px 0">이 메일을 더 받고 싶지 않으시면 '
+                f'<a href="{_e(stop)}" style="color:#646b75;text-decoration:underline">메일 그만 받기</a></div>')
+        html_body = html_body.replace("</body>", foot + "</body>", 1) if "</body>" in html_body else html_body + foot
+        text_body = text_body.rstrip("\n") + f"\n\n메일 그만 받기: <{stop}>\n"
     msg["From"] = Address(FROM_NAME, addr_spec=FROM_ADDR)
     msg["To"] = to_addr
     msg["Subject"] = subject
