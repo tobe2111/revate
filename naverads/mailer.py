@@ -138,7 +138,7 @@ def _auto_offer(plan: list[dict], link: str) -> str:
         return ""
     return (f'<div style="margin-top:16px;padding:14px 16px;border-radius:4px;background:#eef2fd;font-size:13px;color:#0f1216;line-height:1.6">'
             f'<b>위 할 일 중 {n}개는 자동 운영을 켜면 알아서 합니다.</b> '
-            f'정해 둔 광고비 한도 안에서만 움직이고, 바꾼 것은 모두 기록되며, 되돌리고 싶으면 담당자에게 말씀하시면 됩니다. '
+            f'정해 둔 광고비 한도 안에서만 움직이고, 바꾼 것은 모두 리포트의 조치 기록에 남고, 거기서 되돌리거나 담당자에게 말씀하시면 됩니다. '
             f'<a href="{_e(link)}/setup?from=mail#mode" style="color:#0f36b8;font-weight:600">자동 운영 켜기</a></div>')
 
 
@@ -214,7 +214,7 @@ def build_html(report: dict, link: str, comment_lines: list[str], variant: str =
   <div style="text-align:center;margin:24px 0 4px">
    <a href="{_e(link)}" style="display:inline-block;background:#1747e6;color:#ffffff;text-decoration:none;font-weight:600;padding:13px 26px;border-radius:4px">전체 대시보드 보기</a>
   </div>
-  <div style="font-size:11px;color:#646b75;text-align:center">{"자동 운영이 켜져 있어 입찰가 · 끄기 · 제외 키워드 등은 정해진 한도 안에서 알아서 바뀝니다. 바뀐 것은 모두 대시보드 조치 기록에 남고, 말씀하시면 담당자가 되돌립니다." if autopilot else "자동 운영이 꺼져 있어 광고 설정은 자동으로 바뀌지 않습니다. 할 일은 직접 하시거나 담당자에게 맡기시면 됩니다."}</div>
+  <div style="font-size:11px;color:#646b75;text-align:center">{"자동 운영이 켜져 있어 입찰가 · 끄기 · 제외 키워드 등은 정해진 한도 안에서 알아서 바뀝니다. 바뀐 것은 모두 대시보드 조치 기록에 남고, 거기서 되돌리거나 담당자에게 말씀하시면 됩니다." if autopilot else "자동 운영이 꺼져 있어 광고 설정은 자동으로 바뀌지 않습니다. 할 일은 직접 하시거나 담당자에게 맡기시면 됩니다."}</div>
  </div>
 </div></body></html>"""
 

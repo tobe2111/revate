@@ -484,7 +484,7 @@ def main() -> None:
                     lines = [auto_line] + list(lines)
             if stage == "start":
                 lines = [f"🚀 오늘부터 AI 마케터가 손해 줄이기만 하던 {warmup_days(report.get('mode') or '') // 7}주를 마치고, 잘 되는 광고에 광고비를 더 싣는 일도 시작합니다. "
-                         "바꾼 것은 모두 리포트의 조치 기록에 남고, 되돌리고 싶으면 담당자에게 말씀하시면 됩니다."] + list(lines)
+                         "바꾼 것은 모두 리포트의 조치 기록에 남고, 거기서 되돌리거나 담당자에게 말씀하시면 됩니다."] + list(lines)
             elif stage.startswith("warm"):
                 lines = [f"자동 운영 첫 {warmup_days(report.get('mode') or '') // 7}주 ({stage[4:]}일째 / {warmup_days(report.get('mode') or '')}일), 이 기간엔 손해 나는 광고를 줄이는 일만 하고, 광고비를 늘리는 조치는 하지 않습니다."] + list(lines)
             if today.weekday() == 0:                               # 월요일: 주간 마케터 보고를 맨 위에
@@ -923,7 +923,7 @@ def run_autopilot(dash, cid: str) -> str:
     if not done:
         return ("자동 운영:" + hold_line) if (held or drift_names) else ""
     return "자동 운영이 오늘 한 일: " + ", ".join(done) + (f" ({', '.join(rest)})" if rest else "") \
-        + ". 대시보드의 조치 기록에서 확인할 수 있고, 되돌리고 싶으면 담당자에게 말씀하시면 됩니다." + hold_line
+        + ". 대시보드의 조치 기록에서 확인하고, 거기서 되돌리거나 담당자에게 말씀하시면 됩니다." + hold_line
 
 
 def alimtalk_lines(report: dict, lines: list[str]) -> list[str]:
