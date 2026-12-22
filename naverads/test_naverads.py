@@ -5545,3 +5545,24 @@ class AutoOfferMailTest(unittest.TestCase):
         self.assertNotIn("자동 운영 켜기", build_html(self.rep, "https://x", ["a"], autopilot=True))
         manual = {**self.rep, "plan": [{**x, "how": "manual"} for x in self.rep["plan"]]}
         self.assertNotIn("자동 운영 켜기", build_html(manual, "https://x", ["a"]))
+
+
+class HeldProfileTest(unittest.TestCase):
+    """'판단 보류'가 많은 까닭 기록: 개수 · 비율만, 이름 · 금액은 없음."""
+
+    def test_bands_and_privacy(self):
+        from analyze import held_profile
+        from analyze import Item
+        a = Item(id="nkw-1", level="keyword", name="비밀키워드", clk=12, imp=100, cost=7_777, conv=1, sales=50_000)
+        b = Item(id="nkw-2", level="keyword", name="다른비밀", clk=2, imp=100, cost=2_223)
+        for x, h in ((a, 20), (b, 1)):
+            x.level, x.adgroup_id = "keyword", "g1"
+            x.extra["histClk"] = h
+        t = held_profile([a, b])
+        self.assertIn("10~19 1개(78%)", t)
+        self.assertIn("8주 합치면 30+ 1개(78%)", t)
+        self.assertIn("클릭 30+ 광고그룹 0/1곳(0%)", t)
+        self.assertIn("팔린 키워드 1개(78%)", t)
+        for secret in ("비밀", "7,777", "7777", "50000"):
+            self.assertNotIn(secret, t)
+        self.assertEqual(held_profile([]), "광고비를 쓴 키워드 없음")

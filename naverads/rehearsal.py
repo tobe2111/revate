@@ -72,6 +72,7 @@ def main() -> int:
             g = dash.call("POST", "/ads/api/gate-preview", {"customerId": client["id"],
                                                              "report": {"mode": rep.get("mode"), "settings": rep.get("settings") or {}}}) or {}
             blocked = [t for t, why in (g.get("tasks") or {}).items() if why]
+            line += f" · 클릭 분포 {rep.get('heldProfile')}"
             line += f" · 자동 운영이 쉴 일 {', '.join(blocked) if blocked else '없음'}"
             if g.get("contractBreak"):
                 problems.append(f"{tag}: 엔진과 홈페이지 조건이 어긋나 자동 운영이 멈춤 (판단 기준 {rep.get('mode')})")
