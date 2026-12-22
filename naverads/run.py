@@ -477,16 +477,16 @@ def main() -> None:
             dash.put_report(client["id"], report)
             auto_line = ""
             # 자동 운영(마케터 모드), 실제 발송 때만(test 는 계정을 안 바꿈). '다시 보내기'(resend)는 메일만 다시, 계정은 또 바꾸지 않음
-            stage = autopilot_stage(conf, today) if conf.get("autopilot") else ""
+            stage = autopilot_stage(conf, today, report.get("mode") or "") if conf.get("autopilot") else ""
             if mode == "send" and conf.get("autopilot") and not force:
                 auto_line = run_autopilot(dash, client["id"])
                 if auto_line:
                     lines = [auto_line] + list(lines)
             if stage == "start":
-                lines = ["🚀 오늘부터 AI 마케터가 손해 줄이기만 하던 2주를 마치고, 잘 되는 광고에 광고비를 더 싣는 일도 시작합니다. "
-                         "바꾼 것은 모두 리포트의 조치 기록에 남고 버튼 하나로 되돌릴 수 있습니다."] + list(lines)
+                lines = [f"🚀 오늘부터 AI 마케터가 손해 줄이기만 하던 {warmup_days(report.get('mode') or '') // 7}주를 마치고, 잘 되는 광고에 광고비를 더 싣는 일도 시작합니다. "
+                         "바꾼 것은 모두 리포트의 조치 기록에 남고, 되돌리고 싶으면 담당자에게 말씀하시면 됩니다."] + list(lines)
             elif stage.startswith("warm"):
-                lines = [f"자동 운영 첫 2주 ({stage[4:]}일째 / 14일), 이 기간엔 손해 나는 광고를 줄이는 일만 하고, 광고비를 늘리는 조치는 하지 않습니다."] + list(lines)
+                lines = [f"자동 운영 첫 {warmup_days(report.get('mode') or '') // 7}주 ({stage[4:]}일째 / {warmup_days(report.get('mode') or '')}일), 이 기간엔 손해 나는 광고를 줄이는 일만 하고, 광고비를 늘리는 조치는 하지 않습니다."] + list(lines)
             if today.weekday() == 0:                               # 월요일: 주간 마케터 보고를 맨 위에
                 wk = weekly_lines(acts, client["id"], today, report.get("mode") or "profit")
                 if wk:
@@ -813,19 +813,28 @@ def weekly_lines(acts: list[dict], cid: str, today: dt.date, mode: str = "profit
     return out
 
 
-AUTOPILOT_WARMUP_DAYS = 14   # 홈페이지(ads.js)의 AUTOPILOT_WARMUP_DAYS 와 같게
+AUTOPILOT_WARMUP_DAYS = 14            # 홈페이지(ads.js)의 AUTOPILOT_WARMUP_DAYS 와 같게
+AUTOPILOT_WARMUP_DAYS_TRACKED = 7     # 매출 · 문의가 잡히는 계정은 1주 (ads.js 의 AUTOPILOT_WARMUP_DAYS_TRACKED)
 
 
-def autopilot_stage(conf: dict, today: dt.date) -> str:
+def warmup_days(mode: str) -> int:
+    """켠 뒤 '손해 줄이기만' 하는 날 수, ads.js 의 warmupDays 와 같은 규칙. 모르면 긴 쪽."""
+    return AUTOPILOT_WARMUP_DAYS_TRACKED if mode and mode != "efficiency" else AUTOPILOT_WARMUP_DAYS
+
+
+def autopilot_stage(conf: dict, today: dt.date, mode: str = "") -> str:
     """자동 운영을 켠 날부터 며칠째인지: 'warmN'(손해 줄이기만, N일째) · 'start'(오늘부터 실제 적용) · ''(그 뒤 · 모름)."""
+    if conf.get("autopilotWarmEarly"):      # 운영사가 지켜보기를 일찍 끝낸 고객, '늘리지 않습니다'라고 하면 틀린 말
+        return ""
+    days = warmup_days(mode)
     try:
         on = dt.date.fromisoformat(str(conf.get("autopilotOnAt") or "")[:10])
     except ValueError:
         return ""
     d = (today - on).days
-    if 0 <= d < AUTOPILOT_WARMUP_DAYS:
+    if 0 <= d < days:
         return f"warm{d + 1}"
-    return "start" if d == AUTOPILOT_WARMUP_DAYS else ""
+    return "start" if d == days else ""
 
 
 AUTOPILOT_TASKS = (("undo", "역효과 난 조치 되돌림"), ("bids", "입찰가 조정"), ("abtest", "진 광고 문구 끔"),
@@ -907,14 +916,14 @@ def run_autopilot(dash, cid: str) -> str:
     for t, w in why.items():
         log(f"    {t}: {w}")
     hold_line = (f" 광고비 안전 한도에 걸려 멈춘 조치 {held}개는 하지 않았습니다, 늘리거나 줄이는 폭을 키우려면 "
-                 "설정에서 한도를 바꾸거나 대시보드에서 직접 적용해 주세요.") if held else ""
+                 "설정에서 한도를 바꾸거나 담당자에게 말씀해 주세요.") if held else ""
     if drift_names:
         hold_line += (f" ⚠️ 네이버의 실제 값이 기록과 다른 조치 {len(drift_names)}개, 사람이 직접 바꿨거나 적용이 안 된 것입니다. "
                       "대시보드의 조치 기록에서 확인해 주세요.")
     if not done:
         return ("자동 운영:" + hold_line) if (held or drift_names) else ""
     return "자동 운영이 오늘 한 일: " + ", ".join(done) + (f" ({', '.join(rest)})" if rest else "") \
-        + ". 대시보드의 조치 기록에서 확인하고 되돌릴 수 있습니다." + hold_line
+        + ". 대시보드의 조치 기록에서 확인할 수 있고, 되돌리고 싶으면 담당자에게 말씀하시면 됩니다." + hold_line
 
 
 def alimtalk_lines(report: dict, lines: list[str]) -> list[str]:

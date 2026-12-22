@@ -4773,6 +4773,24 @@ class AutopilotStageTest(unittest.TestCase):
         self.assertEqual(autopilot_stage(on, dt.date(2026, 12, 16)), "")
         self.assertEqual(autopilot_stage({}, dt.date(2026, 12, 16)), "")
 
+    def test_stage_tracked_is_one_week(self):
+        """매출 · 문의가 잡히는 계정은 홈페이지가 7일만 지켜봄. 메일이 8일째에도 '늘리지 않습니다'라고 하던 것."""
+        import datetime as dt
+        from run import autopilot_stage
+        on = {"autopilotOnAt": "2026-12-01"}
+        for mode in ("profit", "leads"):
+            self.assertEqual(autopilot_stage(on, dt.date(2026, 12, 7), mode), "warm7")
+            self.assertEqual(autopilot_stage(on, dt.date(2026, 12, 8), mode), "start")
+            self.assertEqual(autopilot_stage(on, dt.date(2026, 12, 9), mode), "")
+        self.assertEqual(autopilot_stage(on, dt.date(2026, 12, 14), "efficiency"), "warm14")
+        self.assertEqual(autopilot_stage({**on, "autopilotWarmEarly": True}, dt.date(2026, 12, 2), "profit"), "")
+
+    def test_no_undo_button_promised(self):
+        """되돌리기 단추는 운영사에게만 있음. 고객 메일이 '버튼 하나로 되돌릴 수 있다'고 하지 않게."""
+        here = Path(__file__).parent
+        for f in ("mailer.py", "run.py"):
+            self.assertNotIn("버튼 하나로 되돌릴", (here / f).read_text())
+
 
 class AmbiguousBrandTest(unittest.TestCase):
     def test_flag_any_client(self):
