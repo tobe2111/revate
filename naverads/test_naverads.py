@@ -2773,6 +2773,16 @@ class AiMarketingOpsTest(unittest.TestCase):
             got = ai.extension_ideas([{"adgroup": "침대", "headline": "h", "description": "d", "keywords": []}])
         self.assertEqual(got, [{"adgroup": "침대", "promo": ["원목 그대로"], "sublinks": ["신상품"]}])
 
+    def test_rejected_promotion_counts_as_missing(self):
+        # 반려된 홍보문구만 있는 그룹은 '홍보문구 없음': 새 초안을 만들 대상
+        from types import SimpleNamespace
+        import optimize
+        items = [SimpleNamespace(adgroup_id="grp-1", adgroup="침대", level="keyword", cost=100)]
+        for status, want in (("REJECTED", ["침대"]), ("APPROVED", []), ("UNDER_REVIEW", [])):
+            info: dict = {}
+            optimize.extension_audit(SimpleNamespace(ad_extensions=lambda c, g: [{"type": "PROMOTION", "status": "PAUSED", "inspectStatus": status}]), "1", items, info)
+            self.assertEqual(info["noPromo"], want, status)
+
     def test_made_up_claims_never_reach_the_ad(self):
         # 사람 확인 없이 나가는 문구: 업체가 쓴 글에 없는 약속 · 숫자가 있으면 버림
         import ai
