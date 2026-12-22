@@ -382,6 +382,20 @@ def mark_sold(items: list[Item], s: Settings) -> None:
             it.extra["soldKeep"] = True
 
 
+# 실험(꺼 둠): 효율 기준 계정에서도 전환이 잡히면, 클릭을 많이 쓰고도 안 팔리는 키워드를 감액
+DRY_EXPECT = 0.0      # 계정 평균 구매율이면 이만큼은 팔렸어야 하는데 0건 (0 = 끔)
+DRY_ROAS = 0.0        # 보정한 매출 효율이 계정 평균의 이 비율 미만 (클릭 30번 이상, 0 = 끔)
+
+
+def dry_seller(it: Item, cvr: float, roas: float) -> bool:
+    if DRY_EXPECT and it.conv <= 0 and it.clk * cvr >= DRY_EXPECT:
+        return True
+    if DRY_ROAS and roas and it.clk >= 30 and it.cost > 0:
+        cpc = it.cost / it.clk
+        return (it.sales + SOLD_PRIOR_CLICKS * roas * cpc) / ((it.clk + SOLD_PRIOR_CLICKS) * cpc) < roas * DRY_ROAS
+    return False
+
+
 def judge_efficiency(items: list[Item], s: Settings) -> None:
     """전환 추적이 없는 계정용. 이익을 알 수 없으므로 '증액·중단'은 내지 않고
     클릭당 비용·클릭률·순위만으로 비싸게 사는 클릭을 찾아 감액을 권합니다."""
@@ -428,6 +442,8 @@ def judge_efficiency(items: list[Item], s: Settings) -> None:
                 pooled_down |= {id(x) for x in xs}
     fit = ctr_curve(items) if EFF_CTR_RANKADJ else None
     mark_sold(items, s)
+    items_cvr = sum(it.conv for it in items) / clk if clk else 0
+    items_roas = sum(it.sales for it in items) / cost if cost else 0
     why = eff_note(items) + " 효율로만 판단"
     for it in items:
         avg_cpc, avg_ctr = base.get(it.adgroup_id, (acct_cpc, acct_ctr))
@@ -468,6 +484,10 @@ def judge_efficiency(items: list[Item], s: Settings) -> None:
         if it.verdict == "감액" and it.extra.get("soldKeep"):
             it.verdict = "유지"
             notes = [f"클릭은 비싸지만 실제로 팔린 키워드(전환 {it.conv:g}건)라 입찰가를 내리지 않음"]
+        if it.level == "keyword" and it.verdict in ("유지", "증액", "판단 보류") and dry_seller(it, items_cvr, items_roas):
+            it.verdict = "감액"
+            notes = [f"클릭 {it.clk:.0f}번 동안 한 건도 안 팔림 (계정 평균이면 {it.clk * items_cvr:.1f}건은 팔렸어야 함)" if it.conv <= 0
+                     else "같은 광고비로 계정 평균보다 훨씬 적게 팔림"]
         notes.append(why)
         it.note = " · ".join(notes)
         it.action = s.action_text(it.verdict)
@@ -585,9 +605,13 @@ def held_profile(items: list[Item]) -> str:
         groups.setdefault(it.adgroup_id, []).append(it)
     big = [xs for xs in groups.values() if sum(x.clk for x in xs) >= 30]
     sold = [it for it in kws if it.conv > 0]
+    cvr = sum(it.conv for it in kws) / max(1, sum(it.clk for it in kws))
+    dry = [it for it in kws if it.clk >= 20 and it.conv <= 0]       # 클릭은 충분한데 하나도 안 팔린 키워드
+    dry_exp = max((it.clk * cvr for it in dry), default=0)          # 평소 구매율이면 팔렸어야 할 건수 (가장 큰 것)
     return (" · ".join(f"{n} {part([it for it in kws if lo <= it.clk < hi])}" for n, lo, hi in bands)
             + f" | 8주 합치면 30+ {part(both)} | 클릭 30+ 광고그룹 {len(big)}/{len(groups)}곳({sum(x.cost for xs in big for x in xs) / cost * 100:.0f}%)"
-            + f" | 팔린 키워드 {part(sold)}")
+            + f" | 팔린 키워드 {part(sold)} | 클릭 20+ 인데 0건 {part(dry)}, 평소라면 최대 {dry_exp:.1f}건"
+            + f" (판정 {' '.join(sorted(it.verdict or '-' for it in dry))})")
 
 
 def verdict_summary(items: list[Item], s: Settings, mode: str) -> dict:
