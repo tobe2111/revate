@@ -963,6 +963,7 @@ def log_counts(report: dict, conf: dict) -> None:
     if conf.get("autopilot"):     # 자동 운영 업체: 판정 분포(개수만), '왜 바꿀 게 없나'를 숫자로 보려고
         log("  키워드 판정: " + verdict_counts(report))
         log("  키워드 클릭 분포: " + str(report.get("heldProfile") or "모름"))
+        log("  확장소재: " + str(report.get("extProfile") or "모름") + f" · AI 홍보문구 초안 {len(report.get('extensionIdeas') or [])}개")
         log("  광고 문구 분포: " + str(report.get("adProfile") or "모름") + " · 소재 종류 " + str(report.get("adKinds") or "모름"))
         kws = [x for x in report.get("items") or [] if isinstance(x, dict) and str(x.get("id", "")).startswith("nkw-")]
         held = [x for x in kws if x.get("verdict") == "판단 보류"]

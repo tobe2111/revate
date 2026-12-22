@@ -2637,7 +2637,10 @@ class NaverAuditTest(unittest.TestCase):
                 return {"g-one": [{"type": "SUB_LINKS"}], "g-full": [{"type": "SUB_LINKS"}, {"type": "POWER_LINK_IMAGE"}],
                         "g-none": [{"type": "PHONE", "status": "DELETED"}]}.get(gid, [])
         api = Api()
-        out = extension_audit(api, "1", items)
+        info = {}
+        out = extension_audit(api, "1", items, info)
+        self.assertEqual(info["noPromo"], ["그룹A", "그룹B", "그룹C"])      # 이미지 · 서브링크 두 종류가 있어도 홍보문구가 없으면 대상
+        self.assertIn("홍보문구 없는 곳 3곳", info["profile"])
         titles = " / ".join(x["title"] for x in out)
         self.assertIn("하나도 없는 광고그룹 1개", titles)          # 지운 것만 있으면 없는 것
         self.assertIn("한 종류뿐인 광고그룹 1개", titles)

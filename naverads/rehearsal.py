@@ -76,6 +76,7 @@ def main() -> int:
             line += f" | {exposure_profile(items)}"
             line += f" | 광고비 나눔: {spend_profile(rep)}"
             line += f" | 문구: {rep.get('adProfile') or '모름'} · 새 문구 대상 {len(rep.get('adCopy') or [])}개 · 소재 종류 {rep.get('adKinds')}"
+            line += f" | 확장소재: {rep.get('extProfile') or '모름'}"
             if rep.get("adShape"):
                 print(f"{tag}: 못 읽는 소재 모양 {rep['adShape']}")
             try:
