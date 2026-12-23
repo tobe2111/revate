@@ -963,7 +963,7 @@ def extension_audit(api, cid: str, items: list[Item], info: dict | None = None) 
         (none if not kinds else thin if len(kinds) == 1 else []).append((name, cost))
         for k in kinds or {"없음"}:
             seen[k] = seen.get(k, 0) + 1
-        if "PROMOTION" not in kinds:       # 홍보문구 초안(AI)은 이미 홍보문구가 있는 그룹엔 만들지 않음 (홈페이지가 매주 헛시도하지 않게)
+        if not kinds & {"DESCRIPTION", "PROMOTION"}:   # 파워링크 홍보문구 = DESCRIPTION, 쇼핑검색 = PROMOTION.      # 홍보문구 초안(AI)은 이미 홍보문구가 있는 그룹엔 만들지 않음 (홈페이지가 매주 헛시도하지 않게)
             no_promo.append(name)
     out = []
     if info is not None:

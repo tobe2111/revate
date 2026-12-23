@@ -89,6 +89,10 @@ def main() -> int:
             if c:
                 line += (f" | 새 문구 예행연습(보내지 않음): {c.get('ok')}/{c.get('checked')}개 만들 수 있음 · {c.get('shape') or ''}"
                          f" {' / '.join(c.get('why') or [])} {c.get('error') or ''}").rstrip()
+            p = g.get("promo") or {}
+            if p:
+                line += (f" | 홍보문구 예행연습(보내지 않음): {p.get('ok')}/{p.get('checked')}개 만들 수 있음 · {p.get('shape') or ''}"
+                         f" {' / '.join(p.get('why') or [])} {p.get('error') or ''}").rstrip()
             x = g.get("expand") or {}
             if x:
                 line += (f" | 오늘 아침 리포트로 새 키워드 등록을 돌리면: 후보 {x.get('candidates')}개 중 {x.get('fits')}개 등록"

@@ -2778,9 +2778,10 @@ class AiMarketingOpsTest(unittest.TestCase):
         from types import SimpleNamespace
         import optimize
         items = [SimpleNamespace(adgroup_id="grp-1", adgroup="침대", level="keyword", cost=100)]
-        for status, want in (("REJECTED", ["침대"]), ("APPROVED", []), ("UNDER_REVIEW", [])):
+        for kind, status, want in (("PROMOTION", "REJECTED", ["침대"]), ("PROMOTION", "APPROVED", []), ("DESCRIPTION", "UNDER_REVIEW", []),
+                                   ("DESCRIPTION", "REJECTED", ["침대"]), ("HEADLINE", "APPROVED", ["침대"])):
             info: dict = {}
-            optimize.extension_audit(SimpleNamespace(ad_extensions=lambda c, g: [{"type": "PROMOTION", "status": "PAUSED", "inspectStatus": status}]), "1", items, info)
+            optimize.extension_audit(SimpleNamespace(ad_extensions=lambda c, g: [{"type": kind, "status": "PAUSED", "inspectStatus": status}]), "1", items, info)
             self.assertEqual(info["noPromo"], want, status)
 
     def test_refusals_stay_in_the_log_even_when_something_worked(self):
@@ -2809,7 +2810,7 @@ class AiMarketingOpsTest(unittest.TestCase):
         for bad in ("20% 할인", "최고의 침대", "판매 1위 침대", "무료 상담", "당일 출발", "최저가 침대", "정품 원목", "10만원 할인", "쿠폰 증정"):
             self.assertTrue(ai.made_up(bad, facts, ["2인용침대"]), bad)
         self.assertTrue(ai.made_up("특가 침대", ["원목 침대"], ["침대특가"]))       # 키워드에 있다고 사실은 아님
-        data = {"groups": [{"adgroup": "침대", "promo": ["전 상품 50% 할인", "원목 그대로", "퀸 사이즈"], "sublinks": ["무료상담", "신상품"]}]}
+        data = {"groups": [{"adgroup": "침대", "promo": ["전 상품 50% 할인", "원목 · 퀸", "원목 그대로", "퀸 사이즈"], "sublinks": ["무료상담", "신상품"]}]}
         with mock.patch.object(ai, "_ask_json", lambda *a, **k: data):
             got = ai.extension_ideas([{"adgroup": "침대", "headline": "원목 침대", "description": "퀸 사이즈", "keywords": []}])
         self.assertEqual(got, [{"adgroup": "침대", "promo": ["원목 그대로", "퀸 사이즈"], "sublinks": ["신상품"]}])
