@@ -1837,6 +1837,30 @@ class EffectivenessTest(unittest.TestCase):
         self.assertEqual(assess(["http://old.example.com/"], True, opener)["status"], "ok")
         self.assertEqual(assess([], True)["status"], "unknown")
 
+    def test_place_and_blog_pages_cannot_have_tracking_code(self):
+        """플레이스 · 블로그로 가는 광고에 '추적 코드를 설치하세요 · 전화 버튼이 없어요'라고 하지 않음 (12-23: 추적 없음 10곳 중 8곳)."""
+        from setup_plan import setup_plan
+
+        class Resp(io.BytesIO):
+            status = 200
+            def __enter__(self): return self
+            def __exit__(self, *a): pass
+        opener = lambda req, timeout: Resp(b"<html>" + b"x" * 3000)
+        place, blog, own = "https://map.naver.com/p/entry/place/1", "https://blog.naver.com/a", "http://shop.kr/"
+        r = assess([place, blog], None, False, opener)
+        self.assertEqual(r["status"], "platform")
+        self.assertIn("플레이스 · 블로그", r["summary"])
+        self.assertTrue(all(p["ok"] and not p["notes"] for p in r["pages"]))
+        self.assertEqual(r["landing"]["checked"], 0)
+        rows = setup_plan({"mode": "efficiency", "tracking": r, "client": {"name": "가게"}, "insights": []})["items"]
+        self.assertFalse(any(x["area"] == "광고 페이지" for x in rows))
+        t = next(x for x in rows if x["area"] == "전환 추적")
+        self.assertIn("붙일 수 없습니다", t["action"])
+        self.assertNotIn("프리미엄 로그분석", t["action"])
+        self.assertEqual(assess([place, own], None, False, opener)["status"], "missing")     # 내 홈페이지도 있으면 거기엔 설치
+        self.assertEqual(assess([place], None, True, opener)["status"], "ok")
+        self.assertEqual(assess(["https://map.naver.com.evil.kr/"], None, False, opener)["status"], "missing")
+
     def test_landing_contact_and_keyword_check(self):
         """광고 페이지에 연락 수단(전화 · 폼 · 카톡)이 있는지, 광고 키워드 내용이 보이는지."""
         from tracking import keyword_match, page_text

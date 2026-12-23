@@ -16,8 +16,16 @@ import urllib.parse
 import urllib.request
 
 AUTO_HOSTS = ("smartstore.naver.com", "brand.naver.com", "m.smartstore.naver.com", "shopping.naver.com")
+# 네이버 플레이스 · 블로그: 남의(네이버) 화면이라 추적 코드를 붙일 수 없음. '설치하세요 · 전화 버튼이 없어요'라고 하면 틀린 말
+PLATFORM_HOSTS = {"플레이스": ("map.naver.com", "place.naver.com", "naver.me"),
+                  "블로그": ("blog.naver.com", "post.naver.com", "cafe.naver.com")}
 MAX_PAGES = 6
 SLOW_MS = 3000
+
+
+def platform_of(url: str) -> str:
+    host = (urllib.parse.urlparse(url).hostname or "").lower()
+    return next((name for name, hosts in PLATFORM_HOSTS.items() if any(host == h or host.endswith("." + h) for h in hosts)), "")
 
 
 def _key(url: str) -> str:
@@ -105,6 +113,10 @@ def check_page(url: str, opener=None, timeout: int = 15, keywords: list[str] | N
     res["mobile"] = 'name="viewport"' in low or "name='viewport'" in low or "name=viewport" in low
     if res["status"] >= 400:
         res["notes"].append(f"오류 페이지 (응답 {res['status']}), 광고비만 나가고 손님이 못 들어옵니다")
+    if platform_of(url):                    # 화면을 고칠 수 없는 곳: 열리는지만 봄
+        res["platform"] = platform_of(url)
+        res["ok"] = bool(res["status"]) and res["status"] < 400
+        return res
     if res["status"] and not res["wcs"]:
         res["notes"].append("네이버 공통 스크립트(wcslog.js)가 없음, 구매가 광고 성과로 잡히지 않습니다")
     if not res["https"]:
@@ -138,13 +150,19 @@ def assess(urls: list[str], keywords: dict[str, list[str]] | None = None, has_co
     if not pages:
         return {"status": "unknown", "summary": "광고에 연결된 페이지 주소를 찾지 못해 점검하지 못했습니다.", "pages": []}
     broken = [p for p in pages if p["status"] >= 400 or (not p["status"] and not p["smartstore"])]
-    no_wcs = [p for p in pages if not p["wcs"] and p not in broken]
+    platform = [p for p in pages if p.get("platform")]
+    no_wcs = [p for p in pages if not p["wcs"] and p not in broken and p not in platform]
     if has_conversion:
         status = "ok"
         summary = "전환 추적이 동작하고 있습니다."
         if no_wcs:
             summary += f" 다만 광고 페이지 {len(no_wcs)}곳에 공통 스크립트가 없어 일부 구매가 빠질 수 있습니다."
-    elif no_wcs and len(no_wcs) + len(broken) == len(pages):
+    elif platform and len(platform) == len(pages):
+        status = "platform"
+        where = " · ".join(dict.fromkeys(p["platform"] for p in platform))
+        summary = (f"광고가 네이버 {where}로 바로 연결됩니다. 네이버 화면이라 추적 코드를 붙일 수 없어, 클릭 효율로만 판단합니다. "
+                   "전화 · 예약은 전화번호 확장소재와 네이버 예약 · 톡톡으로 확인하세요.")
+    elif no_wcs and len(no_wcs) + len(broken) + len([p for p in platform if p not in broken]) == len(pages):
         status = "missing"
         summary = "전환 추적이 설치되어 있지 않습니다. 네이버 프리미엄 로그분석 공통 스크립트와 전환 스크립트를 설치해야 어떤 키워드가 돈을 버는지 알 수 있습니다."
     else:
@@ -156,5 +174,5 @@ def assess(urls: list[str], keywords: dict[str, list[str]] | None = None, has_co
     no_contact = [p for p in pages if p.get("contact") == []]
     no_tel = [p for p in pages if p.get("contact") and "tel" not in p["contact"]]
     off_topic = [p for p in pages if p.get("keywordMatch") is False]
-    landing = {"checked": len(pages), "noContact": len(no_contact), "noTel": len(no_tel), "offTopic": len(off_topic)}
+    landing = {"checked": len(pages) - len(platform), "noContact": len(no_contact), "noTel": len(no_tel), "offTopic": len(off_topic)}
     return {"status": status, "summary": summary, "pages": pages, "landing": landing}
