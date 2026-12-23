@@ -471,6 +471,32 @@ class AlertTest(unittest.TestCase):
         titles = [x["title"] for x in find_alerts(daily, has_conversion=True)]
         self.assertTrue(any("노출·클릭되지 않음" in t for t in titles))
 
+    def test_stopped_for_days_keeps_warning(self):
+        """멈춘 지 4일째부터 경고가 사라지던 것 (12-23: 멈춘 6곳 중 5곳이 경고 없음)."""
+        from plan import build_plan
+        z = self.day(0, conv=0, sales=0, clk=0)
+        run = lambda gap, **k: find_alerts([self.day(10000)] * (14 - gap) + [z] * gap, has_conversion=False, **k)
+        for gap in (3, 4, 10):
+            a = run(gap, bizmoney=41)
+            self.assertEqual([(x["type"], x["days"], x["cause"]) for x in a], [("stopped", gap, "balance")])   # 잔액 경고와 겹치지 않음
+            self.assertEqual(a[0]["level"], "높음" if gap <= 7 else "주의")
+        self.assertEqual([a for a in run(2) if a.get("type") == "stopped"], [])                       # 주말 이틀
+        off = run(5, bizmoney=500000, ad_kinds={"LOCAL_AD[광고 꺼 둠]": 2, "TEXT_45(꺼짐)(검수)": 1})[0]
+        self.assertEqual(off["cause"], "off")
+        on = run(5, bizmoney=500000, ad_kinds={"LOCAL_AD": 1, "TEXT_45[광고 꺼 둠]": 2})[0]
+        self.assertEqual(on["cause"], "unknown"); self.assertIn("500,000원 남아", on["detail"])
+        self.assertIn("14일 넘게", find_alerts([z] * 14, has_conversion=False, period_cost=900)[0]["title"])
+        self.assertEqual(find_alerts([z] * 14, has_conversion=False, period_cost=0), [])              # 원래 쉬는 계정
+        first = build_plan({"alerts": run(10, bizmoney=41), "setupPlan": {"items": [{"area": "전환 추적", "status": "todo", "title": "t", "impact": 5}]}})
+        self.assertEqual((first[0]["kind"], first[0]["title"]), ("money", "비즈머니 충전, 잔액 41원"))
+        self.assertEqual(build_plan({"alerts": [on]})[0]["kind"], "resume")
+
+    def test_stopped_account_is_not_a_weekday_problem(self):
+        from setup_plan import dark_weekdays
+        import datetime as dt
+        days = [{"date": (dt.date(2026, 12, 9) + dt.timedelta(days=i)).isoformat(), "cost": 1000 if i < 4 else 0} for i in range(14)]
+        self.assertEqual(dark_weekdays(days), [])
+
     def test_conversions_dried_up(self):
         daily = [self.day(10000)] * 5 + [self.day(10000, conv=0, sales=0)] * 3
         titles = [x["title"] for x in find_alerts(daily, has_conversion=True)]

@@ -1210,6 +1210,7 @@ def alert_causes(api, cid, alerts, camp_name, yday: dt.date, s, use_ai: bool) ->
     if not rows:
         return
     top = rows[0]
+    alerts = [a for a in alerts if a.get("type") != "stopped"]      # 며칠째 멈춘 것은 '어제와 비교'로 설명할 일이 아님
     line = f" 가장 많이 변한 캠페인: '{top['캠페인']}' 어제 {won(top['어제 광고비'])} (평소 하루 {won(top['평소 하루 광고비'])})."
     for a in alerts:
         if a.get("level") == "높음":
@@ -1491,7 +1492,8 @@ def build_report(api: NaverAds, client: dict, s: Settings, today: dt.date, *,
         suggestions.sort(key=lambda x: x["monthly"], reverse=True)
         suggestions = suggestions[:10]
 
-    alerts = (find_alerts(daily, has_conversion=result["mode"] == "profit", bizmoney=api.bizmoney(cid))
+    alerts = (find_alerts(daily, has_conversion=result["mode"] == "profit", bizmoney=api.bizmoney(cid),
+                          period_cost=result["totals"]["cost"], ad_kinds=ad_kinds)
               if kind == "daily" else [])
     if lead_info:
         from leads import health

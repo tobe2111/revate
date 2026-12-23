@@ -35,6 +35,10 @@ def dark_weekdays(daily: list[dict]) -> list[str]:
     """기간 안에서 두 번 넘게 돌아왔는데 매번 광고비 0원인 요일 (다른 요일엔 광고비가 있을 때만).
     오늘처럼 아직 덜 잡힌 날(partial)은 셈하지 않음."""
     import datetime as _dt
+    from alerts import STOP_DAYS, stopped_days
+    gap = stopped_days(daily)
+    if gap >= STOP_DAYS:                     # 며칠째 멈춘 계정을 '이 요일엔 안 나감'으로 잘못 말하지 않게, 멈추기 전까지만 봄
+        daily = daily[:len(daily) - gap]
     seen: dict[int, list[float]] = {}
     for d in daily:
         if d.get("partial") or not d.get("date"):

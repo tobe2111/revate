@@ -265,6 +265,13 @@ def build_plan(report: dict) -> list[dict]:
             "manual", "높음", extra={"urgent": True, "where": "네이버 광고시스템 오른쪽 위 '비즈머니'",
                                      "steps": "비즈머니 → 충전하기. '자동 충전'을 켜 두면 잔액이 떨어질 때마다 알아서 채워져 다시 멈추지 않습니다."})
 
+    halt = next((a for a in report.get("alerts") or [] if a.get("type") == "stopped"), None)
+    if halt:
+        low = halt.get("cause") == "balance"
+        add("money:bizmoney" if low else "resume:account", "money" if low else "resume",
+            f"비즈머니 충전, 잔액 {_won(halt.get('bizmoney') or 0)}" if low else "광고 다시 켜기", halt["title"], "manual", "높음",
+            extra={"urgent": True, "where": "네이버 광고시스템" + (" 오른쪽 위 '비즈머니'" if low else ""), "steps": halt.get("detail", "")})
+
     # 7) 세팅 점검표의 할 일 (전환 추적 · 예산 없음 등), 돈으로 못 재지만 영향이 큰 것
     have = {o["kind"] for o in out}
     for r in (report.get("setupPlan") or {}).get("items", []):
