@@ -730,6 +730,10 @@ def _extras(api, cid, s, result, daily, camp_name, group_names, product_items, t
     ext_info: dict = {}
     struct += soft("확장소재 점검", lambda: extension_audit(api, cid, result["items"], ext_info)) or []
     out["extProfile"] = ext_info.get("profile", "")
+    from optimize import extension_effect
+    eff = soft("확장소재 효과", lambda: extension_effect(api, cid, ext_info.get("added") or {}, until_date))
+    if eff:
+        out["extEffect"] = eff
     shapes = soft("설정 모양 확인", lambda: shape_probe(api, cid, result["items"])) or []
     diagnostics.extend(shapes)
     struct += soft("업체명 키워드 점검", lambda: brand_audit(result["items"], brand)) or []
