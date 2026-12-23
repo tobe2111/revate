@@ -996,6 +996,8 @@ def log_counts(report: dict, conf: dict) -> None:
         log("  키워드 판정: " + verdict_counts(report))
         log("  키워드 클릭 분포: " + str(report.get("heldProfile") or "모름"))
         log("  확장소재: " + str(report.get("extProfile") or "모름") + f" · AI 초안 {len(report.get('extensionIdeas') or [])}개")
+        if report.get("extEffect"):       # 공개 기록이라 이름 없이 결과만
+            log("  확장소재 효과: " + " · ".join(f"{x['verdict']} {x['ctrBefore']:.2%}→{x['ctrAfter']:.2%} ({x['days']}일)" for x in report["extEffect"]))
         log("  광고 문구 분포: " + str(report.get("adProfile") or "모름") + " · 소재 종류 " + str(report.get("adKinds") or "모름"))
         kws = [x for x in report.get("items") or [] if isinstance(x, dict) and str(x.get("id", "")).startswith("nkw-")]
         held = [x for x in kws if x.get("verdict") == "판단 보류"]

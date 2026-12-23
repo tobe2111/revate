@@ -940,10 +940,65 @@ EXT_CHECK_GROUPS = 15     # 광고비 큰 광고그룹부터 이만큼만 확장
 EXT_MIN_SHARE = 0.03      # 계정 광고비의 3% 이상 쓰는 그룹만
 
 
+EXT_TEXT_KINDS = {"DESCRIPTION": "홍보문구", "PROMOTION": "홍보문구", "HEADLINE": "추가제목", "DESCRIPTION_EXTRA": "추가설명"}
+EXT_EFFECT_DAYS = 14      # 등록한 다음 날부터 이만큼 지나야 잼 (길어지면 28일까지, 요일이 섞이지 않게 7일 단위)
+EXT_EFFECT_RANK = 0.5     # 평균 순위가 이보다 많이 달라졌으면 확장소재 덕인지 말하지 않음
+
+
+def _kst_day(iso) -> str:
+    """네이버 시각(UTC) → 한국 날짜. 못 읽으면 빈 글자."""
+    try:
+        d = dt.datetime.fromisoformat(str(iso).replace("Z", "+00:00"))
+    except ValueError:
+        return ""
+    return ((d if d.tzinfo else d.replace(tzinfo=dt.timezone.utc)) + dt.timedelta(hours=9)).date().isoformat()
+
+
+def extension_effect(api, cid: str, added: dict, until: dt.date) -> list[dict]:
+    """확장소재를 단 광고그룹의 클릭률이 정말 올랐나: 단 날 앞뒤 같은 길이(14 · 21 · 28일)를 비교.
+    그 사이 달지 않은 다른 큰 그룹의 변화(계절 · 수요)를 빼고, 순위가 크게 달라졌거나 우연일 수 있으면 그렇게 말함."""
+    def when(a):
+        return [dt.date.fromisoformat(d) for d in (a.get("days") or {}).values()]
+    out = []
+    for gid, a in added.items():
+        starts = [d for d in when(a) if EXT_EFFECT_DAYS <= (until - d).days <= 60]
+        if not starts:
+            continue
+        d0 = min(starts)
+        n = min(28, (until - d0).days // 7 * 7)
+        b0, b1, a0, a1 = d0 - dt.timedelta(days=n), d0 - dt.timedelta(days=1), d0 + dt.timedelta(days=1), d0 + dt.timedelta(days=n)
+        ctrl = [g for g, x in added.items() if g != gid and not any(b0 <= d <= a1 for d in when(x))]
+        bef, aft = (api.stats(cid, [gid, *ctrl], x.isoformat(), y.isoformat()) for x, y in ((b0, b1), (a0, a1)))
+
+        def tot(st, ids):
+            return tuple(sum(to_num((st.get(i) or {}).get(f)) for i in ids) for f in ("impCnt", "clkCnt"))
+        (i0, c0), (i1, c1), (oi0, oc0), (oi1, oc1) = tot(bef, [gid]), tot(aft, [gid]), tot(bef, ctrl), tot(aft, ctrl)
+        r0, r1 = (to_num((st.get(gid) or {}).get("avgRnk")) for st in (bef, aft))
+        if not i0 or not i1:
+            continue
+        row = {"adgroup": a["name"], "adgroupId": gid, "kinds": sorted(k for k, d in a["days"].items() if b0 <= dt.date.fromisoformat(d) <= a1),
+               "since": d0.isoformat(), "days": n, "ctrBefore": round(c0 / i0, 4), "ctrAfter": round(c1 / i1, 4), "rankBefore": round(r0, 1), "rankAfter": round(r1, 1)}
+        if min(c0, c1) < 10:
+            row["verdict"] = "few"
+        elif r0 and r1 and abs(r1 - r0) > EXT_EFFECT_RANK:
+            row["verdict"] = "rank"
+        else:
+            diff, var = math.log((c1 / i1) / (c0 / i0)), 1 / c0 + 1 / c1
+            if min(oc0, oc1) >= 30:
+                diff -= math.log((oc1 / oi1) / (oc0 / oi0))
+                var += 1 / oc0 + 1 / oc1
+                row["adjusted"] = True
+            row["lift"] = round(math.exp(diff) - 1, 3)
+            z = diff / math.sqrt(var)
+            row["verdict"] = "up" if z >= 1.96 else "down" if z <= -1.96 else "unclear"
+        out.append(row)
+    return out
+
+
 def extension_audit(api, cid: str, items: list[Item], info: dict | None = None) -> list[dict]:
     """확장소재(이미지 · 서브링크 · 가격 · 홍보문구 · 전화 등)가 없거나 1종뿐인 큰 광고그룹.
     확장소재를 붙이면 광고가 크게 보여 같은 순위에서도 클릭률이 오르고, 품질지수가 올라 클릭 단가가 내려감.
-    info 를 주면 noPromo(홍보문구가 빠진 그룹 이름, 광고비 큰 순) · profile(종류별 개수)을 담아 줌."""
+    info 를 주면 noPromo(홍보문구가 빠진 그룹 이름, 광고비 큰 순) · added(종류마다 단 날) · profile(종류별 개수)을 담아 줌."""
     total = sum(it.cost for it in items) or 1
     by: dict[str, list] = {}
     for it in items:
@@ -953,6 +1008,8 @@ def extension_audit(api, cid: str, items: list[Item], info: dict | None = None) 
     none, thin = [], []
     no_promo: list[str] = []
     missing: dict[str, list[str]] = {}
+    added: dict[str, dict] = {}
+    dated = [0, 0]
     seen: dict[str, int] = {}
     for gid, name, cost in big:
         try:
@@ -966,14 +1023,27 @@ def extension_audit(api, cid: str, items: list[Item], info: dict | None = None) 
             seen[k] = seen.get(k, 0) + 1
         if not kinds & {"DESCRIPTION", "PROMOTION"}:   # 파워링크 홍보문구 = DESCRIPTION, 쇼핑검색 = PROMOTION.      # 홍보문구 초안(AI)은 이미 홍보문구가 있는 그룹엔 만들지 않음 (홈페이지가 매주 헛시도하지 않게)
             no_promo.append(name)
+        # 글자로 된 확장소재를 언제 달았는지 (등록 전후 클릭률 비교용). 끈 것 · 반려된 것은 뺌
+        days: dict[str, str] = {}
+        for e in exts:
+            if not isinstance(e, dict):
+                continue
+            day = _kst_day(e.get("regTm"))
+            dated[0] += bool(day)
+            dated[1] += 1
+            k = EXT_TEXT_KINDS.get(str(e.get("type", "")).upper())
+            if k and day and not e.get("userLock") and not review_block(e) and str(e.get("status", "")).upper() != "DELETED":
+                days[k] = min(day, days.get(k, day))
+        added[gid] = {"name": name, "days": days}
         lack = (["promo"] if not kinds & {"DESCRIPTION", "PROMOTION"} else []) + [f for t, f in (("HEADLINE", "titles"), ("DESCRIPTION_EXTRA", "extras")) if t not in kinds]
         if lack:
             missing[name] = lack
     out = []
     if info is not None:
         info["noPromo"] = no_promo
+        info["added"] = added
         info["missing"] = missing       # {그룹 이름: 빠진 종류} (광고비 큰 순), AI 초안을 쓸 대상
-        info["profile"] = f"큰 광고그룹 {len(big)}곳 · 홍보문구 없는 곳 {len(no_promo)}곳 · " + " · ".join(f"{k} {n}" for k, n in sorted(seen.items(), key=lambda t: -t[1]))
+        info["profile"] = f"큰 광고그룹 {len(big)}곳 · 등록일 읽음 {dated[0]}/{dated[1]} · 홍보문구 없는 곳 {len(no_promo)}곳 · " + " · ".join(f"{k} {n}" for k, n in sorted(seen.items(), key=lambda t: -t[1]))
     if none:
         out.append({"type": "structure", "title": f"확장소재가 하나도 없는 광고그룹 {len(none)}개",
                     "detail": "광고비가 큰 그룹인데 이미지 · 서브링크 · 가격 · 홍보문구 같은 확장소재가 없습니다. 붙이면 광고가 크게 보여 "
