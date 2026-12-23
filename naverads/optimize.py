@@ -952,6 +952,7 @@ def extension_audit(api, cid: str, items: list[Item], info: dict | None = None) 
     big = sorted(((gid, n, c) for gid, (n, c) in by.items() if c / total >= EXT_MIN_SHARE), key=lambda x: -x[2])[:EXT_CHECK_GROUPS]
     none, thin = [], []
     no_promo: list[str] = []
+    missing: dict[str, list[str]] = {}
     seen: dict[str, int] = {}
     for gid, name, cost in big:
         try:
@@ -965,9 +966,13 @@ def extension_audit(api, cid: str, items: list[Item], info: dict | None = None) 
             seen[k] = seen.get(k, 0) + 1
         if not kinds & {"DESCRIPTION", "PROMOTION"}:   # 파워링크 홍보문구 = DESCRIPTION, 쇼핑검색 = PROMOTION.      # 홍보문구 초안(AI)은 이미 홍보문구가 있는 그룹엔 만들지 않음 (홈페이지가 매주 헛시도하지 않게)
             no_promo.append(name)
+        lack = (["promo"] if not kinds & {"DESCRIPTION", "PROMOTION"} else []) + [f for t, f in (("HEADLINE", "titles"), ("DESCRIPTION_EXTRA", "extras")) if t not in kinds]
+        if lack:
+            missing[name] = lack
     out = []
     if info is not None:
         info["noPromo"] = no_promo
+        info["missing"] = missing       # {그룹 이름: 빠진 종류} (광고비 큰 순), AI 초안을 쓸 대상
         info["profile"] = f"큰 광고그룹 {len(big)}곳 · 홍보문구 없는 곳 {len(no_promo)}곳 · " + " · ".join(f"{k} {n}" for k, n in sorted(seen.items(), key=lambda t: -t[1]))
     if none:
         out.append({"type": "structure", "title": f"확장소재가 하나도 없는 광고그룹 {len(none)}개",

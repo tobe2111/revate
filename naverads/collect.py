@@ -736,10 +736,10 @@ def _extras(api, cid, s, result, daily, camp_name, group_names, product_items, t
     struct = review_audit(blocked or []) + struct      # 노출 자체가 안 되는 문제가 가장 급함
     struct += silent_audit(silent or [])
     struct += competition_alert(result["items"])
-    # 홍보문구가 빠진 큰 그룹 모두. 예전엔 확장소재가 0 · 1종류인 그룹만 봐서, 이미지 + 서브링크만 있는 그룹은 영영 빠졌음.
+    # 홍보문구 · 추가제목 · 추가설명 중 하나라도 빠진 큰 그룹 모두. 예전엔 확장소재가 0 · 1종류인 그룹만 봐서, 이미지 + 서브링크만 있는 그룹은 영영 빠졌음.
     # 문구를 읽을 수 있는 그룹만 고른 뒤 자르기 (파워링크가 아닌 그룹이 자리를 차지하지 않게)
     readable = {a.get("adgroup") for a in text_ads}
-    ext_groups = [g for g in ext_info.get("noPromo", []) if g in readable][:EXT_IDEA_GROUPS]
+    ext_groups = [g for g in ext_info.get("missing", {}) if g in readable][:EXT_IDEA_GROUPS]
     if use_ai and creative_ai and ext_groups:   # 홍보 문구(확장소재)도 확장 운영이 켜진 업체만
         def ext():
             brief = []
@@ -747,7 +747,7 @@ def _extras(api, cid, s, result, daily, camp_name, group_names, product_items, t
                 ad = next((a for a in text_ads if a.get("adgroup") == name), None)
                 kws = [it.name for it in result["items"] if it.level == "keyword" and it.adgroup == name][:8]
                 if ad:
-                    brief.append({"adgroup": name, "headline": ad.get("headline", ""), "description": ad.get("description", ""), "keywords": kws,
+                    brief.append({"adgroup": name, "headline": ad.get("headline", ""), "description": ad.get("description", ""), "keywords": kws, "missing": ext_info["missing"][name],
                                   **({"headlines": ad["headlines"][:15], "descriptions": ad.get("descriptions", [])[:4]} if ad.get("headlines") else {})})
             return extension_ideas(brief)
         ideas = soft("AI 확장소재 문구", ext) or []

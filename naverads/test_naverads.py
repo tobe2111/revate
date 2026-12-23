@@ -2640,6 +2640,7 @@ class NaverAuditTest(unittest.TestCase):
         info = {}
         out = extension_audit(api, "1", items, info)
         self.assertEqual(info["noPromo"], ["그룹A", "그룹B", "그룹C"])      # 이미지 · 서브링크 두 종류가 있어도 홍보문구가 없으면 대상
+        self.assertEqual(info["missing"]["그룹C"], ["promo", "titles", "extras"])
         self.assertIn("홍보문구 없는 곳 3곳", info["profile"])
         titles = " / ".join(x["title"] for x in out)
         self.assertIn("하나도 없는 광고그룹 1개", titles)          # 지운 것만 있으면 없는 것
@@ -2772,6 +2773,18 @@ class AiMarketingOpsTest(unittest.TestCase):
         with mock.patch.object(ai, "_ask_json", lambda *a, **k: data):
             got = ai.extension_ideas([{"adgroup": "침대", "headline": "h", "description": "d", "keywords": []}])
         self.assertEqual(got, [{"adgroup": "침대", "promo": ["원목 그대로"], "sublinks": ["신상품"]}])
+
+    def test_extension_ideas_only_what_is_missing(self):
+        import ai
+        from unittest import mock
+        g = {"adgroup": "침대", "promo": ["원목 그대로"], "titles": ["원목 침대", "퀸 원목 침대", "침대 · 원목", "50% 할인 침대"],
+             "extras": ["원목으로 만들어 침실에 두기 좋은 침대입니다.", "가" * 46], "sublinks": []}
+        brief = {"adgroup": "침대", "headline": "원목 침대", "description": "퀸 사이즈", "keywords": []}
+        with mock.patch.object(ai, "_ask_json", lambda *a, **k: {"groups": [g]}):
+            some = ai.extension_ideas([{**brief, "missing": ["titles", "extras"]}])
+            only = ai.extension_ideas([{**brief, "missing": ["promo"]}])
+        self.assertEqual(some, [{"adgroup": "침대", "promo": [], "sublinks": [], "titles": ["퀸 원목 침대"], "extras": ["원목으로 만들어 침실에 두기 좋은 침대입니다."]}])
+        self.assertEqual(only, [{"adgroup": "침대", "promo": ["원목 그대로"], "sublinks": []}])
 
     def test_rejected_promotion_counts_as_missing(self):
         # 반려된 홍보문구만 있는 그룹은 '홍보문구 없음': 새 초안을 만들 대상

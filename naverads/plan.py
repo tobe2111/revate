@@ -253,8 +253,8 @@ def build_plan(report: dict) -> list[dict]:
             "확장소재(전화 · 홍보문구 · 서브링크)가 붙으면 광고가 커져 클릭률이 오릅니다", "ext", "보통",
             extra={"apply": [{"op": "add_ext", "id": f"ext:{e['adgroupId']}", "label": f"'{e['adgroup'][:12]}' 홍보문구 등록"}
                              for e in ext if e.get("adgroupId") and e.get("promo")][:3],
-                   "steps": NAVER + "광고그룹 → 확장소재 탭 → 추가 → 홍보문구에 아래 초안을 넣기: "
-                            + " / ".join(f"{e['adgroup']}: {e['promo'][0]}" for e in ext if e.get("promo"))[:300]})
+                   "steps": NAVER + "광고그룹 → 확장소재 탭 → 추가 → 종류를 고르고 아래 초안을 넣기: "
+                            + " / ".join(f"{e['adgroup']} {n}: {e[f][0]}" for e in ext for f, n in (("promo", "홍보문구"), ("titles", "추가제목"), ("extras", "추가설명")) if e.get(f))[:300]})
 
     # 0) 비즈머니가 곧 바닥남, 광고가 멈추면 다른 할 일이 다 소용없으므로 맨 위
     bal = next((a for a in report.get("alerts") or [] if a.get("type") == "balance"), None)

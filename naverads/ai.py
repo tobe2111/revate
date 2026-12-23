@@ -573,20 +573,25 @@ def suggest_keywords(groups: list[dict], existing: set[str], business: str = "")
 # ───────── 3. 확장소재 문구 ─────────
 EXT_SYSTEM = """당신은 네이버 파워링크 확장소재 카피라이터입니다. 확장소재가 없거나 부족한 광고그룹마다,
 광고 문구에 있는 사실만으로 확장소재 초안을 씁니다. 없는 할인·무료배송·1위 같은 주장을 지어내지 않습니다.
-- 홍보문구: 공백 포함 14자 이하 3개 / 서브링크 이름: 6자 이하 3개 (예: 신상품, 베스트, 후기)
+- 홍보문구(promo): 공백 포함 14자 이하 3개 / 서브링크 이름(sublinks): 6자 이하 3개 (예: 신상품, 베스트, 후기)
+- 추가제목(titles): 공백 포함 15자 이하 3개. 주요 키워드 하나를 자연스럽게 넣고, 지금 제목과 같은 말을 되풀이하지 않습니다.
+- 추가설명(extras): 공백 포함 20자 이상 45자 이하 2개. 지금 설명에 없는 각도(용도 · 상황 · 고르는 이유)로 씁니다.
 - 과장·최상급 표현과 특수문자 남용을 피합니다 (네이버 검수 기준). 가운뎃점(·)과 이모지는 네이버가 받지 않으니 쓰지 않습니다."""
 # 네이버 확장소재가 받는 글자 (공식 답변: naver/searchad-apidoc 이슈 1353), 이 밖의 글자가 있으면 등록이 거절됨
 EXT_CHARS = re.compile(r"""[가-힣ㄱ-ㅎㅏ-ㅣA-Za-z0-9 ~!#$%&():;?=+,\-./"']+""")
 EXT_SCHEMA = {"type": "object", "properties": {"groups": {"type": "array", "items": {
     "type": "object", "properties": {"adgroup": {"type": "string"},
                                      "promo": {"type": "array", "items": {"type": "string"}},
+                                     "titles": {"type": "array", "items": {"type": "string"}},
+                                     "extras": {"type": "array", "items": {"type": "string"}},
                                      "sublinks": {"type": "array", "items": {"type": "string"}}},
-    "required": ["adgroup", "promo", "sublinks"], "additionalProperties": False}}},
+    "required": ["adgroup", "promo", "titles", "extras", "sublinks"], "additionalProperties": False}}},
     "required": ["groups"], "additionalProperties": False}
 
 
 def extension_ideas(groups: list[dict]) -> list[dict]:
-    """groups: [{adgroup, headline, description, keywords}] → [{adgroup, promo:[], sublinks:[]}] (글자 수 넘는 건 버림)"""
+    """groups: [{adgroup, headline, description, keywords}] → [{adgroup, promo:[], sublinks:[], titles?:[], extras?:[]}]
+    (글자 수 넘는 건 버림 · missing 을 주면 그 그룹에 빠진 종류만 · 지금 광고의 제목 · 설명과 같은 것은 버림)"""
     if not groups:
         return []
     data = _ask_json(EXT_SYSTEM, json.dumps(groups, ensure_ascii=False), EXT_SCHEMA)
@@ -597,14 +602,21 @@ def extension_ideas(groups: list[dict]) -> list[dict]:
             continue
         b = want[g["adgroup"]]
         facts = [b.get("headline", ""), b.get("description", ""), *b.get("headlines", []), *b.get("descriptions", [])]
-        promo = [p.strip() for p in g.get("promo", []) if EXT_CHARS.fullmatch(p.strip()) and len(p.strip()) <= 14]
-        subs = [p.strip() for p in g.get("sublinks", []) if EXT_CHARS.fullmatch(p.strip()) and len(p.strip()) <= 6]
-        n = len(promo) + len(subs)
-        promo, subs = ([p for p in xs if not made_up(p, facts, b.get("keywords"))] for xs in (promo, subs))
-        dropped += n - len(promo) - len(subs)
-        promo, subs = promo[:2], subs[:3]
-        if promo or subs:
-            out.append({"adgroup": g["adgroup"], "promo": promo, "sublinks": subs})
+        lack, now = b.get("missing"), {str(f or "").strip() for f in facts}
+        idea = {"adgroup": g["adgroup"]}
+        for field, top, keep in (("promo", 14, 2), ("sublinks", 6, 3), ("titles", 15, 2), ("extras", 45, 2)):
+            xs = [p.strip() for p in g.get(field) or [] if EXT_CHARS.fullmatch(p.strip()) and len(p.strip()) <= top]
+            ok = [p for p in xs if not made_up(p, facts, b.get("keywords"))]
+            dropped += len(xs) - len(ok)
+            if lack is not None and field != "sublinks" and field not in lack:
+                ok = []
+            if field in ("titles", "extras"):
+                ok = [p for p in ok if p not in now]
+                if not ok:
+                    continue
+            idea[field] = ok[:keep]
+        if any(idea.get(f) for f in ("promo", "sublinks", "titles", "extras")):
+            out.append(idea)
     _say_dropped("AI 홍보문구", dropped)
     return out
 
