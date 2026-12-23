@@ -138,8 +138,14 @@ def setup_plan(report: dict) -> dict:
         need = "매장형은 전화번호 · 위치(플레이스) · 홍보문구 · 서브링크를 기본으로 붙이세요."
     else:
         need = "파워링크 이미지 · 서브링크 · 가격링크 · 홍보문구를 2~3종 함께 쓰세요."
-    add("확장소재", "todo" if e else "ok", e[0]["title"] if e else "큰 광고그룹에 확장소재가 붙어 있습니다",
-        (e[0].get("detail", "") + " " + need).strip() if e else "", auto=bool(e), impact=4)
+    if not e and report.get("extPlaceOnly"):
+        add("확장소재", "info", "플레이스 광고는 확장소재보다 스마트플레이스 정보가 중요합니다",
+            "광고에 보이는 사진 · 메뉴 · 가격 · 예약 · 리뷰는 스마트플레이스에서 가져옵니다. 대표 사진과 메뉴 · 가격이 최신인지 먼저 확인하세요. "
+            "음식점은 인기메뉴 · 네이버주문, 미용실 · 네일샵은 뷰티스타일 확장소재를 더 붙일 수 있습니다 "
+            "(네이버 광고시스템 → 플레이스 → 광고그룹 → 확장소재).", impact=2)
+    else:
+        add("확장소재", "todo" if e else "ok", e[0]["title"] if e else "큰 광고그룹에 확장소재가 붙어 있습니다",
+            (e[0].get("detail", "") + " " + need).strip() if e else "", auto=bool(e), impact=4)
 
     # 4) 광고 문구
     a = _has(ins, "문구가 하나뿐", "덜 눌리는 문구")

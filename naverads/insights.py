@@ -169,9 +169,11 @@ BUYER_ROOTS = ("배송", "주차", "체험", "견적", "상담", "설치", "반�
 
 
 def negative_candidates(terms: list[dict], items: list[dict], group_names: dict[str, tuple[str, str]],
-                        s: Settings) -> list[dict]:
+                        s: Settings, by_result: bool = True) -> list[dict]:
     """제외 키워드 후보: ① 사려는 사람이 아닐 가능성이 큰 단어가 든 검색어
-    ② 성과가 나쁜(중단 검토·감액) 광고그룹에서 돈을 쓴 검색어 중 등록 키워드와 다른 것."""
+    ② 성과가 나쁜(중단 검토·감액) 광고그룹에서 돈을 쓴 검색어 중 등록 키워드와 다른 것.
+    by_result=False (클릭 효율로만 판단하는 계정)면 ②를 하지 않음: 이때의 '감액'은 안 팔린다는 뜻이 아니라 클릭이 비싸다는 뜻이라,
+    잘 눌린 검색어를 막게 됨 (12-23: 연남동 카페에 '연남카페' · '연남동케이크'를 막으라고 했음). 뜻이 다른 말은 AI 가 따로 찾음."""
     acc: dict[tuple[str, str], dict] = {}
     for t in terms:
         k = (t["adgroup"], t["term"])
@@ -214,7 +216,7 @@ def negative_candidates(terms: list[dict], items: list[dict], group_names: dict[
             # 잘 되는 그룹(광고비 절반 넘게가 증액·유지)에서는 자동으로 막지 않고 사람이 봄
             # 자동 등록(junk)은 '손해 쪽' 그룹에서만, 잘 되는 그룹 · 반반 · 표에 없는 그룹은 사람이 봄
             reason, kind = f"'{junk}'(이)가 들어간 검색어, 살 사람이 아닐 가능성이 큼", ("junk" if gid in bad_groups else "review")
-        elif gid in bad_groups and squashed not in keywords and a["clk"] >= 3 \
+        elif by_result and gid in bad_groups and squashed not in keywords and a["clk"] >= 3 \
                 and not any(k and k in squashed for k in good_kw):   # 잘 되는 키워드가 들어간 검색어는 막지 않음
             reason, kind = "성과가 나쁜 광고그룹에서 등록하지 않은 검색어로 클릭이 남 (검색어별 구매 수는 네이버가 주지 않아 사람이 확인)", "review"
         if reason:

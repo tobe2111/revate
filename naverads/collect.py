@@ -21,6 +21,7 @@ from optimize import (competition_alert, silent_audit, review_audit, review_bloc
 from tracking import assess
 from setup_plan import setup_plan
 
+PLACE_AD_TYPES = {"LOCAL_AD", "PLACE_AD", "ADVOOST_PLACE_AD"}      # 플레이스 광고 소재
 KEYWORD_CAMPAIGN_TYPES = {"WEB_SITE", "POWER_CONTENTS", "BRAND_SEARCH", "PLACE"}
 HISTORY_DAYS = 28         # 판정 기간 바로 앞 기간, '클릭 1번이 버는 돈'만 반쯤 믿고 보탬 (입찰가와 무관한 값이라)
 PERIOD_DAYS = 28          # 판정에 쓰는 기간. 시뮬레이션에서 14·21·28·42일 중 28일이 가장 안정적 (SIMULATION.md)
@@ -362,7 +363,7 @@ def _extras(api, cid, s, result, daily, camp_name, group_names, product_items, t
             campaigns: list[dict] | None = None, conv=None, camp_items=None, do_backtest: bool = False,
             today: dt.date | None = None, lag_info: dict | None = None, brand: str = "",
             blocked: list[dict] | None = None, silent: list[Item] | None = None, exp_groups: set[str] | None = None,
-            creative_ai: bool = True) -> dict:
+            creative_ai: bool = True, place_groups: set[str] | None = None) -> dict:
     """요일·시간대·기기 / 쇼핑 상품 / 광고 문구 / 제외 키워드. 하나가 실패해도 나머지는 계속."""
     profit_mode = result["mode"] == "profit"
     insights: list[dict] = []
@@ -560,7 +561,7 @@ def _extras(api, cid, s, result, daily, camp_name, group_names, product_items, t
         if not terms:
             diagnostics.append("검색어 보고서가 비었거나 형식을 읽지 못함")
         items = [it.to_dict() for it in result["items"]]
-        return negative_candidates(terms, items, group_names, s)
+        return negative_candidates(terms, items, group_names, s, by_result=result["mode"] != "efficiency")
     neg = soft("검색어 분석", negatives) or []
     # AI 가 검색어 '뜻'을 읽어 사려는 사람이 아닌 것(정보 탐색 · 다른 뜻)을 찾음, 정해진 단어 목록으로는 못 잡는 것.
     # 제외 키워드 후보에 '사람이 확인'(kind=ai)으로만 올리고 자동 등록하지 않음. 새 키워드 후보에서는 뺌.
@@ -728,8 +729,10 @@ def _extras(api, cid, s, result, daily, camp_name, group_names, product_items, t
     # 계정 구조 (중복 키워드 · 문구 하나뿐 · 예산 없음 · 너무 큰 광고그룹)
     struct = soft("계정 구조 점검", lambda: structure_audit(result["items"], text_ads, campaigns or [])) or []
     ext_info: dict = {}
-    struct += soft("확장소재 점검", lambda: extension_audit(api, cid, result["items"], ext_info)) or []
+    struct += soft("확장소재 점검", lambda: extension_audit(api, cid, result["items"], ext_info, place_groups or set())) or []
     out["extProfile"] = ext_info.get("profile", "")
+    if ext_info.get("placeOnly"):
+        out["extPlaceOnly"] = True
     from optimize import extension_effect
     eff = soft("확장소재 효과", lambda: extension_effect(api, cid, ext_info.get("added") or {}, until_date))
     if eff:
@@ -1280,6 +1283,7 @@ def build_report(api: NaverAds, client: dict, s: Settings, today: dt.date, *,
     text_ads: list[dict] = []
     landing_urls: list[str] = []
     exp_groups: set[str] = set()
+    place_groups: set[str] = set()       # 플레이스 광고그룹 (파워링크용 확장소재를 붙일 수 없음)
     device_groups: list[dict] = []       # 광고그룹마다 PC · 모바일 노출 설정 (입찰 비율 · 노출 매체)
     landing_group: list[tuple[str, str]] = []   # (페이지 주소, 광고그룹), 광고비 큰 페이지부터 점검하고, 그 그룹 키워드가 페이지에 있는지 봄
     ads_failed = False
@@ -1294,6 +1298,8 @@ def build_report(api: NaverAds, client: dict, s: Settings, today: dt.date, *,
                 continue
             gname = g.get("name", "")
             group_names[g["nccAdgroupId"]] = (camp_name[c["nccCampaignId"]], gname)
+            if c.get("campaignTp") == "PLACE":
+                place_groups.add(g["nccAdgroupId"])
             if keyword_type:
                 device_groups.append(device_setting(g, camp_name[c["nccCampaignId"]]))
             if g.get("useExpSearch") in (True, 1, "1") or g.get("aiAdsOptIn") in (True, 1, "1"):
@@ -1301,6 +1307,8 @@ def build_report(api: NaverAds, client: dict, s: Settings, today: dt.date, *,
             if kind == "daily":
                 try:
                     for a in api.ads(cid, g["nccAdgroupId"]):
+                        if str(a.get("type") or "").upper() in PLACE_AD_TYPES:
+                            place_groups.add(g["nccAdgroupId"])
                         kind_ = str(a.get("type") or "?") + ("" if _active(a) else "(꺼짐)") + ("(검수)" if review_block(a) else "")
                         lock = "·".join(n for n, o in (("캠페인", c), ("그룹", g), ("광고", a)) if o.get("userLock"))
                         kind_ += f"[{lock} 꺼 둠]" if lock else "" if str(a.get("status", "")).upper() in ("", "ELIGIBLE") else f"[{a.get('statusReason') or a.get('status')}]"
@@ -1538,7 +1546,7 @@ def build_report(api: NaverAds, client: dict, s: Settings, today: dt.date, *,
                         d(since), d(until), last_day, use_ai, diagnostics, campaigns=campaigns, conv=conv,
                         camp_items=camp_items, do_backtest=backtest_today, today=today, lag_info=lag_info,
                         brand=brand_name(client.get("name", "")), blocked=blocked, silent=silent, exp_groups=exp_groups,
-                        creative_ai=creative_ai)
+                        creative_ai=creative_ai, place_groups=place_groups)
         extra["adKinds"] = " · ".join(f"{k} {n}개" for k, n in sorted(ad_kinds.items(), key=lambda x: -x[1])) or "없음"
         if ad_shape:       # 문구 분석이 못 읽는 소재가 있음 (칸 이름만)
             extra["adShape"] = " / ".join(f"{k}: {v}" for k, v in ad_shape.items())[:3000]
