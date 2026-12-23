@@ -159,8 +159,8 @@ def build_plan(report: dict) -> list[dict]:
     if neg:
         cost = sum(n.get("cost") or 0 for n in neg)
         sure = [n for n in neg if n.get("kind") != "ai"]
-        add("neg:" + _sig(n["term"] for n in neg), "neg", f"제외 키워드 {len(neg)}개 등록: " + ", ".join(n["term"] for n in neg[:5]) + (" 등" if len(neg) > 5 else ""),
-            f"최근 {SEARCH_TERM_DAYS}일 이 검색어들로 {_won(cost)}이 나갔고 살 사람이 아닐 가능성이 큽니다"
+        add("neg:" + _sig(n["term"] for n in neg), "neg", (f"제외 키워드 {len(neg)}개 등록: " if sure else f"막을 검색어 후보 {len(neg)}개 확인: ") + ", ".join(n["term"] for n in neg[:5]) + (" 등" if len(neg) > 5 else ""),
+            f"최근 {SEARCH_TERM_DAYS}일 이 검색어들로 {_won(cost)}이 나갔고 살 사람이 아닐 " + ("가능성이 큽니다" if sure else "수 있습니다. 우리 손님이 찾을 말이 섞여 있으면 빼고 등록하세요")
             + (f" (AI 판단 {len(neg) - len(sure)}개는 사람이 확인)" if len(sure) < len(neg) else ""),
             "auto", "높음" if sure else "보통", save=cost / SEARCH_TERM_DAYS,
             extra={"terms": [n["term"] for n in neg[:20]]})

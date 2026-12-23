@@ -995,16 +995,20 @@ def extension_effect(api, cid: str, added: dict, until: dt.date) -> list[dict]:
     return out
 
 
-def extension_audit(api, cid: str, items: list[Item], info: dict | None = None) -> list[dict]:
+def extension_audit(api, cid: str, items: list[Item], info: dict | None = None, place_groups: set[str] = frozenset()) -> list[dict]:
     """확장소재(이미지 · 서브링크 · 가격 · 홍보문구 · 전화 등)가 없거나 1종뿐인 큰 광고그룹.
     확장소재를 붙이면 광고가 크게 보여 같은 순위에서도 클릭률이 오르고, 품질지수가 올라 클릭 단가가 내려감.
-    info 를 주면 noPromo(홍보문구가 빠진 그룹 이름, 광고비 큰 순) · added(종류마다 단 날) · profile(종류별 개수)을 담아 줌."""
+    info 를 주면 noPromo(홍보문구가 빠진 그룹 이름, 광고비 큰 순) · added(종류마다 단 날) · profile(종류별 개수)을 담아 줌.
+    플레이스 광고그룹(place_groups)은 파워링크용 확장소재를 붙일 수 없어(업종별 인기메뉴 · 뷰티스타일 등만) 보지 않음."""
     total = sum(it.cost for it in items) or 1
     by: dict[str, list] = {}
     for it in items:
         if it.adgroup_id and it.level in ("keyword", "adgroup"):
             by.setdefault(it.adgroup_id, [it.adgroup, 0.0])[1] += it.cost
     big = sorted(((gid, n, c) for gid, (n, c) in by.items() if c / total >= EXT_MIN_SHARE), key=lambda x: -x[2])[:EXT_CHECK_GROUPS]
+    if info is not None:
+        info["placeOnly"] = bool(big) and all(gid in place_groups for gid, _, _ in big)
+    big = [b for b in big if b[0] not in place_groups]
     none, thin = [], []
     no_promo: list[str] = []
     missing: dict[str, list[str]] = {}

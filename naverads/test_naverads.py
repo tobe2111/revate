@@ -1215,6 +1215,34 @@ class OptimizeTest(unittest.TestCase):
         self.assertEqual(got["침대 쿠션"]["kind"], "review")
         self.assertEqual(got["중고 침대 매입"]["kind"], "review")      # '중고'는 업체가 사는 말 → 자동 등록 대상(junk)이 아님
 
+    def test_cafe_is_not_told_to_block_its_own_customers(self):
+        """클릭 효율로만 판단하는 계정: '감액'은 클릭이 비싸다는 뜻일 뿐, 잘 눌린 검색어를 막으라고 하지 않음 (12-23 실제 고객)."""
+        from insights import negative_candidates
+        items = [{"name": "연남동디저트카페", "level": "keyword", "adgroup": "G", "adgroupId": "g", "verdict": "감액", "cost": 16000}]
+        terms = [{"adgroup": "g", "term": t, "imp": 100, "clk": 7, "cost": 800} for t in ("연남카페", "연남동케이크", "카페 알바 구인")]
+        names = {"g": ("C", "G")}
+        self.assertIn("연남카페", {x["term"] for x in negative_candidates(terms, items, names, Settings())})
+        got = {x["term"] for x in negative_candidates(terms, items, names, Settings(), by_result=False)}
+        self.assertFalse(got & {"연남카페", "연남동케이크"})
+        self.assertIn("카페 알바 구인", got)                              # 일자리 찾는 말은 그대로 후보
+        from plan import build_plan
+        ai = [{"term": "연남감성술집", "cost": 400, "kind": "ai"}]
+        self.assertIn("후보 1개 확인", build_plan({"negativeKeywords": ai})[0]["title"])
+        self.assertIn("1개 등록", build_plan({"negativeKeywords": [{**ai[0], "kind": "junk"}]})[0]["title"])
+
+    def test_place_groups_are_not_told_to_add_powerlink_extensions(self):
+        from types import SimpleNamespace
+        from optimize import extension_audit
+        from setup_plan import setup_plan
+        api = SimpleNamespace(ad_extensions=lambda c, g: [])
+        items = [Item(id=i, name=i, level="adgroup", adgroup=i, adgroup_id=i, cost=1000) for i in ("place", "power")]
+        info = {}
+        out = extension_audit(api, "1", items, info, {"place"})
+        self.assertIn("1개", out[0]["title"]); self.assertNotIn("place", out[0]["detail"]); self.assertFalse(info["placeOnly"])
+        self.assertEqual(extension_audit(api, "1", items[:1], info, {"place"}), []); self.assertTrue(info["placeOnly"])
+        row = next(x for x in setup_plan({"client": {"name": "가게"}, "insights": [], "extPlaceOnly": True})["items"] if x["area"] == "확장소재")
+        self.assertEqual(row["status"], "info"); self.assertIn("스마트플레이스", row["action"])
+
     def test_ab_tests_keep_loser_that_sells_more(self):
         from optimize import ab_tests
         win = {"adId": "nad-w", "adgroupId": "g1", "adgroup": "g", "campaign": "c", "headline": "자극적 제목",
