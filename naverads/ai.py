@@ -574,7 +574,9 @@ def suggest_keywords(groups: list[dict], existing: set[str], business: str = "")
 EXT_SYSTEM = """당신은 네이버 파워링크 확장소재 카피라이터입니다. 확장소재가 없거나 부족한 광고그룹마다,
 광고 문구에 있는 사실만으로 확장소재 초안을 씁니다. 없는 할인·무료배송·1위 같은 주장을 지어내지 않습니다.
 - 홍보문구: 공백 포함 14자 이하 3개 / 서브링크 이름: 6자 이하 3개 (예: 신상품, 베스트, 후기)
-- 과장·최상급 표현과 특수문자 남용을 피합니다 (네이버 검수 기준)."""
+- 과장·최상급 표현과 특수문자 남용을 피합니다 (네이버 검수 기준). 가운뎃점(·)과 이모지는 네이버가 받지 않으니 쓰지 않습니다."""
+# 네이버 확장소재가 받는 글자 (공식 답변: naver/searchad-apidoc 이슈 1353), 이 밖의 글자가 있으면 등록이 거절됨
+EXT_CHARS = re.compile(r"""[가-힣ㄱ-ㅎㅏ-ㅣA-Za-z0-9 ~!#$%&():;?=+,\-./"']+""")
 EXT_SCHEMA = {"type": "object", "properties": {"groups": {"type": "array", "items": {
     "type": "object", "properties": {"adgroup": {"type": "string"},
                                      "promo": {"type": "array", "items": {"type": "string"}},
@@ -595,8 +597,8 @@ def extension_ideas(groups: list[dict]) -> list[dict]:
             continue
         b = want[g["adgroup"]]
         facts = [b.get("headline", ""), b.get("description", ""), *b.get("headlines", []), *b.get("descriptions", [])]
-        promo = [p.strip() for p in g.get("promo", []) if 0 < len(p.strip()) <= 14]
-        subs = [p.strip() for p in g.get("sublinks", []) if 0 < len(p.strip()) <= 6]
+        promo = [p.strip() for p in g.get("promo", []) if EXT_CHARS.fullmatch(p.strip()) and len(p.strip()) <= 14]
+        subs = [p.strip() for p in g.get("sublinks", []) if EXT_CHARS.fullmatch(p.strip()) and len(p.strip()) <= 6]
         n = len(promo) + len(subs)
         promo, subs = ([p for p in xs if not made_up(p, facts, b.get("keywords"))] for xs in (promo, subs))
         dropped += n - len(promo) - len(subs)
