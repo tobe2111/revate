@@ -2860,20 +2860,27 @@ class AiMarketingOpsTest(unittest.TestCase):
         until = dt.date(2027, 1, 12)
         added = {"g": {"name": "침대", "days": {"홍보문구": "2026-12-24", "추가제목": "2026-12-24"}}, "c": {"name": "대조", "days": {}}}
 
-        def run(before, after, c0=(10000, 200), c1=(10000, 200), ranks=(4, 4), end=until):
+        def run(before, after, c1=(10000, 200), ranks=(4, 4), end=until, wobble=0, first="2026-01-01"):
             calls = []
 
             class Api:
                 def stats(self, cid, ids, a, b):
                     calls.append((a, b))
-                    first = len(calls) == 1
+                    if a < first:
+                        return {}
+                    late = a >= "2026-12-25"
                     row = lambda t, r=0: {"impCnt": t[0], "clkCnt": t[1], "avgRnk": r}
-                    return {"g": row(before if first else after, ranks[0 if first else 1]), "c": row(c0 if first else c1)}
+                    # 과거: wobble 만큼 2주마다 오르내림
+                    k = (dt.date(2026, 12, 25) - dt.date.fromisoformat(a)).days // 7 % 4 < 2
+                    g = after if late else before if a >= "2026-12-10" else (before[0], before[1] + (wobble if k else 0))
+                    return {"g": row(g, ranks[1 if late else 0]), "c": row(c1 if late else (10000, 200))}
             return extension_effect(Api(), "1", added, end), calls
         got, calls = run((10000, 150), (10000, 260))
-        self.assertEqual(calls, [("2026-12-10", "2026-12-23"), ("2026-12-25", "2027-01-07")])
+        self.assertEqual(calls[:2], [("2026-12-10", "2026-12-23"), ("2026-12-25", "2027-01-07")])
         self.assertEqual((got[0]["verdict"], got[0]["days"], got[0]["kinds"]), ("up", 14, ["추가제목", "홍보문구"]))
         self.assertEqual(run((10000, 150), (10000, 260), c1=(10000, 350))[0][0]["verdict"], "unclear")   # 다들 올랐으면 확장소재 덕이 아님
+        self.assertEqual(run((10000, 150), (10000, 260), wobble=120)[0][0]["verdict"], "unclear")        # 평소에도 그만큼 흔들리던 그룹
+        self.assertEqual(run((10000, 150), (10000, 260), first="2026-12-01")[0][0]["verdict"], "unclear")   # 과거를 모르면 단정하지 않음
         self.assertEqual(run((10000, 260), (10000, 150))[0][0]["verdict"], "down")
         self.assertEqual(run((10000, 150), (10000, 260), ranks=(5, 3))[0][0]["verdict"], "rank")
         self.assertEqual(run((300, 4), (300, 9))[0][0]["verdict"], "few")

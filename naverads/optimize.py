@@ -941,7 +941,12 @@ EXT_MIN_SHARE = 0.03      # 계정 광고비의 3% 이상 쓰는 그룹만
 
 
 EXT_TEXT_KINDS = {"DESCRIPTION": "홍보문구", "PROMOTION": "홍보문구", "HEADLINE": "추가제목", "DESCRIPTION_EXTRA": "추가설명"}
-EXT_EFFECT_DAYS = 14      # 등록한 다음 날부터 이만큼 지나야 잼 (길어지면 28일까지, 요일이 섞이지 않게 7일 단위)
+EXT_EFFECT_DAYS = 14      # 등록 앞뒤로 비교할 날 수. 늘리지 않음 (28일로 보면 그 사이 다른 변화가 섞여 헛판정이 더 많았음)
+# 실제 계정 14곳에서 아무것도 달지 않은 날을 단 날인 척 넣어 보니(12-23), 클릭 수만으로 따진 기준(1.96)은 헛판정이 26% (28일이면 43%).
+# 클릭률은 원래 주마다 크게 흔들림. 그 그룹 · 계정이 과거에 흔들린 폭(아래 8주)으로 나누고 2.5 를 넘을 때만 말하면 4.5%
+EXT_EFFECT_PAST = range(3, 11)   # 등록일보다 몇 주 앞을 볼지 (비교 기간과 겹치지 않게 3주 전부터)
+EXT_EFFECT_PAST_MIN = 5
+EXT_EFFECT_Z = 2.5
 EXT_EFFECT_RANK = 0.5     # 평균 순위가 이보다 많이 달라졌으면 확장소재 덕인지 말하지 않음
 
 
@@ -955,42 +960,58 @@ def _kst_day(iso) -> str:
 
 
 def extension_effect(api, cid: str, added: dict, until: dt.date) -> list[dict]:
-    """확장소재를 단 광고그룹의 클릭률이 정말 올랐나: 단 날 앞뒤 같은 길이(14 · 21 · 28일)를 비교.
-    그 사이 달지 않은 다른 큰 그룹의 변화(계절 · 수요)를 빼고, 순위가 크게 달라졌거나 우연일 수 있으면 그렇게 말함."""
+    """확장소재를 단 광고그룹의 클릭률이 정말 올랐나: 단 날 앞뒤 14일을 비교.
+    그 사이 달지 않은 다른 큰 그룹의 변화(계절 · 수요)를 빼고, 평소 흔들리는 폭보다 확실히 클 때만 올랐다 · 내렸다고 말함."""
     def when(a):
         return [dt.date.fromisoformat(d) for d in (a.get("days") or {}).values()]
-    out = []
-    for gid, a in added.items():
-        starts = [d for d in when(a) if EXT_EFFECT_DAYS <= (until - d).days <= 60]
-        if not starts:
-            continue
-        d0 = min(starts)
-        n = min(28, (until - d0).days // 7 * 7)
-        b0, b1, a0, a1 = d0 - dt.timedelta(days=n), d0 - dt.timedelta(days=1), d0 + dt.timedelta(days=1), d0 + dt.timedelta(days=n)
-        ctrl = [g for g, x in added.items() if g != gid and not any(b0 <= d <= a1 for d in when(x))]
-        bef, aft = (api.stats(cid, [gid, *ctrl], x.isoformat(), y.isoformat()) for x, y in ((b0, b1), (a0, a1)))
+    n, day = EXT_EFFECT_DAYS, lambda k: dt.timedelta(days=k)
+    memo: dict = {}
+
+    def stats(x, y):
+        if (x, y) not in memo:
+            memo[(x, y)] = api.stats(cid, list(added), x.isoformat(), y.isoformat())
+        return memo[(x, y)]
+
+    def compare(gid, d0):
+        """(앞뒤 숫자, 상태, 로그 차이, 표준오차). 상태가 ok 일 때만 뒤 둘이 있음."""
+        bef, aft = stats(d0 - day(n), d0 - day(1)), stats(d0 + day(1), d0 + day(n))
+        ctrl = [g for g, x in added.items() if g != gid and not any(d0 - day(n) <= d <= d0 + day(n) for d in when(x))]
 
         def tot(st, ids):
             return tuple(sum(to_num((st.get(i) or {}).get(f)) for i in ids) for f in ("impCnt", "clkCnt"))
         (i0, c0), (i1, c1), (oi0, oc0), (oi1, oc1) = tot(bef, [gid]), tot(aft, [gid]), tot(bef, ctrl), tot(aft, ctrl)
         r0, r1 = (to_num((st.get(gid) or {}).get("avgRnk")) for st in (bef, aft))
+        nums = (i0, c0, i1, c1, r0, r1)
+        if min(c0, c1) < 10 or not i0 or not i1:
+            return nums, "few", 0.0, 0.0
+        if r0 and r1 and abs(r1 - r0) > EXT_EFFECT_RANK:
+            return nums, "rank", 0.0, 0.0
+        diff, var = math.log((c1 / i1) / (c0 / i0)), 1 / c0 + 1 / c1
+        if min(oc0, oc1) >= 30:
+            diff -= math.log((oc1 / oi1) / (oc0 / oi0))
+            var += 1 / oc0 + 1 / oc1
+        return nums, "ok", diff, math.sqrt(var)
+
+    out = []
+    for gid, a in added.items():
+        starts = [d for d in when(a) if n <= (until - d).days <= 60]
+        if not starts:
+            continue
+        d0 = min(starts)
+        (i0, c0, i1, c1, r0, r1), state, diff, se = compare(gid, d0)
         if not i0 or not i1:
             continue
-        row = {"adgroup": a["name"], "adgroupId": gid, "kinds": sorted(k for k, d in a["days"].items() if b0 <= dt.date.fromisoformat(d) <= a1),
-               "since": d0.isoformat(), "days": n, "ctrBefore": round(c0 / i0, 4), "ctrAfter": round(c1 / i1, 4), "rankBefore": round(r0, 1), "rankAfter": round(r1, 1)}
-        if min(c0, c1) < 10:
-            row["verdict"] = "few"
-        elif r0 and r1 and abs(r1 - r0) > EXT_EFFECT_RANK:
-            row["verdict"] = "rank"
-        else:
-            diff, var = math.log((c1 / i1) / (c0 / i0)), 1 / c0 + 1 / c1
-            if min(oc0, oc1) >= 30:
-                diff -= math.log((oc1 / oi1) / (oc0 / oi0))
-                var += 1 / oc0 + 1 / oc1
-                row["adjusted"] = True
-            row["lift"] = round(math.exp(diff) - 1, 3)
-            z = diff / math.sqrt(var)
-            row["verdict"] = "up" if z >= 1.96 else "down" if z <= -1.96 else "unclear"
+        row = {"adgroup": a["name"], "adgroupId": gid, "since": d0.isoformat(), "days": n,
+               "kinds": sorted(k for k, d in a["days"].items() if d0 <= dt.date.fromisoformat(d) <= d0 + day(n)),
+               "ctrBefore": round(c0 / i0, 4), "ctrAfter": round(c1 / i1, 4), "rankBefore": round(r0, 1), "rankAfter": round(r1, 1), "verdict": state}
+        if state == "ok":
+            past = {g: [d / e for st, d, e in (compare(g, d0 - day(7 * w))[1:] for w in EXT_EFFECT_PAST) if st == "ok"] for g in added}
+            row["verdict"], row["lift"] = "unclear", round(math.exp(diff) - 1, 3)
+            if len(past[gid]) >= EXT_EFFECT_PAST_MIN:      # 평소 흔들림을 모르면 단정하지 않음
+                def spread(zs):
+                    return math.sqrt(sum(z * z for z in zs) / len(zs))
+                z = diff / se / max(1.0, spread(past[gid]), spread([z for zs in past.values() for z in zs]))
+                row["verdict"] = "up" if z >= EXT_EFFECT_Z else "down" if z <= -EXT_EFFECT_Z else "unclear"
         out.append(row)
     return out
 
