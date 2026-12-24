@@ -490,6 +490,10 @@ class AlertTest(unittest.TestCase):
         first = build_plan({"alerts": run(10, bizmoney=41), "setupPlan": {"items": [{"area": "전환 추적", "status": "todo", "title": "t", "impact": 5}]}})
         self.assertEqual((first[0]["kind"], first[0]["title"]), ("money", "비즈머니 충전, 잔액 41원"))
         self.assertEqual(build_plan({"alerts": [on]})[0]["kind"], "resume")
+        # 플레이스 · 블로그로 가는 광고: 붙일 수 없는 추적 코드를 할 일로 올리지 않음
+        sp = {"items": [{"area": "전환 추적", "status": "todo", "title": "t", "impact": 4}, {"area": "광고 문구", "status": "todo", "title": "u"}]}
+        self.assertEqual([x["title"] for x in build_plan({"setupPlan": sp, "tracking": {"status": "platform"}})], ["광고 문구, u"])
+        self.assertEqual(len(build_plan({"setupPlan": sp, "tracking": {"status": "missing"}})), 2)
 
     def test_stopped_account_is_not_a_weekday_problem(self):
         from setup_plan import dark_weekdays
