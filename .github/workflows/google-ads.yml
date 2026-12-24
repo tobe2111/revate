@@ -46,7 +46,7 @@ jobs:
           python-version: "3.12"
       - run: pip install --quiet -r naverads/requirements.txt
       - name: 테스트
-        run: python -m unittest googleads/test_googleads.py
+        run: python -m unittest googleads/test_googleads.py googleads/test_places.py
       - name: 실행
         env:
           # 구글 열쇠는 GitHub Secret 이 없으면 홈페이지 운영사 콘솔 '열쇠 칸'의 값을 받아 씁니다

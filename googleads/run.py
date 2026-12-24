@@ -42,6 +42,7 @@ from analyze_google import analyze, conversion_check              # noqa: E402
 from google_api import GoogleAds, GoogleAdsError, dashed, digits  # noqa: E402
 import demo as demo_data                                        # noqa: E402
 import effects                                                  # noqa: E402
+from places import NO_KEYWORD, add_places                         # noqa: E402
 from report import ai_comment, build_html, rule_comment         # noqa: E402
 
 PERIOD_DAYS = 28
@@ -224,6 +225,13 @@ def build(api: GoogleAds, cid: str, s: Settings, today: dt.date, brand_terms=Non
             rep["conversionSetup"] = conv
     except GoogleAdsError as e:
         summary(f"⚠️ 전환 설정을 읽지 못해 구매 추적 점검은 건너뜁니다 ({e.code})")
+    places = None
+    if any(c.get("channel") in NO_KEYWORD for c in rep["campaigns"]):
+        try:
+            places = api.places(cid, a, b)
+        except GoogleAdsError as e:
+            summary(f"⚠️ 광고가 나간 곳을 읽지 못해 건너뜁니다 ({e.code})")
+    add_places(rep, places, devices)
     if ads:
         add_copy(rep, ads, kws, terms, actions, today)
     if setup_due(setup, camps, today):
@@ -350,6 +358,7 @@ def probes(api: GoogleAds, cid: str, since: str, until: str) -> list[tuple[str, 
         ("캠페인 상태", lambda: api.campaign_status(cid)),
         ("날짜별 합계", lambda: api.daily(cid, since, until)),
         ("요일별 성과", lambda: api.weekdays(cid, since, until)),
+        ("나간 곳별 성과", lambda: api.places(cid, since, until)),
         ("기기별 성과", lambda: api.devices(cid, since, until)),
         ("광고 문구별 성과", lambda: api.ads(cid, since, until)),
         ("시간대별 성과", lambda: api.hours(cid, since, until)),
