@@ -126,7 +126,7 @@
 python googleads/run.py demo
 ```
 ```bash
-python -m unittest googleads/test_googleads.py
+python -m unittest googleads/test_googleads.py googleads/test_places.py
 ```
 
 ## 파일

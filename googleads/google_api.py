@@ -291,6 +291,21 @@ class GoogleAds:
             a["sales"] += num(m.get("conversionsValue"))
         return list(out.values())
 
+    def places(self, cid: str, since: str, until: str) -> list[dict]:
+        """캠페인 × 나간 곳(유튜브 · 디스커버 · Gmail · 제휴 앱 …) 성과. 키워드가 없는 캠페인을 읽는 데 씀."""
+        rows = self.search(cid, f"""
+            SELECT campaign.id, segments.ad_network_type, metrics.cost_micros, metrics.clicks, metrics.conversions
+            FROM campaign WHERE segments.date BETWEEN '{since}' AND '{until}' AND campaign.status != 'REMOVED'""")
+        out: dict[tuple, dict] = {}
+        for r in rows:
+            c, sg, m = r.get("campaign") or {}, r.get("segments") or {}, r.get("metrics") or {}
+            key = (str(c.get("id", "")), sg.get("adNetworkType", ""))
+            a = out.setdefault(key, {"campaignId": key[0], "network": key[1], "cost": 0.0, "clk": 0.0, "conv": 0.0})
+            a["cost"] += micros(m.get("costMicros"))
+            a["clk"] += num(m.get("clicks"))
+            a["conv"] += num(m.get("conversions"))
+        return list(out.values())
+
     def ads(self, cid: str, since: str, until: str) -> list[dict]:
         """광고그룹 × 광고 문구 성과 (안 팔리는 문구 끄기 제안용). 반응형 검색 광고는 첫 제목을 이름으로."""
         rows = self.search(cid, f"""
