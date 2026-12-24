@@ -813,6 +813,35 @@ class InsightsTest(unittest.TestCase):
     def test_parse_search_terms_rejects_garbage(self):
         self.assertEqual(parse_search_terms([["x"], ["grp-1", "검색어", "1", "2"]]), [])
 
+    def test_search_terms_read_the_same_column_for_every_row(self):
+        """확장 검색(종류 1)이고 노출이 50번 넘는 줄을 '클릭 1번 · 노출 수만큼의 비용'으로 읽던 것."""
+        row = lambda term, kind, imp, clk, cost: ["20261223", "1", "cmp-1", "grp-1", term, "27758", "M", str(kind), str(imp), str(clk), str(cost), "120", "0"]
+        rows = [row("연남카페", 1, 60, 0, 0), row("연남동케이크", 1, 75, 3, 900), row("연남동카페", 0, 40, 1, 187), row("1004", 1, 80, 0, 0), row("작은말", 1, 0, 0, 0)]
+        self.assertEqual([(t["term"], t["imp"], t["clk"], t["cost"]) for t in parse_search_terms(rows)],
+                         [("연남카페", 60, 0, 0), ("연남동케이크", 75, 3, 900), ("연남동카페", 40, 1, 187), ("1004", 80, 0, 0)])
+        self.assertEqual(parse_search_terms([row("한줄", 1, 60, 3, 900)])[0]["imp"], 60)
+
+    def test_old_korean_page_and_franchise_site(self):
+        import collect
+        from tracking import check_page, place_only
+        import io
+        html = "<html><title>::::부동산태인 경매가맹점 홈페이지::::</title><body>" + "경매 상담 " * 2000 + "</body></html>"
+        class R(io.BytesIO):
+            status = 200
+            headers = {"Content-Type": "text/html; charset=EUC-KR"}
+        p = check_page("https://a.example.com/home/", lambda req, timeout=0: R(html.encode("euc-kr")), keywords=["경매 상담"])
+        self.assertEqual(p["title"], "부동산태인 경매가맹점 홈페이지"); self.assertTrue(p["keywordMatch"])
+        self.assertEqual(place_only()["status"], "platform")
+        seen = {}
+        def fake(terms, kws, brand="", site=""):
+            seen["site"] = site
+            return {}
+        page = {"status": "missing", "summary": "", "pages": [{"url": "https://a.example.com/", "title": p["title"]}]}
+        with mock.patch.object(collect, "classify_search_terms", fake), mock.patch.object(collect, "assess", lambda *a, **k: page):
+            rep = build_report(FakeAPI(), {"id": "1", "name": "샵"}, Settings(margin=25), dt.date(2026, 11, 30), use_ai=True)
+        self.assertEqual(seen["site"], "부동산태인 경매가맹점 홈페이지")      # AI 가 '태인'을 남의 회사로 보지 않게
+        self.assertEqual(rep["tracking"]["status"], "missing")
+
     def test_low_ctr_ad(self):
         self.assertEqual([a["adId"] for a in self.rep["adCopy"]], ["nad-a2"])
         self.assertEqual(self.rep["adCopy"][0]["suggestions"], [])     # AI 키 없음 → 제안 없음

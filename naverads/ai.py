@@ -396,6 +396,7 @@ INTENT_SYSTEM = """당신은 네이버 검색광고를 운영하는 한국 퍼�
 - unrelated: 광고주 상품과 다른 뜻 (동음이의어, 다른 업종, 회사 채용·주가 등)
 음식점 · 카페 · 미용실처럼 손님이 찾아가는 가게라면, 가까운 지역명 + 맛집 · 카페 · 후기 · 리뷰 · 추천은 갈 곳을 고르는 손님이니 buy 입니다.
 같은 지역에서 함께 비교할 만한 가게나 메뉴를 찾는 말도 buy 로 둡니다. 특정한 다른 가게 이름을 찾는 말만 unrelated 입니다.
+광고가 연결되는 페이지 제목에 다른 사이트 · 본사 · 가맹 브랜드 이름이 있으면 광고주는 그곳의 가맹점 · 입점 업체입니다. 그 이름을 찾는 말은 buy 입니다.
 확실하지 않으면 buy 로 둡니다, 잘못 막으면 손님을 잃기 때문입니다. why 는 15자 이내 한국어."""
 
 INTENT_SCHEMA = {
@@ -460,12 +461,13 @@ def cache_save() -> None:
             pass
 
 
-def classify_search_terms(terms: list[str], keywords: list[str], business: str = "") -> dict[str, dict]:
+def classify_search_terms(terms: list[str], keywords: list[str], business: str = "", site: str = "") -> dict[str, dict]:
     """{검색어: {intent, why}}, info · unrelated 만 돌려줌 (사람이 보고 제외 키워드로 막을지 정하는 후보).
     키가 없거나 실패하면 {}. 받은 목록에 없는 검색어는 버림."""
     terms = [t for t in dict.fromkeys(terms) if t][:INTENT_MAX_TERMS]
     # "term2": 분류 기준을 바꾸면 이름도 바꿈, 30일 보관해 둔 예전 답이 그대로 나오지 않게
-    known = {t: cache_get("term2", business, t) for t in terms}
+    who = f"{business}|{site}" if site else business
+    known = {t: cache_get("term2", who, t) for t in terms}
     out = {t: v for t, v in known.items() if isinstance(v, dict)}
     terms = [t for t, v in known.items() if v is None]   # 전에 물어본 검색어는 다시 묻지 않음
     if not terms or not ai_ready():
@@ -474,7 +476,7 @@ def classify_search_terms(terms: list[str], keywords: list[str], business: str =
         import anthropic  # noqa: F401  (설치 안 돼 있으면 AI 없이)
     except ImportError:
         return {}
-    brief = {"광고주": business, "광고주가 산 키워드(예)": keywords[:40], "검색어": terms}
+    brief = {"광고주": business, **({"광고가 연결되는 페이지 제목": site} if site else {}), "광고주가 산 키워드(예)": keywords[:40], "검색어": terms}
     try:
         resp = client().beta.messages.create(
             model=MODEL, max_tokens=4000, system=INTENT_SYSTEM,
@@ -491,7 +493,7 @@ def classify_search_terms(terms: list[str], keywords: list[str], business: str =
     allowed = set(terms)
     got = {x["term"]: x for x in data.get("terms", []) if x.get("term") in allowed}
     # 사려는 검색어(buy)도 '문제 없음(0)'으로 보관해 다음 날 다시 묻지 않음
-    cache_put("term2", business, {t: ({"intent": x["intent"], "why": str(x.get("why", ""))[:30]}
+    cache_put("term2", who, {t: ({"intent": x["intent"], "why": str(x.get("why", ""))[:30]}
                                      if x.get("intent") in ("info", "unrelated") else 0) for t, x in got.items()})
     return out | {t: {"intent": x["intent"], "why": str(x.get("why", ""))[:30]}
                   for t, x in got.items() if x.get("intent") in ("info", "unrelated")}

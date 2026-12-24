@@ -82,6 +82,28 @@ def page_text(html: str) -> str:
     return re.sub(r"\s+", "", t).lower()
 
 
+def decode_page(raw: bytes, content_type: str = "") -> str:
+    """오래된 한국 홈페이지는 EUC-KR 이라 그대로 읽으면 글자가 깨져 '키워드 내용이 페이지에 없음'으로 잘못 나옴."""
+    import re
+    m = re.search(r"charset=[\"']?([\w-]+)", str(content_type), re.I) or re.search(r"charset=[\"']?([\w-]+)", raw[:4000].decode("ascii", "ignore"), re.I)
+    enc = "cp949" if m and m.group(1).lower() in ("euc-kr", "euckr", "ks_c_5601-1987", "cp949", "ms949") else "utf-8"
+    return raw.decode(enc, "replace")
+
+
+def page_title(html: str) -> str:
+    import html as _h
+    import re
+    m = re.search(r"(?is)<title[^>]*>(.*?)</title>", html)
+    return re.sub(r"\s+", " ", _h.unescape(m.group(1))).strip(" :|-")[:80] if m else ""
+
+
+def place_only() -> dict:
+    """플레이스 광고만 하는 계정: 광고에 주소 칸이 없어 '페이지를 못 찾음'으로 나오던 것."""
+    return {"status": "platform", "pages": [], "landing": {"checked": 0, "noContact": 0, "noTel": 0, "offTopic": 0},
+            "summary": "광고가 네이버 플레이스로 바로 연결됩니다. 네이버 화면이라 추적 코드를 붙일 수 없어, 클릭 효율로만 판단합니다. "
+                       "전화 · 예약은 스마트플레이스 통계와 네이버 예약 · 톡톡으로 확인하세요."}
+
+
 def check_page(url: str, opener=None, timeout: int = 15, keywords: list[str] | None = None) -> dict:
     host = urllib.parse.urlparse(url).netloc.lower()
     res = {"url": url, "https": url.startswith("https://"), "smartstore": host.endswith(AUTO_HOSTS),
@@ -98,7 +120,7 @@ def check_page(url: str, opener=None, timeout: int = 15, keywords: list[str] | N
     try:
         with (opener or urllib.request.urlopen)(req, timeout=timeout) as r:
             res["status"] = getattr(r, "status", 200) or 200
-            html = r.read(1_500_000).decode("utf-8", "replace")
+            html = decode_page(r.read(1_500_000), (getattr(r, "headers", None) or {}).get("Content-Type") or "")
     except urllib.error.HTTPError as e:
         res["status"] = e.code
         html = ""
@@ -113,6 +135,8 @@ def check_page(url: str, opener=None, timeout: int = 15, keywords: list[str] | N
     res["mobile"] = 'name="viewport"' in low or "name='viewport'" in low or "name=viewport" in low
     if res["status"] >= 400:
         res["notes"].append(f"오류 페이지 (응답 {res['status']}), 광고비만 나가고 손님이 못 들어옵니다")
+    if page_title(html) and res["status"] < 400 and not platform_of(url):
+        res["title"] = page_title(html)
     if platform_of(url):                    # 화면을 고칠 수 없는 곳: 열리는지만 봄
         res["platform"] = platform_of(url)
         res["ok"] = bool(res["status"]) and res["status"] < 400
