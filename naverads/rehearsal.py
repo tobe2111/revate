@@ -40,7 +40,11 @@ def main() -> int:
         print("리허설 건너뜀: 홈페이지 연동 설정이 없음 (포크에서 온 PR 은 비밀 값을 못 씀)")
         return 0
     dash = Dashboard(url, token)
-    configs = (dash.call("GET", "/ads/api/configs") or {}).get("clients", {})
+    res0 = dash.call("GET", "/ads/api/configs") or {}
+    configs = res0.get("clients", {})
+    lr = res0.get("learning") or {}
+    print(f"업체 간 학습: 기록 {lr.get('recorded', '?')}개 · 채점 {lr.get('basis')} · 반영 "
+          f"{ {k: v for k, v in lr.items() if k not in ('basis', 'recorded') and v} or '아직 없음' }")
     web, note = dashboard_accounts()
     accounts = load_accounts(make=NaverAds, extra=web)
     clients = [{k: c[k] for k in ("id", "name", "loginId")} for c in accounts.clients]

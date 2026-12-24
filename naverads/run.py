@@ -219,15 +219,23 @@ def apply_learning(configs: dict, learning: dict | None) -> str:
     """그림자 운영 채점(모든 업체)으로 홈페이지가 계산한 조정값을 이번 실행의 판단 기준(tuning)에 더함, 저장하지 않음."""
     if not isinstance(learning, dict):
         return ""
+    import analyze
     up, down = float(learning.get("upAdj") or 0), float(learning.get("downAdj") or 0)
+    got = []
+    if learning.get("effDownStrict"):         # 매출 모르는 계정의 '감액'이 자주 틀림 → 클릭 30번부터만, 묶어서 판단하지 않음
+        analyze.EFF_DOWN_MIN_CLICKS, analyze.EFF_GROUP_POOL = 0, 0
+        got.append("효율 감액 엄격하게")
+    if learning.get("effUpOff"):              # '증액'이 자주 틀림 → 쉼
+        analyze.EFF_UP = False
+        got.append("효율 증액 쉼")
     if not (up or down):
-        return ""
+        return " · ".join(got)
     for conf in configs.values():
         t = dict(conf.get("tuning") or {}) if isinstance(conf.get("tuning"), dict) else {}
         t["upRatio"] = round(min(2.0, max(1.05, float(t.get("upRatio") or 1.3) + up)), 3)
         t["downRatio"] = round(min(0.95, max(0.4, float(t.get("downRatio") or 0.7) + down)), 3)
         conf["tuning"] = t
-    return f"증액 문턱 {up:+.2f} · 감액 문턱 {down:+.2f}"
+    return " · ".join([f"증액 문턱 {up:+.2f} · 감액 문턱 {down:+.2f}", *got])
 
 
 def is_managed(conf: dict) -> bool:
@@ -304,15 +312,16 @@ def main() -> None:
         mine = {c["id"] for c in pick_shard(clients, *shard_of(os.environ))}   # 기준값 조정도 내 묶음 고객만 (겹쳐 쓰지 않게)
         if mode == "send":     # 시험 실행이 다음 날 자동 운영 기준값을 바꾸지 않게
             acts = auto_tune(dash, {k: v for k, v in configs.items() if k in mine}, today, all_configs=configs)
-        # 업체 간 학습 조정은 기준값 저장(auto_tune) 뒤에 이번 실행에만 더함, 먼저 더하면 저장돼 매일 쌓였음
-        learned = apply_learning(configs, res.get("learning"))
-        if learned:
-            log(f"업체 간 학습 반영: {learned}")
         else:                  # 시험은 조치 기록만 읽음 (주간 보고 미리보기용)
             try:
                 acts = dash.actions((today - dt.timedelta(days=120)).isoformat())
             except Exception:  # noqa: BLE001
                 acts = []
+        # 업체 간 학습 조정은 기준값 저장(auto_tune) 뒤에 이번 실행에만 더함, 먼저 더하면 저장돼 매일 쌓였음
+        learned = apply_learning(configs, res.get("learning"))
+        lb = (res.get("learning") or {}).get("basis") or {}
+        log(f"업체 간 학습: 기록 {int((res.get('learning') or {}).get('recorded') or 0)}개 · 채점 "
+            + (" · ".join(f"{k} {int(v or 0)}" for k, v in lb.items()) or "없음") + f" · 반영: {learned or '아직 없음 (종류마다 채점 20개부터)'}")
 
     total_targets = len(targets)          # 묶음으로 나누기 전 전체, 0곳이면 경고 (예전엔 '할 일 없음'으로 조용히 끝남)
     only = {x.strip() for x in os.environ.get("ONLY", "").split(",") if x.strip()}
