@@ -83,6 +83,7 @@ def build_plan(report: dict) -> list[dict]:
     tot = report.get("totals") or {}
     acct_cpc = (tot.get("cost") or 0) / tot["clk"] if tot.get("clk") else 0
     profit_mode = mode == "profit"
+    known = profit_mode and st.get("marginConfirmed") is not False       # 마진율을 받지 않았으면 임시 마진으로 낸 '남은 돈'을 말하지 않음
     out: list[dict] = []
 
     def add(pid, kind, title, why, how, conf, save=0.0, gain=0.0, clicks=0.0, extra=None):
@@ -120,10 +121,10 @@ def build_plan(report: dict) -> list[dict]:
             frac = (sb / bid - 1) if bid and sb > bid else step
             to = f" {bid:,}원 → {sb:,}원" if bid and sb > bid else f" {round(step * 100)}% 올리기"
             add(f"up:{it.get('id')}", "up", f"'{name}' ({grp}) 입찰가{to}",
-                (f"{days}일 남은 돈 {_won(it.get('profit') or 0)} · " if profit_mode else "") + f"클릭 {clk:,}번"
+                (f"{days}일 남은 돈 {_won(it.get('profit') or 0)} · " if known else f"{days}일 광고비 {_won(cost)} · 매출 {_won(it.get('sales') or 0)} · " if profit_mode else "") + f"클릭 {clk:,}번"
                 + (f", {it['note']}" if it.get("note") else ""),
                 "auto", conf, clicks=clk / days * frac,
-                gain=(it.get("profit") or 0) / days * frac * 0.5 if profit_mode and (it.get("profit") or 0) > 0 else 0,
+                gain=(it.get("profit") or 0) / days * frac * 0.5 if known and (it.get("profit") or 0) > 0 else 0,
                 extra={"where": where, "steps": NAVER + where + f" → 입찰가를{to.replace(' → ', '에서 ').rstrip()}{'으로' if '→' in to else ''} 바꾸기"})
 
     # 1-1) 업체명 키워드가 1~2위 밖, 내 이름을 검색한 손님을 경쟁사에 뺏길 수 있음 (싸고 사려는 손님이라 위로)

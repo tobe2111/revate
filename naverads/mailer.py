@@ -54,7 +54,9 @@ def headline(report: dict) -> str:
     n = min(5, sum(1 for x in plan if max(x.get("saveDay") or 0, x.get("gainDay") or 0) > 0))  # 대시보드 맨 위 줄과 같은 셈
     m = plan_month(report)
     if n and m >= 10_000:
-        verb = "효과가 납니다" if _no_margin(report) or mode in ("efficiency", "leads") else "더 남습니다"
+        if _no_margin(report):      # 광고비를 덜 쓰는 만큼 매출도 줄 수 있음, 마진율을 모르면 '이득'이라 하지 않음
+            return f"{got}. 할 일 {n}개만 하면 한 달 광고비를 약 {_man(m)} 줄일 수 있습니다."
+        verb = "효과가 납니다" if mode in ("efficiency", "leads") else "더 남습니다"
         return f"{got}. 할 일 {n}개만 하면 한 달 약 {_man(m)} {verb}."
     if plan:
         n = len(plan)
@@ -67,7 +69,7 @@ def subject_line(report: dict, name: str, day, weekly: bool = False) -> str:
     alerts = report.get("alerts") or []
     kind = "주간 광고 리포트" if weekly else "광고 리포트"
     m = plan_month(report)
-    tail = f" · 할 일 하면 한 달 +{_man(m)}" if m >= 10_000 else ""
+    tail = "" if m < 10_000 else f" · 한 달 광고비 약 {_man(m)} 줄이기" if _no_margin(report) else f" · 할 일 하면 한 달 +{_man(m)}"
     return f"[{kind}{' ⚠️ 확인 필요' if alerts else ''}] {name} 님 · {day:%m월 %d일}{tail}"
 
 

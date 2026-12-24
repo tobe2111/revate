@@ -1089,6 +1089,8 @@ def _items(report: dict):
     for d in report["items"]:
         it = Item(id=d["id"], name=d["name"], level=d["level"], campaign=d["campaign"])
         it.cost, it.verdict = d["cost"], d["verdict"]
+        if d.get("marginHeld"):
+            it.extra["marginHeld"] = True
         out.append(it)
     return out
 

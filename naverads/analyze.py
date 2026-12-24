@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import math
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 VERDICT_ACTION = {
     "증액": "입찰가·예산 +20% 올리기",
@@ -179,7 +179,7 @@ class Item:
             "rank": round(self.rank, 1), "bid": round(self.bid),
             "campaignId": self.campaign_id, "adgroupId": self.adgroup_id, "useGroupBid": self.use_group_bid,
             "suggestedBid": round(self.suggested_bid),
-            **{k: self.extra[k] for k in ("rawRoas", "qi", "maxCpc", "experiment", "intent", "leads", "cpl", "untracked", "brand", "reach", "soldKeep") if self.extra.get(k) is not None},
+            **{k: self.extra[k] for k in ("rawRoas", "qi", "maxCpc", "experiment", "intent", "leads", "cpl", "untracked", "brand", "reach", "soldKeep", "marginHeld") if self.extra.get(k) is not None},
             "verdict": self.verdict, "action": self.action, "note": self.note,
         }
 
@@ -246,6 +246,41 @@ def judge(item: Item, s: Settings) -> str:
         return "감액"
     # 매출은 나는데 손익분기 아래, 손익분기는 마진율로 정해지므로, 마진율을 고객에게 받기 전에는 끄라고 하지 않음
     return "중단 검토" if enough and s.margin_confirmed else "감액"
+
+
+MARGIN_LOW, MARGIN_HIGH = 15.0, 60.0      # 마진율을 모를 때 빠듯하게 · 후하게 잡아 보는 값 (구글 · 메타와 같은 기준)
+
+
+def margin_guess(s: Settings, mode: str) -> bool:
+    """마진율도 '시작 전 성과' 기준선도 없어 임시 마진(기본 25%)으로만 판단하는 이익 기준 계정인가."""
+    return mode == "profit" and not s.margin_confirmed and not s.baseline_roas
+
+
+def margin_proof(items: list[Item], s: Settings) -> int:
+    """마진율을 확인하지 않은 계정: 15% 로 잡아도 늘릴 만한 것만 늘리고, 60% 로 잡아도 손해인 것만 줄임.
+    나머지는 '유지'로 바꿔 마진율을 받은 뒤 판단 (임시 25% 만 믿고 잘 팔리는 키워드를 낮추라고 하지 않게). 보류한 개수를 돌려줌."""
+    down, n = ("감액", "중단 검토"), 0
+    for it in items:
+        if it.cost <= 0 or it.verdict not in ("증액",) + down:
+            continue
+        up = it.verdict == "증액"
+        again = judge(replace(it, be=100 / (MARGIN_LOW if up else MARGIN_HIGH)), s)
+        raw = it.real * (MARGIN_LOW if up else MARGIN_HIGH) / 100 - it.cost      # 보정 전 실제 숫자로도 같은 결론이어야 함 (화면에는 실제 숫자가 보임)
+        if up and again == "증액" and raw >= 0:
+            continue
+        if not up and again in down and raw < 0:
+            if it.real > 0:
+                it.note = " · ".join(x for x in (it.note, f"마진율을 {MARGIN_HIGH:g}%로 넉넉히 잡아도 손해") if x)
+            continue
+        it.suggested_bid = 0
+        it.extra.pop("optimized", None)
+        if again == "판단 보류" and raw < 0:
+            set_verdict(it, "판단 보류", s, "클릭이 더 쌓이면 판단")
+            continue
+        it.extra["marginHeld"] = True
+        n += 1
+        set_verdict(it, "유지", s, "마진율에 따라 결론이 달라져, 마진율을 넣은 뒤 판단")
+    return n
 
 
 @dataclass
@@ -837,6 +872,10 @@ def rule_summary(result: dict, s: Settings, label: str = "항목") -> list[str]:
                      "마진율을 알려 주시면 실제로 남는 돈까지 계산합니다.")
     else:
         lines.append("마진율을 아직 받지 않아 실제 이익은 계산 전입니다. 마진율을 넣으면 키워드별 이익까지 계산합니다.")
+        held = [it for it in items if it.extra.get("marginHeld")]
+        if held:
+            lines.append(f"마진율에 따라 결론이 달라지는 {label} {len(held)}개 (광고비 {won(sum(i.cost for i in held))})는 그대로 두었습니다. "
+                         f"예) {', '.join(it.name for it in held[:3])}")
     for v, msg in (("중단 검토", "끄기를 검토할"), ("감액", "입찰가를 낮출"), ("증액", "광고비를 늘릴")):
         group = [it for it in items if it.verdict == v]
         if group:

@@ -4710,7 +4710,7 @@ class ExpansionAuditTest(unittest.TestCase):
         self.assertIn("더 남음", notes(Settings(margin=25)))
         n = notes(Settings(margin=25, margin_confirmed=False))
         self.assertNotIn("더 남음", n)
-        self.assertIn("마진율을 25%로 가정하면", n)
+        self.assertIn("마진율을 넣은 뒤 판단", n)       # 임시 마진으로만 나온 결론은 거둠
 
     def test_good_searches_are_not_called_waste(self):
         import plan
@@ -5020,6 +5020,62 @@ class MarginUnconfirmedTest(unittest.TestCase):
         self.assertEqual(judge(it, s2), "중단 검토")
         it.real = 0
         self.assertEqual(judge(it, s), "중단 검토")      # 하나도 안 팔리면 마진과 상관없음
+
+
+class MarginProofTest(unittest.TestCase):
+    """마진율을 모르는 계정: 임시 25% 가 아니라 15~60% 어디서나 맞는 결론만 남김 (12-24 퍼펙트사인2: 광고비의 3.4배를 판 키워드를 낮추라고 함)."""
+
+    def _it(self, roas, verdict, clk=60, **kw):
+        from analyze import Item
+        it = Item(level="keyword", id="k", name="가나", campaign="C", cost=100000, clk=clk, sales=100000 * roas, conv=10, bid=1000, **kw)
+        it.real, it.real_roas, it.be, it.verdict, it.suggested_bid = 100000 * roas, roas, 4.0, verdict, 700
+        return it
+
+    def test_only_margin_independent_verdicts_stay(self):
+        from analyze import Settings, margin_guess, margin_proof
+        s = Settings.from_dict({"margin": 25, "minClicks": 20, "marginConfirmed": False})
+        loss, sells, grow_no, grow_yes, zero, few = items = [
+            self._it(0.94, "감액"), self._it(3.4, "감액"), self._it(6.0, "증액"), self._it(12.0, "증액"),
+            self._it(0, "중단 검토"), self._it(0, "감액", clk=5)]
+        self.assertEqual(margin_proof(items, s), 2)
+        self.assertEqual([i.verdict for i in items], ["감액", "유지", "유지", "증액", "중단 검토", "판단 보류"])
+        self.assertIn("60%로 넉넉히", loss.note)
+        self.assertEqual((sells.suggested_bid, few.suggested_bid, loss.suggested_bid), (0, 0, 700))
+        self.assertTrue(sells.to_dict()["marginHeld"])
+        self.assertNotIn("marginHeld", few.to_dict())
+        self.assertTrue(margin_guess(s, "profit"))
+        self.assertFalse(margin_guess(s, "leads"))
+        self.assertFalse(margin_guess(Settings.from_dict({"margin": 25}), "profit"))
+        base = Settings.from_dict({"margin": 25, "marginConfirmed": False, "marginUnknown": True, "baselineRoas": 300})
+        self.assertFalse(margin_guess(base, "profit"))      # 시작 전 성과로 판단하는 계정은 그대로
+
+    def test_shown_numbers_must_agree(self):
+        """보정한 효율로는 손해여도 화면에 보이는 실제 판매가 60% 마진에서 남으면 '손해'라 하지 않음 (아크릴현판제작 2.94배)."""
+        from analyze import Settings, margin_proof
+        it = self._it(2.94, "감액"); it.real_roas = 1.66
+        margin_proof([it], Settings.from_dict({"margin": 25, "minClicks": 20, "marginConfirmed": False}))
+        self.assertEqual(it.verdict, "유지")
+
+    def test_summary_and_plan_make_no_profit_claim(self):
+        from analyze import Settings, margin_proof, rule_summary
+        from plan import build_plan
+        s = Settings.from_dict({"margin": 25, "minClicks": 20, "marginConfirmed": False})
+        items = [self._it(3.4, "감액"), self._it(12.0, "증액")]
+        items[1].profit, items[1].suggested_bid = 200000, 1200
+        margin_proof(items, s)
+        tot = {"cost": 200000, "sales": 1540000, "roas": 7.7, "real": 1540000, "profit": 185000, "clk": 120}
+        text = " ".join(rule_summary({"mode": "profit", "totals": tot, "items": items, "breakEvenRoas": 4}, s, "키워드"))
+        self.assertIn("결론이 달라지는 키워드 1개", text)
+        rep = {"mode": "profit", "period": {"days": 28}, "settings": {"marginConfirmed": False}, "totals": tot, "items": [i.to_dict() for i in items]}
+        plan = [p for p in build_plan(rep) if p["kind"] in ("up", "down")]
+        self.assertEqual([p["kind"] for p in plan], ["up"])
+        self.assertEqual(plan[0]["gainDay"], 0)
+        self.assertNotIn("남은 돈", plan[0]["why"])
+
+    def test_subject_says_ad_cost_not_gain(self):
+        from mailer import subject_line
+        rep = {"mode": "profit", "settings": {"marginConfirmed": False}, "plan": [{"saveDay": 1000, "gainDay": 0}]}
+        self.assertTrue(subject_line(rep, "샵", dt.date(2026, 12, 24)).endswith("한 달 광고비 약 3만 원 줄이기"))
 
 
 class BaselineModeTest(unittest.TestCase):
@@ -5851,7 +5907,8 @@ class MailHeadlineTest(unittest.TestCase):
     def test_headline_without_margin_or_plan(self):
         from mailer import headline
         nm = {**self.rep, "settings": {**self.rep["settings"], "marginConfirmed": False}}
-        self.assertTrue(headline(nm).endswith("효과가 납니다."))
+        self.assertTrue(headline(nm).endswith("줄일 수 있습니다."))      # 마진율을 모르면 '이득'이 아니라 줄어드는 광고비로
+        self.assertNotIn("효과가", headline(nm))
         self.assertTrue(headline({**self.rep, "plan": []}).endswith("오늘은 바꿀 것이 없습니다."))
         lead = {**self.rep, "mode": "leads", "leads": {"matched": 7, "cpl": 1000}}
         self.assertIn("문의 7건", headline(lead))
