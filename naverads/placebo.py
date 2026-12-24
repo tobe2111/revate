@@ -9,7 +9,7 @@ configs = (dash.call("GET", "/ads/api/configs") or {}).get("clients", {})
 web, _ = dashboard_accounts()
 acc = load_accounts(make=NaverAds, extra=web)
 Y = dt.datetime.now(KST).date() - dt.timedelta(days=2)
-T0 = time.time(); W = 20          # 28일 창을 일주일씩 뒤로 민 개수
+T0 = time.time(); W = 18          # 28일 창을 일주일씩 뒤로 민 개수
 def one(c):
     try:
         api = acc.api_for(c["id"]); cid = c["id"]
@@ -27,7 +27,7 @@ def one(c):
             ids = sorted(ids, key=lambda i: -to_num((s2.get(i) or {}).get("salesAmt")))[:60]
         win = []; print("받는 중", len(ids), round(time.time() - T0), flush=True)
         for w in range(W):
-            if time.time() - T0 > 330: break
+            if time.time() - T0 > 520: break
             e = Y - D(7 * w)
             try: s = api.stats(cid, ids, (e - D(27)).isoformat(), e.isoformat())
             except Exception: break
@@ -36,7 +36,7 @@ def one(c):
     except Exception as e: return [], type(e).__name__
 cl = [c for c in acc.clients if is_managed(configs.get(c["id"], {}))]
 with ThreadPoolExecutor(17) as ex: res = list(ex.map(one, cl))
-print("초", round(time.time() - T0)); print("계정", dict(collections.Counter(r[1] for r in res)), "창 개수", sorted(len(r[0]) for r in res), "매출 있는 계정", sum(1 for r in res if any(x[2] > 0 for w in r[0] for x in w.values())))
+print("가장 큰 구매 1건 값 구간", sorted(round(math.log10(sum(x[2] for x in r[0][0].values()) / max(1, sum(x[3] for x in r[0][0].values())) or 1)) for r in res if r[0])); print("초", round(time.time() - T0)); print("계정", dict(collections.Counter(r[1] for r in res)), "창 개수", sorted(len(r[0]) for r in res), "매출 있는 계정", sum(1 for r in res if any(x[2] > 0 for w in r[0] for x in w.values())))
 M = 0.3
 def pf(x): return (x[2] * M - x[0] * 1.1) / 28
 def ls(b, a):      # 매출 모르는 항목: 클릭 단가 로그비
@@ -53,9 +53,8 @@ def judge(rule, b, a, B, A, i):
     if d <= max(3000, abs(pf(b)) * .5): return False
     if rule == "지금": return True
     if rule.startswith("확실"):
-        ts, tn = sum(A[j][2] for j in A), sum(A[j][3] for j in A); aov = ts / tn if tn else 1e9
-        n0, n1 = b[2] / aov, a[2] / aov
-        return n0 - n1 >= float(rule[2:]) * math.sqrt(max(1, n0 + n1)) or (a[0] - b[0]) * 1.1 / 28 >= d * .7
+        ts, tn = sum(A[j][2] + B[j][2] for j in A), sum(A[j][3] + B[j][3] for j in A)
+        return bool(tn) and d > float(rule[2:]) * (ts / tn) * M / 28
     # 비교군: 같은 계정 다른 항목의 이익이 줄어든 비율만큼은 이 항목도 줄었을 것으로 봄
     sb, sa = (sum(X[j][2] for j in B if j != i) for X in (B, A)); f = sa / sb if sb else 1
     exp = (b[2] * f, )
@@ -66,7 +65,7 @@ def judge(rule, b, a, B, A, i):
     if (a[0] - b[0]) * 1.1 / 28 >= d2 * .7: return True
     return n0 - n1 >= 2 * 1.5 * math.sqrt(max(1, n0 + n1))
 for basis in ("매출 앎", "매출 앎 · 전에 흑자", "매출 앎 · 전에 적자"):
-    for rule in ("지금", "확실1.5", "확실2", "확실2.5", "확실3"):
+    for rule in ("지금", "확실2", "확실3", "확실4", "확실5"):
         if not any(len(r[0]) > 8 for r in res): continue
         n = first = anyl = hit = hn = acct = 0
         for win, _ in res:
