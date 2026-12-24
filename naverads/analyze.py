@@ -797,9 +797,11 @@ def rule_summary(result: dict, s: Settings, label: str = "항목") -> list[str]:
                  f"전환 {t['conv']:g}건 · 매출 {won(t['sales'])}이 잡혔지만 {eff_why(result)} 이익 대신 클릭 효율로 판단했습니다. "
                  "광고비보다 값을 하는 키워드는 클릭이 비싸도 입찰가를 내리지 않습니다."] if eff_tracked(result) else [
                  f"광고비 {won(t['cost'])}, 클릭 {t['clk']:,}회 (클릭당 {won(t['cost'] / t['clk'] if t['clk'] else 0)}).",
-                 "이 계정은 네이버 전환 추적이 설정되어 있지 않아 실제로 남은 돈을 계산할 수 없습니다. "
-                 "전환 추적(프리미엄 로그 분석)을 설정하면 키워드별 이익까지 알려드릴 수 있습니다.",
-                 "그 전까지는 클릭당 비용과 클릭률로 '비싸게 사는 클릭'만 찾아드립니다."]
+                 *(["광고가 네이버 플레이스 · 블로그로 바로 연결되어 전화 · 예약 수를 광고에서 셀 수 없습니다. "
+                    "스마트플레이스 통계의 전화 · 예약 · 길찾기 수를 함께 보세요."] if (result.get("tracking") or {}).get("status") == "platform" else
+                   ["이 계정은 네이버 전환 추적이 설정되어 있지 않아 실제로 남은 돈을 계산할 수 없습니다. "
+                    "전환 추적(프리미엄 로그 분석)을 설정하면 키워드별 이익까지 알려드릴 수 있습니다."]),
+                 ("그래서" if (result.get("tracking") or {}).get("status") == "platform" else "그 전까지는") + " 클릭당 비용과 클릭률로 '비싸게 사는 클릭'만 찾아드립니다."]
         kw_cost = sum(it.cost for it in items if it.level == "keyword")
         dry, dry_exp = dry_keywords(items)
         share = sum(it.cost for it in dry) / kw_cost if kw_cost else 0

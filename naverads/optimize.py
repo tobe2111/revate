@@ -1127,11 +1127,12 @@ def brand_audit(items: list[Item], brand: str) -> list[dict]:
 
 def review_block(obj: dict) -> str:
     """네이버 검수에서 막혀 노출되지 않는 키워드·소재인지. 사용자가 직접 끈 것(userLock)은 빼고 봅니다.
-    필드 이름·값은 네이버가 바꿀 수 있어 'REJECT' 글자가 들어 있는지만 넓게 봅니다."""
+    필드 이름·값은 네이버가 바꿀 수 있어 글자가 들어 있는지만 넓게 봅니다. 네이버 문서: AD_DISAPPROVED = 소재 보류 · 반려,
+    KEYWORD_DISAPPROVED = 키워드 보류 (12-24: 'REJECT'만 찾아 실제 고객의 반려 광고를 하나도 못 알렸음)."""
     if obj.get("userLock"):
         return ""
     s = " ".join(str(obj.get(k, "")) for k in ("inspectStatus", "statusReason")).upper()
-    return "검수 보류" if "REJECT" in s else ""
+    return "검수 보류" if any(w in s for w in ("REJECT", "AD_DISAPPROVED", "KEYWORD_DISAPPROVED", "AD_EXTENSION_DISAPPROVED")) else ""
 
 
 def review_audit(blocked: list[dict]) -> list[dict]:
@@ -1140,7 +1141,10 @@ def review_audit(blocked: list[dict]) -> list[dict]:
         return []
     kws = [b for b in blocked if b["kind"] == "keyword"]
     ads = [b for b in blocked if b["kind"] == "ad"]
+    goods = [b for b in blocked if b["kind"] == "product"]
     parts = []
+    if goods:
+        parts.append(f"쇼핑 상품 {len(goods)}개 (예: {', '.join(b['name'][:20] for b in goods[:3])})")
     if kws:
         parts.append(f"키워드 {len(kws)}개 (예: {', '.join(b['name'] for b in kws[:5])})")
     if ads:
@@ -1148,6 +1152,15 @@ def review_audit(blocked: list[dict]) -> list[dict]:
     return [{"type": "structure", "title": f"네이버 검수에서 막혀 노출되지 않는 항목 {len(blocked)}개",
              "detail": " · ".join(parts) + ". 등록은 돼 있지만 광고가 나가지 않습니다. 네이버 광고 관리 화면에서 "
                        "'검수 보류' 사유를 확인하고 문구나 연결 페이지를 고친 뒤 다시 검수를 요청하세요."}]
+
+
+def unlinked_audit(goods: list[str]) -> list[dict]:
+    """쇼핑 상품 연동이 끊긴 광고 (AD_ABNORMAL_INTERLOCK, 네이버 답변: 품절 상품도 포함)."""
+    if not goods:
+        return []
+    return [{"type": "structure", "title": f"품절이거나 상품 연결이 끊겨 쉬는 쇼핑 광고 {len(goods)}개",
+             "detail": f"예) {', '.join(g[:20] for g in goods[:3])}. 네이버 쇼핑에서 품절이거나 상품 정보 연결이 끊기면 광고가 나가지 않습니다. "
+                       "다시 팔 상품이면 재고와 상품 상태를 확인하고, 안 팔 상품이면 광고를 꺼서 정리하세요."}]
 
 
 COMP_MIN_CLK = 20         # 두 기간 모두 클릭이 이 이상인 키워드만 (우연한 흔들림 제외)

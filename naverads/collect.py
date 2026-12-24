@@ -16,7 +16,7 @@ from conversions import BASIS_NAMES, aggregate, parse_rows as parse_conv, trustw
 from conversions import apply as apply_conv
 from naver_api import NaverAds, NaverAdsError, to_num
 from optimize import TOP_RANK  # noqa: E402
-from optimize import (competition_alert, silent_audit, review_audit, review_block, extension_audit, brand_audit, structure_audit, ab_tests, assign_experiment, backtest, budget_exhaustion, fetch_periods, sim_tune, low_quality, optimize_bids,
+from optimize import (competition_alert, silent_audit, review_audit, unlinked_audit, review_block, extension_audit, brand_audit, structure_audit, ab_tests, assign_experiment, backtest, budget_exhaustion, fetch_periods, sim_tune, low_quality, optimize_bids,
                       positive_candidates, brand_name)
 from tracking import assess, place_only
 from setup_plan import setup_plan
@@ -363,7 +363,8 @@ def _extras(api, cid, s, result, daily, camp_name, group_names, product_items, t
             campaigns: list[dict] | None = None, conv=None, camp_items=None, do_backtest: bool = False,
             today: dt.date | None = None, lag_info: dict | None = None, brand: str = "",
             blocked: list[dict] | None = None, silent: list[Item] | None = None, exp_groups: set[str] | None = None,
-            creative_ai: bool = True, place_groups: set[str] | None = None, site: str = "") -> dict:
+            creative_ai: bool = True, place_groups: set[str] | None = None, site: str = "",
+            unlinked: list[str] | None = None) -> dict:
     """요일·시간대·기기 / 쇼핑 상품 / 광고 문구 / 제외 키워드. 하나가 실패해도 나머지는 계속."""
     profit_mode = result["mode"] == "profit"
     insights: list[dict] = []
@@ -626,8 +627,9 @@ def _extras(api, cid, s, result, daily, camp_name, group_names, product_items, t
                                        f"검색수를 확인한 것만 골랐습니다. 예) {', '.join(k['term'] + f'(월 {k['monthly']:,}회)' for k in ai_kw[:3])}"})
     if neg:
         out["negativeKeywords"] = neg
+        only_ai = all(n.get("kind") == "ai" for n in neg)
         insights.append({"type": "negative", "title": f"제외 키워드 후보 {len(neg)}개",
-                         "detail": f"살 사람이 아닐 가능성이 큰 검색어로 {won(sum(n['cost'] for n in neg))}가 나갔습니다. "
+                         "detail": f"살 사람이 아닐 {'수 있는' if only_ai else '가능성이 큰'} 검색어로 {won(sum(n['cost'] for n in neg))}이 나갔습니다. "
                                    f"예) {', '.join(n['term'] for n in neg[:3])}"})
     # 광고 문구 A/B (같은 그룹 문구끼리 클릭률 비교)
     if text_ads and all("imp" in a for a in text_ads):
@@ -740,7 +742,7 @@ def _extras(api, cid, s, result, daily, camp_name, group_names, product_items, t
     shapes = soft("설정 모양 확인", lambda: shape_probe(api, cid, result["items"])) or []
     diagnostics.extend(shapes)
     struct += soft("업체명 키워드 점검", lambda: brand_audit(list(result["items"]) + list(silent or []), brand)) or []
-    struct = review_audit(blocked or []) + struct      # 노출 자체가 안 되는 문제가 가장 급함
+    struct = review_audit(blocked or []) + unlinked_audit(unlinked or []) + struct      # 노출 자체가 안 되는 문제가 가장 급함
     struct += silent_audit(silent or [])
     struct += competition_alert(result["items"])
     # 홍보문구 · 추가제목 · 추가설명 중 하나라도 빠진 큰 그룹 모두. 예전엔 확장소재가 0 · 1종류인 그룹만 봐서, 이미지 + 서브링크만 있는 그룹은 영영 빠졌음.
@@ -1290,6 +1292,8 @@ def build_report(api: NaverAds, client: dict, s: Settings, today: dt.date, *,
     ad_kinds: dict[str, int] = {}        # 소재 종류별 개수 (문구 분석이 못 읽는 종류가 있는지)
     ad_shape: dict[str, str] = {}        # 못 읽는 종류의 모양 (칸 이름만, 내용 없음)
     diagnostics: list[str] = []
+    unlinked: list[str] = []           # 품절 · 연동 끊긴 쇼핑 상품
+    live_groups: set[str] = set()      # 나갈 수 있는 소재가 하나라도 있는 광고그룹
     blocked: list[dict] = []           # 네이버 검수 보류로 노출 안 되는 키워드·소재
     for c in campaigns:
         keyword_type = c.get("campaignTp") in KEYWORD_CAMPAIGN_TYPES
@@ -1317,17 +1321,25 @@ def build_report(api: NaverAds, client: dict, s: Settings, today: dt.date, *,
                             ad_shape.setdefault(str(a.get("type") or "?"), f"ad={_keys(a.get('ad'))} assets={_keys(a.get('assets'))} 칸={','.join(sorted(map(str, a)))}")
                         if not _active(a):
                             continue
-                        if review_block(a):
-                            blocked.append({"kind": "ad", "name": a.get("nccAdId", ""), "adgroup": gname})
-                            continue
                         ad, ref = a.get("ad") or {}, a.get("referenceData") or {}
+                        shop = "SHOPPING" in str(a.get("type", "")).upper()
+                        pname = ref.get("productName") or ad.get("productName") or a.get("nccAdId", "")
+                        if shop and not lock and "AD_ABNORMAL_INTERLOCK" in str(a.get("statusReason", "")).upper():
+                            unlinked.append(pname)
+                        if review_block(a):
+                            if not lock:          # 캠페인 · 그룹을 꺼 둔 것은 어차피 안 나가니 알리지 않음
+                                blocked.append({"kind": "product" if shop else "ad", "name": pname, "adgroup": gname, "adgroupId": g["nccAdgroupId"]})
+                            if not shop:          # 상품은 반려 전에 쓴 광고비가 있을 수 있어 성과 표에는 남김
+                                continue
+                        elif not lock:
+                            live_groups.add(g["nccAdgroupId"])
                         for dev in ("pc", "mobile"):          # 광고가 연결된 페이지 (전환 추적 · 연락 수단 점검용)
                             if isinstance(ad.get(dev), dict) and ad[dev].get("final"):
                                 landing_urls.append(ad[dev]["final"])
                                 landing_group.append((ad[dev]["final"], g["nccAdgroupId"]))
-                        if "SHOPPING" in str(a.get("type", "")).upper():
+                        if shop:
                             product_items.append(Item(
-                                id=a["nccAdId"], name=ref.get("productName") or ad.get("productName") or a["nccAdId"],
+                                id=a["nccAdId"], name=pname,
                                 level="product", campaign=camp_name[c["nccCampaignId"]], adgroup=gname,
                                 campaign_id=c["nccCampaignId"], adgroup_id=g["nccAdgroupId"]))
                         elif text_of(a):
@@ -1339,7 +1351,7 @@ def build_report(api: NaverAds, client: dict, s: Settings, today: dt.date, *,
             if kws:
                 for k in kws:
                     existing_kw.add(k.get("keyword", "").replace(" ", ""))
-                    if review_block(k):
+                    if review_block(k) and not (g.get("userLock") or c.get("userLock")):
                         blocked.append({"kind": "keyword", "name": k.get("keyword", ""), "adgroup": gname})
                     kw_items.append(Item(
                         id=k["nccKeywordId"], name=k.get("keyword", ""), level="keyword",
@@ -1366,6 +1378,9 @@ def build_report(api: NaverAds, client: dict, s: Settings, today: dt.date, *,
     # 기간 내내 한 번도 노출되지 않은 키워드 (기간 시작 전에 등록됐고, 켜져 있는데도)
     silent = [it for it in filled if it.level == "keyword" and not _has_activity(it) and not it.extra.get("off")
               and (not it.extra.get("regTm") or it.extra["regTm"] < d(since))]
+    # 광고 문구가 모두 반려된 그룹의 키워드는 '검색이 없어서'가 아니라 문구 때문에 안 나감 (심사 안내로 따로 알림)
+    dead = {b["adgroupId"] for b in blocked if b.get("adgroupId")} - live_groups
+    silent = [it for it in silent if it.adgroup_id not in dead]
     # 전환 상세 · 검색어 보고서를 한꺼번에 등록해 한 번에 기다림 (종류마다 따로 기다리던 시간 절약).
     # 진짜 네이버 연결에서만 (시뮬레이션 · 테스트용 가짜는 stat_reports 를 직접 흉내 냄)
     if kind == "daily" and type(api).stat_reports is NaverAds.stat_reports:
@@ -1555,7 +1570,7 @@ def build_report(api: NaverAds, client: dict, s: Settings, today: dt.date, *,
                         d(since), d(until), last_day, use_ai, diagnostics, campaigns=campaigns, conv=conv,
                         camp_items=camp_items, do_backtest=backtest_today, today=today, lag_info=lag_info,
                         brand=brand_name(client.get("name", "")), blocked=blocked, silent=silent, exp_groups=exp_groups,
-                        creative_ai=creative_ai, place_groups=place_groups,
+                        creative_ai=creative_ai, place_groups=place_groups, unlinked=unlinked,
                         site=" / ".join(dict.fromkeys(p["title"] for p in tracking.get("pages") or [] if p.get("title")))[:200])
         extra["adKinds"] = " · ".join(f"{k} {n}개" for k, n in sorted(ad_kinds.items(), key=lambda x: -x[1])) or "없음"
         if ad_shape:       # 문구 분석이 못 읽는 소재가 있음 (칸 이름만)
@@ -1605,6 +1620,8 @@ def build_report(api: NaverAds, client: dict, s: Settings, today: dt.date, *,
                     "type": "negative", "title": f"문의 없이 돈만 쓰는 검색어 {len(nq)}개",
                     "detail": "광고로 여러 번 들어왔지만 전화 · 카톡 · 신청이 한 번도 없었던 검색어입니다. 제외 키워드로 막는 것을 검토해 주세요. "
                               f"예) {', '.join(n['term'] for n in nq[:3])}"})
+        if any(a.get("type") == "stopped" for a in alerts):     # 멈춘 광고에 '성수기라 광고비를 더' · '노출 없는 키워드 정리'는 맞지 않음, 다시 켜는 게 먼저
+            extra["insights"] = [x for x in extra.get("insights") or [] if x.get("title") != "시장 달력" and "한 번도 노출되지 않은 키워드" not in x.get("title", "")]
         tr = extra.get("tracking") or {}
         if tr.get("status") in ("missing", "broken") and not lead_info:   # 우리 문의 추적이 돌고 있으면 '미설치' 경고는 뺌
             extra.setdefault("insights", []).insert(0, {
@@ -1622,7 +1639,7 @@ def build_report(api: NaverAds, client: dict, s: Settings, today: dt.date, *,
                    "clk": round(sum(to_num(v.get("clkCnt")) for v in cst.values())),
                    # 네이버 광고시스템 화면의 ROAS 는 부가세 빼고 계산, 화면 숫자와 같게 (광고비 칸은 다른 표와 같은 기준 그대로)
                    "roas": round(raw_sales / (raw_cost / (1.1 if s.vat else 1)), 3) if raw_cost else 0}
-    summary = rule_summary({**result, "naverShown": naver_shown}, s, "키워드")   # 잘리기 전 전체 키워드로
+    summary = rule_summary({**result, "naverShown": naver_shown, "tracking": extra.get("tracking")}, s, "키워드")   # 잘리기 전 전체 키워드로
     if lead_mode:
         from leads import summary_lines
         from analyze import won
