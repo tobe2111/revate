@@ -467,6 +467,61 @@ class ApplyTest(unittest.TestCase):
         self.assertIn("확인 버튼", page)
 
 
+class MarginUnknown(unittest.TestCase):
+    """마진율을 확인하지 않은 계정: 마진과 상관없이 맞는 제안만, 이익은 말하지 않음."""
+    def _rep(self, **kw):
+        daily, recent, prior, acct = demo.generate(until=dt.date(2026, 12, 23))
+        return analyze(daily, recent, prior, Settings(vat=True, **kw), account=acct)
+
+    def test_only_margin_proof(self):
+        down = ("감액", "중단 검토")
+        verd = lambda rep: {x["id"]: x["verdict"] for x in rep["ads"] + rep["adsets"]}
+        known, unknown = self._rep(margin=30), self._rep(margin=30, margin_confirmed=False)
+        self.assertEqual(known["marginHeld"], 0)
+        self.assertGreater(unknown["marginHeld"], 0)
+        low, high = verd(self._rep(margin=15)), verd(self._rep(margin=60))
+        leads = {x["id"] for x in unknown["ads"] + unknown["adsets"] if x.get("isLead")}
+        for k, v in verd(unknown).items():
+            if k in leads:
+                continue
+            if v == "증액":
+                self.assertEqual(low[k], "증액", k)
+            if v in down:
+                self.assertIn(high[k], down, k)
+        for text in (" ".join(rule_comment(unknown)), build_html(unknown, [], False)):
+            self.assertNotIn("실제로 남은 돈", text)
+            self.assertNotIn("손해입니다", text)
+        self.assertIn("마진 확인 전", build_html(unknown, [], False))
+        self.assertNotIn("profit", payload(unknown)["합계"])
+        self.assertTrue(all("profit" not in x for x in payload(unknown)["소재"]))
+        self.assertIn("profit", payload(known)["합계"])
+
+    def test_effect_verdict_waits_for_margin(self):
+        import effects
+        b, a = {"cost": 100000, "sales": 300000, "clk": 300}, {"cost": 150000, "sales": 480000, "clk": 420}
+        self.assertEqual(effects.judge("budget", b, a, Settings(margin=60), True)[1], "좋아짐")
+        self.assertEqual(effects.judge("budget", b, a, Settings(margin=30, margin_confirmed=False), True)[1], "판단 보류")
+
+    def test_sync_sends_found_even_without_accounts(self):
+        got = []
+
+        class Dash:
+            def accounts(self):
+                return []
+
+            def credentials(self):
+                return {"META_ACCESS_TOKEN": "tok"}
+
+            def put_found(self, rows):
+                got.append(rows)
+        rows = [{"id": "act_1234567", "name": "가게", "account_status": 1, "currency": "KRW"}]
+        with mock.patch.object(run.Dashboard, "from_env", return_value=Dash()), \
+             mock.patch.object(MetaAds, "ad_accounts", return_value=rows), \
+             mock.patch.dict(os.environ, {"META_ACCESS_TOKEN": ""}), contextlib_redirect():
+            self.assertEqual(run.cmd_sync(_parse(["sync"])), 0)
+        self.assertEqual(got, [[{"id": "1234567", "name": "가게", "status": 1, "currency": "KRW"}]])
+
+
 if __name__ == "__main__":
     unittest.main()
 
@@ -490,6 +545,9 @@ class SyncTest(unittest.TestCase):
             def credentials(self):
                 return {"META_ACCESS_TOKEN": "tok"}
 
+            def put_found(self, rows):
+                pass
+
             def put_report(self, acct_id, rep):
                 puts.append((acct_id, rep))
                 return {"ok": True, "plan": sum(1 for x in rep["plan"] if not x["skip"])}
@@ -501,6 +559,7 @@ class SyncTest(unittest.TestCase):
         with mock.patch.object(run.Dashboard, "from_env", return_value=Dash()), \
              mock.patch.object(run, "fetch_report", side_effect=fake_fetch), \
              mock.patch.object(run, "make_plan", side_effect=lambda api, rep, info, a: run.demo_plan(rep)), \
+             mock.patch.object(MetaAds, "ad_accounts", return_value=[]), \
              mock.patch.object(run, "ai_comment", return_value=""), \
              mock.patch.dict(os.environ, {"META_ACCESS_TOKEN": ""}), \
              contextlib_redirect():

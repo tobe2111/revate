@@ -13,16 +13,18 @@ from __future__ import annotations
 
 import datetime as dt
 import sys
+from dataclasses import replace
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "naverads"))
 
-from analyze import Item, Settings, evaluate, judge_efficiency, set_verdict, VERDICT_ORDER  # noqa: E402
+from analyze import Item, Settings, evaluate, judge, judge_efficiency, set_verdict, VERDICT_ORDER  # noqa: E402
 
 FATIGUE_FREQ = 2.5        # 최근 7일에 한 사람이 평균 2.5번 넘게 봤고
 FATIGUE_CTR_DROP = 0.25   # 클릭률이 그 전 7일보다 25% 넘게 떨어졌으면 → 소재 피로
 HIGH_FREQ = 4.0           # 클릭률은 버텨도 7일 빈도가 이만큼이면 주의
 MIN_WINDOW_IMP = 2000     # 노출이 이보다 적으면 피로도 판단 안 함
+MARGIN_LOW, MARGIN_HIGH = 15.0, 60.0      # 마진율을 모를 때 빠듯하게 · 후하게 잡아 보는 값 (구글과 같은 기준)
 BUDGET_STEP_MAX = 0.2     # 메타는 예산을 한 번에 20% 넘게 바꾸면 학습이 다시 시작될 수 있음
 VIEW_SHARE_WARN = 0.3     # 구매 중 '보기만 하고 산 것' 비율이 이 이상이면 알림
 # 구매가 목적이 아닌 캠페인 (인지도 · 도달 · 동영상 조회 · 참여) — 구매로 이익을 따지면 늘 '중단'이 나와 판단하지 않음
@@ -154,6 +156,21 @@ def apply_leads(ads: list[Item], sets: list[Item], s: Settings) -> dict | None:
             "perLead": round(per_lead), "valueSource": source, "ads": len(lead_ads)}
 
 
+def margin_proof(it: Item, s: Settings) -> bool:
+    """마진율을 고객에게 확인하지 않은 계정: 15% 로 잡아도 늘릴 만한 것만 늘리고, 60% 로 잡아도 손해인 것만 줄임.
+    아니면 '유지'로 바꾸고 False (30% 가정만 믿고 예산을 바꾸지 않게)."""
+    down = ("감액", "중단 검토")
+    if it.verdict == "증액":
+        ok = judge(replace(it, be=100 / MARGIN_LOW), s) == "증액"
+    elif it.verdict in down:
+        ok = judge(replace(it, be=100 / MARGIN_HIGH), s) in down
+    else:
+        return True
+    if not ok:
+        set_verdict(it, "유지", s, "마진율에 따라 결론이 달라져, 마진율을 넣은 뒤 판단")
+    return ok
+
+
 def fatigue(recent: dict | None, prior: dict | None) -> dict | None:
     """최근 7일 vs 그 전 7일. 피로면 {freq, ctrBefore, ctrNow, level} 반환."""
     if not recent or recent["imp"] < MIN_WINDOW_IMP:
@@ -215,6 +232,10 @@ def analyze(daily: list[dict], recent: list[dict], prior: list[dict], s: Setting
             it.extra["cpl"] = round(it.cost / n) if n else None      # evaluate 뒤라 부가세 포함
             if lead_info and lead_info["valueSource"] == "implied":
                 it.note = " · ".join(x for x in (it.note, "신청 1건 가치를 몰라 평균 신청 단가와 비교") if x)
+    margin_held = 0
+    if has_conv and not s.margin_confirmed:
+        implied = bool(lead_info and lead_info["valueSource"] == "implied")     # 평균 신청 단가끼리 견주는 것은 마진과 상관없음
+        margin_held = sum(1 for it in ads + sets if not (implied and it.extra.get("isLead")) and not margin_proof(it, s))
     if not has_conv:
         judge_efficiency(ads, s)
         judge_efficiency(sets, s)
@@ -349,7 +370,7 @@ def analyze(daily: list[dict], recent: list[dict], prior: list[dict], s: Setting
                    "days": days},
         "mode": "profit" if has_conv else "efficiency",
         "settings": {"margin": s.margin, "organic": s.organic, "vat": s.vat, "minClicks": s.min_clicks,
-                     "basis": basis},
+                     "basis": basis, "marginConfirmed": s.margin_confirmed},
         "breakEvenRoas": round(1 / m, 3),
         "totals": {"cost": round(cost), "imp": round(sum(i.imp for i in ads)), "clk": round(sum(i.clk for i in ads)),
                    "metaSales": round(meta_sales), "clickSales": round(click_sales), "viewSales": round(view_sales),
@@ -371,5 +392,6 @@ def analyze(daily: list[dict], recent: list[dict], prior: list[dict], s: Setting
         "held": held,
         "alerts": alerts,
         "heldGrow": held_grow,
+        "marginHeld": margin_held,
         "daily": daily_out,
     }
