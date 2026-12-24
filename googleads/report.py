@@ -28,6 +28,7 @@ GOOGLE_SYSTEM = """당신은 한국 온라인 광고 대행사의 시니어 퍼�
 - 목표 광고 수익률은 크게 바꾸면 구글이 학습을 다시 시작하므로 조금씩 바꾼다고 설명합니다.
 - 제안은 담당자가 확인한 뒤 반영합니다. "~를 반영할 예정입니다", "~를 추천드립니다" 처럼 씁니다.
 - 형식: 인사 없이 바로 본문. 4~6개의 짧은 문단 또는 글머리표. 마지막 줄은 이번 주 가장 중요한 할 일 1가지.
+- '이상신호'가 있으면 첫 문단과 마지막 할 일에 그것부터 씁니다. 광고가 멈췄으면 '운영 중'이라고 쓰지 않습니다.
 - '판단방식'이 전환 추적 없음이면 이익·손해를 말하지 말고, 구글 태그(전환 추적) 설정을 권한 뒤 클릭 효율로만 씁니다."""
 
 
@@ -40,15 +41,17 @@ KEYS = ("name", "campaign", "cost", "clk", "sales", "googleSales", "profit", "re
 
 
 def payload(rep: dict) -> dict:
-    pick = lambda x: {k: x[k] for k in KEYS if k in x}
+    money = margin_known(rep) and rep["mode"] == "profit"
+    pick = lambda x: {k: x[k] for k in KEYS if k in x and (money or k != "profit")}
     return {
         "판단방식": "실제 이익 기준" if rep["mode"] == "profit" else "전환 추적 없음, 클릭 효율로만 판단",
         **({} if margin_known(rep) else {"마진율_확인전": "마진율을 아직 고객에게 확인하지 않아 25%로 가정한 값입니다. 이익 · 손해 · 손익분기 금액이나 판정을 "
                                       "사실처럼 말하지 말고, 마진율을 알려 달라고 한 번 권하세요."}),
+        "이상신호": [{"제목": a["title"], "내용": a["detail"]} for a in rep.get("alerts") or []],
         "기간": rep["period"],
         "설정": rep["settings"],
         "손익분기ROAS": rep["breakEvenRoas"],
-        "합계": rep["totals"],
+        "합계": rep["totals"] if money else {k: v for k, v in rep["totals"].items() if k != "profit"},
         "판정별_키워드수": rep["byVerdict"],
         "손해중인광고비": rep["lossCost"],
         "캠페인": [pick(x) for x in rep["campaigns"][:10]],
@@ -63,7 +66,7 @@ def payload(rep: dict) -> dict:
 def rule_comment(rep: dict) -> list[str]:
     """AI 없이도 보낼 수 있는 기본 요약."""
     t = rep["totals"]
-    lines = []
+    lines = [f"- {a['title']}. {a['detail']}" for a in rep.get("alerts") or [] if a.get("type") == "stopped"]
     if rep["mode"] == "profit" and not margin_known(rep):
         lines.append(f"- 최근 {rep['period']['days']}일 구글 광고비 {won(t['cost'])}, 인정 매출 {won(t['sales'])} (실제 ROAS {pct(t['realRoas'])}).")
         lines.append("- 마진율을 확인하기 전이라 남은 돈은 아직 말할 수 없습니다. 마진율이 달라도 결론이 같은 제안만 올렸습니다"
@@ -73,7 +76,7 @@ def rule_comment(rep: dict) -> list[str]:
                      f"(실제 ROAS {pct(t['realRoas'])}, 손익분기 {pct(rep['breakEvenRoas'])}).")
         lines.append(f"- 실제로 남은 돈: {won(t['profit'])}." if t["profit"] >= 0 else f"- 실제로는 {won(-t['profit'])} 손해입니다.")
     else:
-        lines.append("- 구매 전환이 잡히지 않아 이익을 계산할 수 없습니다. 구글 태그(전환 추적) 설정을 먼저 권합니다.")
+        lines.append("- 구매나 문의가 구글에 잡히지 않아 성과를 판단할 수 없습니다. 구글 태그(전환 추적) 설정을 먼저 권합니다.")
     if rep["wasteTerms"]:
         lines.append(f"- 돈만 쓰는 검색어 {len(rep['wasteTerms'])}개(광고비 {won(rep['wasteCost'])})를 제외 키워드로 막을 예정입니다: "
                      + ", ".join(w["term"] for w in rep["wasteTerms"][:3]))

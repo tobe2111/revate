@@ -261,8 +261,30 @@ def tracking_check(daily: list[dict]) -> dict:
     return info
 
 
-def find_alerts(daily: list[dict]) -> list[dict]:
-    """그날 바로 알아야 하는 일. 어제(마지막 날)를 직전 7일과 견줌.
+def fill_days(daily: list[dict], until: str = "") -> list[dict]:
+    """구글은 돈도 노출도 0인 날의 줄을 보내지 않음. 첫 날부터 until 까지 빈 날을 0원으로 채움.
+    12-24: 이걸 몰라 열흘째 멈춘 계정의 마지막 집행일을 '어제'로 보고 '운영 중'이라고 썼음."""
+    if not daily or not until or until <= daily[-1]["date"]:
+        last = daily[-1]["date"] if daily else ""
+    else:
+        last = until
+    if not last:
+        return daily
+    by = {d["date"]: d for d in daily}
+    try:
+        day, end = dt.date.fromisoformat(min(by)), dt.date.fromisoformat(last)
+    except ValueError:
+        return daily
+    out = []
+    while day <= end:
+        k = day.isoformat()
+        out.append(by.get(k) or {"date": k, "cost": 0.0, "clk": 0.0, "conv": 0.0, "sales": 0.0})
+        day += dt.timedelta(days=1)
+    return out
+
+
+def find_alerts(daily: list[dict], why: str = "") -> list[dict]:
+    """그날 바로 알아야 하는 일. 어제(마지막 날)를 직전 7일과 견줌. why: 구글이 알려 준 멈춘 까닭.
     각 신호: {"type", "level": "높음"|"주의", "title", "detail"}"""
     out: list[dict] = []
     if len(daily) < 2:
@@ -274,12 +296,32 @@ def find_alerts(daily: list[dict]) -> list[dict]:
                     "title": f"어제 광고비가 평소의 {y['cost'] / avg:.1f}배",
                     "detail": f"어제 {round(y['cost']):,}원 (직전 7일 평균 {round(avg):,}원). 예산 · 입찰을 누가 바꿨는지, "
                               "경쟁이 붙었는지 구글 광고 화면에서 확인해 주세요. 그동안 늘리는 제안은 쉬어 갑니다."})
-    active = sum(1 for d in prev if d["cost"] > 0)
-    if active >= STOP_ACTIVE_DAYS and y["cost"] <= 0 and y.get("clk", 0) <= 0:
-        out.append({"type": "stopped", "level": "높음", "date": y["date"],
-                    "title": "어제 광고가 한 번도 클릭되지 않았습니다",
-                    "detail": "결제 수단 문제, 광고 검토 거절, 캠페인 일시중지 중 하나일 가능성이 큽니다. 구글 광고 화면의 알림을 확인해 주세요."})
+    n = 0
+    while n < len(daily) and daily[-1 - n]["cost"] <= 0 and daily[-1 - n].get("clk", 0) <= 0:
+        n += 1
+    before = daily[max(0, len(daily) - n - 7):len(daily) - n]
+    if n and sum(1 for d in before if d["cost"] > 0) >= STOP_ACTIVE_DAYS:
+        tail = (f"구글이 알려 준 까닭: {why}." if why else
+                "결제 수단 문제, 광고 검토 거절, 캠페인 일시중지나 종료 중 하나일 가능성이 큽니다. 구글 광고 화면의 알림을 확인해 주세요.")
+        last = before[-1]["date"]
+        out.append({"type": "stopped", "level": "높음", "date": daily[-n]["date"], "days": n,       # date = 멈춘 첫날: 같은 멈춤을 매일 다시 메일로 알리지 않게
+                    "title": "어제 광고가 한 번도 클릭되지 않았습니다" if n == 1 else f"광고가 {n}일째 나가지 않고 있습니다",
+                    "detail": (tail if n == 1 else f"{int(last[5:7])}월 {int(last[8:])}일까지 하루 평균 {round(sum(d['cost'] for d in before) / len(before)):,}원씩 쓰다가 멈췄습니다. " + tail)
+                              + " 일부러 끄신 것이면 그대로 두셔도 됩니다."})
     return out
+
+
+# 켜져 있는데도 안 나가는 캠페인의 까닭 (campaign.primary_status_reasons). 모르는 값은 적지 않음
+WHY_KO = {"CAMPAIGN_PAUSED": "캠페인이 일시중지됨", "CAMPAIGN_ENDED": "캠페인 종료일이 지남", "CAMPAIGN_PENDING": "캠페인 시작일 전",
+          "CAMPAIGN_DRAFT": "캠페인이 초안 상태", "BUDGET_MISCONFIGURED": "예산 설정 문제", "BIDDING_STRATEGY_MISCONFIGURED": "입찰 전략 설정 문제",
+          "AD_GROUPS_PAUSED": "광고그룹이 모두 꺼짐", "AD_GROUP_ADS_PAUSED": "광고가 모두 꺼짐", "KEYWORDS_PAUSED": "키워드가 모두 꺼짐",
+          "NO_AD_GROUPS": "광고그룹이 없음", "NO_AD_GROUP_ADS": "광고가 없음", "NO_KEYWORDS": "키워드가 없음",
+          "HAS_ADS_DISAPPROVED": "비승인된 광고가 있음", "MOST_ADS_UNDER_REVIEW": "광고가 아직 검토 중", "HAS_ADS_LIMITED_BY_POLICY": "정책으로 노출이 제한된 광고가 있음"}
+
+
+def why_stopped(status: list[dict] | None) -> str:
+    seen = [WHY_KO[r] for c in status or [] for r in c.get("reasons") or [] if r in WHY_KO]
+    return ", ".join(dict.fromkeys(seen))
 
 
 def low_quality(keywords: list[dict]) -> list[dict]:
@@ -381,7 +423,7 @@ def analyze(campaigns: list[dict], keywords: list[dict], terms: list[dict], dail
             history: dict[str, dict] | None = None, weekdays: list[dict] | None = None,
             devices: list[dict] | None = None, ads: list[dict] | None = None,
             effects: list[dict] | None = None, hours: list[dict] | None = None,
-            margin_rules: list[dict] | None = None) -> dict:
+            margin_rules: list[dict] | None = None, status: list[dict] | None = None) -> dict:
     """campaigns/keywords/terms/daily: google_api 의 normalize_* 행.
     purchase: {"campaign": {...}, "keyword": {...}, "term": {...}} 구매 전환만의 값 (없으면 구글 '전환' 그대로).
     actions · today: 홈페이지에서 받은 '반영한 변경'. 최근에 바꾼 곳은 쉬는 기간 동안 다시 제안하지 않음.
@@ -402,6 +444,7 @@ def analyze(campaigns: list[dict], keywords: list[dict], terms: list[dict], dail
     margined = apply_margins(margin_rules, s.margin, campaigns, keywords, terms, weekdays, devices, hours, ads=ads)
 
     # 전환 지연 보정: 최근 며칠은 구매가 덜 잡혀 있으니, 계정 전체에서 덜 잡힌 비율만큼 매출 · 구매를 키워서 판단
+    daily = fill_days(daily, until)
     track = tracking_check(daily)
     lag = lag_factor(daily) if not track["suspect"] else {"factor": 1.0, "completeness": 1.0, "recentDays": LAG_DAYS}
     if lag["factor"] > 1:
@@ -815,8 +858,8 @@ def analyze(campaigns: list[dict], keywords: list[dict], terms: list[dict], dail
         proposals = [p for p in proposals if p not in held]
 
     # 어제 광고비가 튀었으면 늘리는 제안은 하루 쉼 (원인을 모른 채 더 쓰게 하지 않음)
-    alerts = find_alerts(daily)
-    spiked = any(a["type"] == "spike" for a in alerts)
+    alerts = find_alerts(daily, why_stopped(status))
+    spiked = any(a["type"] in ("spike", "stopped") for a in alerts)      # 멈춘 광고에 예산 · 입찰을 올리자고 하지 않음
     paused_grow = [p for p in proposals if p["op"] in GROW_OPS] if spiked else []
     if paused_grow:
         proposals = [p for p in proposals if p not in paused_grow]
@@ -879,8 +922,8 @@ def analyze(campaigns: list[dict], keywords: list[dict], terms: list[dict], dail
                          "detail": "바꾼 뒤 입찰가 · 목표 수익률은 2주, 예산은 1주 동안 다시 제안하지 않습니다. 바꾼 효과가 숫자에 나온 뒤 다시 판단합니다: "
                                    + ", ".join(p["name"] for p in rested[:5])})
     if not has_conv:
-        insights.append({"type": "tracking", "title": "구매 전환이 잡히지 않습니다",
-                         "detail": "구글 태그(전환 추적)나 GA4 구매 전환을 연결해야 이익을 계산할 수 있습니다. 지금은 클릭 효율로만 봤습니다."})
+        insights.append({"type": "tracking", "title": "구매나 문의가 구글에 잡히지 않습니다",
+                         "detail": "쇼핑몰은 구매 전환, 상담 · 신청을 받는 곳은 문의 전환이 잡혀야 광고 성과를 판단할 수 있습니다. 지금은 클릭 효율로만 봤습니다."})
     if waste:
         insights.append({"type": "waste", "title": f"돈만 쓰는 검색어 {len(waste)}개 (광고비 {sum(w['cost'] for w in waste):,}원)",
                          "detail": "등록한 키워드와 다른 검색어에도 광고가 나갑니다. 안 팔린 검색어를 제외 키워드로 막는 것을 제안합니다: "
@@ -979,6 +1022,12 @@ def conversion_check(cs: dict | None) -> dict | None:
         st, title, detail = "none", "구글 광고에 전환 액션이 하나도 없습니다", "구매가 몇 건인지 구글이 셀 방법이 없습니다. 구매 전환을 만들고 결제 완료 페이지에 태그를 붙여야 합니다."
     elif not buy:
         st, title, detail = "no_purchase", "구매 전환이 없습니다 (다른 전환만 있음)", "문의 · 페이지 방문 같은 전환만 있어 매출을 알 수 없습니다. '구매' 종류의 전환을 하나 만들어 주세요."
+        lead = [a for a in on if CONV_KIND.get(a.get("category", "")) in ("문의", "전화", "예약")]
+        if lead:
+            got = [a["recent"] for a in lead if a.get("recent") is not None]
+            title = "구매 전환은 없고 문의 전환이 있습니다" + (" (최근 30일 0건)" if got and not sum(got) else "")
+            detail = ("상담 · 신청을 받는 곳이면 문의 전환이 맞습니다. " + ("다만 최근 30일 한 건도 잡히지 않아, 신청을 마쳤을 때 신호가 가는지 확인해 주세요. " if got and not sum(got) else "")
+                      + "쇼핑몰이면 '구매' 종류의 전환을 따로 만들어 주세요.")
     elif recent == 0:
         st, title, detail = "silent", "구매 전환은 있는데 최근 30일 동안 한 건도 잡히지 않았습니다", "결제 완료 페이지에 태그가 빠졌거나, 태그는 있는데 구매 신호(이벤트)가 안 나가는 경우가 많습니다."
     else:

@@ -623,6 +623,27 @@ class LogicTest(unittest.TestCase):
         self.assertEqual(ga.find_alerts(daily), [])
         self.assertEqual(ga.find_alerts(daily[-1:]), [])
 
+    def test_stopped_for_days_when_google_sends_no_rows(self):
+        """12-24 실제 계정: 12-13 뒤로 멈췄는데 구글이 0원인 날을 안 보내 '운영 중'이라고 썼음."""
+        g = self._g()
+        daily = [{"date": f"2026-12-{d:02d}", "cost": 70_000, "clk": 100, "conv": 0, "sales": 0} for d in range(1, 14)]
+        rep = ga.analyze(g["campaigns"], g["keywords"], g["terms"], daily, Settings.from_dict({"margin": 25}), until="2026-12-23",
+                         status=[{"reasons": ["CAMPAIGN_ENDED", "NEW_UNKNOWN"]}])
+        a = rep["alerts"][0]
+        self.assertEqual((a["type"], a["days"], a["date"]), ("stopped", 10, "2026-12-14"))
+        self.assertIn("10일째", a["title"])
+        self.assertIn("12월 13일까지 하루 평균 70,000원", a["detail"])
+        self.assertIn("구글이 알려 준 까닭: 캠페인 종료일이 지남.", a["detail"])
+        self.assertEqual(len(rep["daily"]), 23)
+        self.assertFalse([p for p in rep["proposals"] if p["op"] in ga.GROW_OPS])          # 멈춘 광고에 늘리자고 하지 않음
+        self.assertIn("10일째", greport.rule_comment(rep)[0])
+        self.assertEqual(greport.payload(rep)["이상신호"][0]["제목"], a["title"])
+
+    def test_lead_conversion_is_not_called_missing_purchase(self):
+        c = ga.conversion_check({"actions": [{"name": "신청", "status": "ENABLED", "category": "SUBMIT_LEAD_FORM", "recent": 0}]})
+        self.assertIn("최근 30일 0건", c["title"])
+        self.assertIn("문의 전환이 맞습니다", c["detail"])
+
     def test_budget_exhaust_hour(self):
         g = self._g()
         s = Settings.from_dict({"margin": 35})
