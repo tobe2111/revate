@@ -166,6 +166,9 @@ class AnalyzeTest(unittest.TestCase):
         rows = [{"date": f"2026-12-{k:02d}", "spend": 30_000, "link_clk": 50} for k in range(1, 9)]
         self.assertEqual(find_alerts(rows, "2026-12-08"), [])
         self.assertEqual([x["type"] for x in find_alerts(rows, "2026-12-09")], ["stopped"])   # 어제 행이 아예 없음 = 0원
+        a = find_alerts(rows, "2026-12-18")[0]                                                # 열흘째여도 계속 알림
+        self.assertEqual((a["days"], a["date"]), (10, "2026-12-09"))
+        self.assertIn("12월 8일까지 하루 평균 30,000원", a["detail"])
         self.assertEqual(find_alerts(rows[:1], ""), [])
 
     def test_basis_all_counts_view(self):

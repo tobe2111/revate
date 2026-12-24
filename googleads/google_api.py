@@ -366,6 +366,14 @@ class GoogleAds:
                         "recent": None if recent is None else round(recent.get(cid_, 0.0), 1)})
         return {"status": status, "actions": out}
 
+    def campaign_status(self, cid: str) -> list[dict]:
+        """켜 둔 캠페인이 실제로 나가고 있는지와, 안 나가면 그 까닭."""
+        rows = self.search(cid, """
+            SELECT campaign.id, campaign.name, campaign.primary_status, campaign.primary_status_reasons
+            FROM campaign WHERE campaign.status = 'ENABLED'""")
+        return [{"id": str(c.get("id", "")), "name": c.get("name", ""), "status": c.get("primaryStatus", ""),
+                 "reasons": c.get("primaryStatusReasons") or []} for c in ((r.get("campaign") or {}) for r in rows)]
+
     def daily(self, cid: str, since: str, until: str) -> list[dict]:
         rows = self.search(cid, f"""
             SELECT segments.date, metrics.cost_micros, metrics.clicks, metrics.conversions, metrics.conversions_value

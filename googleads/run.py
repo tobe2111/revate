@@ -211,7 +211,12 @@ def build(api: GoogleAds, cid: str, s: Settings, today: dt.date, brand_terms=Non
     except GoogleAdsError as e:
         ads = None
         summary(f"⚠️ 광고 문구별 성과를 읽지 못해 문구 제안은 건너뜁니다 ({e.code})")
-    rep = analyze_safe(camps, kws, terms, daily, s, since=a, until=b, days=PERIOD_DAYS, account=info, history=history, weekdays=weekdays, devices=devices, ads=ads, effects=past, hours=hours, margin_rules=margin_rules,
+    try:
+        status = api.campaign_status(cid)
+    except GoogleAdsError as e:
+        status = None
+        summary(f"⚠️ 캠페인 상태를 읽지 못해 멈춘 까닭은 건너뜁니다 ({e.code})")
+    rep = analyze_safe(camps, kws, terms, daily, s, status=status, since=a, until=b, days=PERIOD_DAYS, account=info, history=history, weekdays=weekdays, devices=devices, ads=ads, effects=past, hours=hours, margin_rules=margin_rules,
                   purchase=purchase, brand_terms=brand_terms, actions=actions, today=today)
     try:
         conv = conversion_check(api.conversion_setup(cid))
@@ -342,6 +347,7 @@ def probes(api: GoogleAds, cid: str, since: str, until: str) -> list[tuple[str, 
     return [
         ("키워드 성과", lambda: api.keywords(cid, since, until)),
         ("실제 검색어", lambda: api.search_terms(cid, since, until)),
+        ("캠페인 상태", lambda: api.campaign_status(cid)),
         ("날짜별 합계", lambda: api.daily(cid, since, until)),
         ("요일별 성과", lambda: api.weekdays(cid, since, until)),
         ("기기별 성과", lambda: api.devices(cid, since, until)),

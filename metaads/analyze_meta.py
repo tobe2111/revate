@@ -119,10 +119,17 @@ def find_alerts(daily: list[dict], until: str = "") -> list[dict]:
                     "title": f"어제 광고비가 평소의 {y[0] / avg:.1f}배",
                     "detail": f"어제 {round(y[0]):,}원 (직전 7일 평균 {round(avg):,}원). 예산 · 입찰을 누가 바꿨는지 메타 광고 관리자의 "
                               "'기록'에서 확인해 주세요. 그동안 예산을 늘리는 판단은 '유지'로 쉬어 갑니다."})
-    if sum(1 for x in prev if x[0] > 0) >= STOP_ACTIVE_DAYS and y[0] <= 0 and y[1] <= 0:
-        out.append({"type": "stopped", "level": "높음", "date": last,
-                    "title": "어제 광고가 한 번도 집행되지 않았습니다",
-                    "detail": "결제 수단 문제, 광고 검토 거절, 광고세트 꺼짐 중 하나일 가능성이 큽니다. 메타 광고 관리자의 알림을 확인해 주세요."})
+    n, first = 0, min(by)                        # 며칠째 0원인지. 첫날만 보면 다음 날부터 조용해짐 (구글에서 실제로 열흘 놓침)
+    at = lambda k: by.get((y_day - dt.timedelta(days=k)).isoformat(), [0.0, 0.0])      # noqa: E731
+    while (y_day - dt.timedelta(days=n)).isoformat() >= first and not any(v > 0 for v in at(n)):
+        n += 1
+    before = [at(n + k) for k in range(7)]
+    if n and sum(1 for x in before if x[0] > 0) >= STOP_ACTIVE_DAYS:
+        end = y_day - dt.timedelta(days=n)
+        out.append({"type": "stopped", "level": "높음", "date": (end + dt.timedelta(days=1)).isoformat(), "days": n,
+                    "title": "어제 광고가 한 번도 집행되지 않았습니다" if n == 1 else f"광고가 {n}일째 나가지 않고 있습니다",
+                    "detail": ("" if n == 1 else f"{end.month}월 {end.day}일까지 하루 평균 {round(sum(x[0] for x in before) / 7):,}원씩 쓰다가 멈췄습니다. ") +
+                              "결제 수단 문제, 광고 검토 거절, 광고세트 꺼짐 중 하나일 가능성이 큽니다. 메타 광고 관리자의 알림을 확인해 주세요."})
     return out
 
 
@@ -272,10 +279,11 @@ def analyze(daily: list[dict], recent: list[dict], prior: list[dict], s: Setting
     # 어제 광고비가 튀었으면 늘리는 판단은 '유지'로 쉼 (원인을 모른 채 더 쓰게 하지 않음). 줄이기 판단은 그대로
     alerts = find_alerts(daily, until)
     held_grow = 0
-    if any(a["type"] == "spike" for a in alerts):
+    if alerts:
+        why = "어제 광고비가 평소보다 크게 튀어, 원인을 확인할 때까지 늘리지 않음" if any(a["type"] == "spike" for a in alerts) else "광고가 멈춰 있어, 다시 나갈 때까지 늘리지 않음"
         for it in ads + sets:
             if it.verdict == "증액":
-                set_verdict(it, "유지", s, "어제 광고비가 평소보다 크게 튀어, 원인을 확인할 때까지 늘리지 않음")
+                set_verdict(it, "유지", s, why)
                 held_grow += 1
 
     pstep = round(min(s.step, BUDGET_STEP_MAX) * 100)
