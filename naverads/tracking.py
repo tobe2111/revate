@@ -161,7 +161,7 @@ def check_page(url: str, opener=None, timeout: int = 15, keywords: list[str] | N
             res["keywordMatch"] = any(keyword_match(text, k) for k in keywords)
             if not res["keywordMatch"]:
                 res["notes"].append(f"광고 키워드({', '.join(keywords[:3])}) 내용이 페이지에 보이지 않음, "
-                                    "검색한 손님이 원하는 것을 못 찾고 나가며, 품질지수도 떨어집니다")
+                                    "검색한 손님이 원하는 것을 못 찾고 나가며, 품질 점수도 떨어집니다")
     return res
 
 

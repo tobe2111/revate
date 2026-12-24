@@ -62,7 +62,7 @@ class FakeAPI(NaverAds):
                     "cmp-2": [{"nccAdgroupId": "grp-2", "name": "텀블러 상품", "bidAmt": 300}]}[params["nccCampaignId"]]
         if path == "/ncc/keywords":
             return [{"nccKeywordId": "kw-good", "keyword": "유어팀 텀블러", "bidAmt": 700, "useGroupBidAmt": False},
-                    {"nccKeywordId": "kw-bad", "keyword": "텀블러", "useGroupBidAmt": True, "nccQi": {"qiGrade": 2}},
+                    {"nccKeywordId": "kw-bad", "keyword": "텀블러", "useGroupBidAmt": True, "nccQi": {"qiGrade": 4}, "adRelevanceScore": 2, "expectedClickScore": 5},
                     {"nccKeywordId": "kw-small", "keyword": "텀블러 각인"},
                     {"nccKeywordId": "kw-none", "keyword": "안쓰는 키워드"}]
         if path == "/stats":
@@ -1911,6 +1911,14 @@ class EffectivenessTest(unittest.TestCase):
                  "after": {"profitPerDay": 0, "salesPerDay": 3000}}] * 5
         self.assertEqual(tune(None, sold, blind)["downRatio"], 0.75)
 
+    def test_quality_uses_new_naver_scores_not_dead_grade(self):
+        """12-24 실제 계정: 옛 등급은 543개 모두 4, 새 점수(1~10)만 뜻이 있음"""
+        from optimize import quality_grade
+        self.assertEqual(quality_grade({"nccQi": {"qiGrade": 4}, "adRelevanceScore": 2, "expectedClickScore": 9}), 2)
+        self.assertEqual(quality_grade({"adRelevanceScore": 8}), 8)
+        for bad in ({"nccQi": {"qiGrade": 1}}, {}, {"adRelevanceScore": None, "expectedClickScore": 0}, {"adRelevanceScore": "3"}):
+            self.assertIsNone(quality_grade(bad))
+
     def test_auto_tune_stays_off_whatever_mail_switch(self):
         """이득이 확인되지 않은 기준 다듬기는 메일 스위치와 상관없이 적용하지 않음. 조치 목록은 주간 보고용으로 그대로 돌려줌."""
         import run
@@ -2214,7 +2222,7 @@ class ConsultTest(unittest.TestCase):
         self.assertIn("콘텐츠 매체", media["title"] + media["detail"])
         self.assertIn("매체에서", media["detail"])
         self.assertEqual([x["name"] for x in res["lowCtr"]], ["침대"])
-        self.assertIn("품질지수", to_markdown(res))
+        self.assertIn("품질 점수", to_markdown(res))
 
     def _gfa_rows(self):
         rows = [["일자", "캠페인", "광고그룹", "소재", "연령", "성별", "노출", "클릭", "총비용",

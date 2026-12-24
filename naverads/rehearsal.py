@@ -108,6 +108,8 @@ def main() -> int:
                          f" {x.get('stop') or ''} {x.get('why') or ''} {x.get('error') or ''}").rstrip()
             if g.get("contractBreak"):
                 problems.append(f"{tag}: 엔진과 홈페이지 조건이 어긋나 자동 운영이 멈춤 (판단 기준 {rep.get('mode')})")
+        kws = [i for i in rep.get("items") or [] if i.get("level") == "keyword"]
+        line += f" · 품질 점수 {sum(1 for i in kws if i.get('qi'))}/{len(kws)}개 읽음, 낮음 {len(rep.get('lowQuality') or [])}"
         print(line)
     summary = "\n".join(["## 리허설 (실제 계정 · 읽기만)", "", *(f"- ⚠ {p}" for p in problems)] or [])
     if os.environ.get("GITHUB_STEP_SUMMARY"):

@@ -1,4 +1,4 @@
-"""성과를 올리는 계산들, 이익이 가장 큰 입찰가, 예산 소진, 품질지수, 잘 되는 검색어,
+"""성과를 올리는 계산들, 이익이 가장 큰 입찰가, 예산 소진, 품질 점수, 잘 되는 검색어,
 광고 문구 A/B 판정, 효과 검증 실험, 과거 데이터 검증(백테스트).
 모두 추천만 합니다. 실제 반영은 운영사가 '적용' 버튼으로."""
 
@@ -14,7 +14,7 @@ from naver_api import NaverAdsError, to_num
 
 BID_GRID = (0.7, 0.85, 1.0, 1.15, 1.3)
 MAX_BID_OPT = 60          # 고객사당 입찰가 최적화할 키워드 수 (호출 수 제한)
-LOW_QI = 3                # 품질지수(1~7 막대) 이 이하면 낮음
+LOW_QI = 3                # 네이버 품질 점수(연관성 · 예상 클릭, 각 1~10) 이 이하면 낮음
 BUDGET_STEADY_SHARE = 0.8  # 최근 7일 하루 평균이 예산의 이 비율 이상이면 '늘 모자람'
 BUDGET_STOP_HOUR = 21     # 이 시각 전에 광고가 멈췄으면 '예산 소진'
 
@@ -509,7 +509,20 @@ def budget_shift(limited: list[dict], camp_items: list, campaigns: list[dict], d
     return out
 
 
-# ───────── 3. 품질지수 ─────────
+# ───────── 3. 네이버 품질 점수 ─────────
+# 옛 품질지수(nccQi.qiGrade)는 네이버가 파워링크 제공을 끝내 모든 키워드가 기본값 4로만 옴 (12-24 실제 계정 9곳 543개 전부 4 → 이 진단이
+# 몇 달째 한 번도 안 나왔음). 대신 키워드에 새로 오는 두 점수(adRelevanceScore 연관성 · expectedClickScore 예상 클릭, 1~10)를 씀.
+# 최근 노출이 없는 키워드는 점수가 안 옴. 점수가 입찰가 · 순위에 얼마나 드는지는 네이버가 밝히지 않아 아낄 돈은 계산하지 않음.
+def score10(v) -> int | None:
+    return int(v) if isinstance(v, (int, float)) and not isinstance(v, bool) and 1 <= v <= 10 else None
+
+
+def quality_grade(k: dict) -> int | None:
+    """두 점수 가운데 낮은 쪽. 새 점수가 없으면 None (옛 등급은 믿을 수 없어 쓰지 않음)."""
+    got = [x for x in (score10(k.get("adRelevanceScore")), score10(k.get("expectedClickScore"))) if x]
+    return min(got) if got else None
+
+
 QI_LOW_CTR = 0.7          # 같은 광고그룹 키워드 평균 클릭률의 이 비율 미만이면 '덜 눌림'
 
 
@@ -518,8 +531,8 @@ def _squash(text: str) -> str:
 
 
 def quality_fix(it: Item, group_ads: list[dict], group_ctr: float) -> tuple[str, str]:
-    """품질지수가 낮은 이유를 가장 흔한 순서로 짚습니다 → (원인 코드, 고칠 방법).
-    네이버 품질지수는 '키워드 ↔ 광고 문구 ↔ 랜딩 페이지'가 얼마나 맞는지와 클릭률로 매겨집니다."""
+    """품질 점수가 낮은 이유를 가장 흔한 순서로 짚습니다 → (원인 코드, 고칠 방법).
+    네이버 품질 점수는 '키워드 ↔ 광고 문구 ↔ 랜딩 페이지'가 얼마나 맞는지와 클릭률로 매겨집니다."""
     kw = _squash(it.name)
     texts = [str(t) for a in group_ads for t in [a.get("headline", ""), a.get("description", ""), *a.get("headlines", []), *a.get("descriptions", [])]]
     if group_ads and kw and not any(kw in _squash(t) or "{keyword" in t.lower() for t in texts):
@@ -548,6 +561,7 @@ def low_quality(items: list[Item], text_ads: list[dict] | None = None) -> list[d
         g_imp, g_clk = grp.get(it.adgroup_id, (0.0, 0.0))
         cause, fix = quality_fix(it, ads_by_group.get(it.adgroup_id, []), g_clk / g_imp if g_imp else 0)
         out.append({"id": it.id, "name": it.name, "campaign": it.campaign, "adgroup": it.adgroup, "adgroupId": it.adgroup_id, "qi": it.extra["qi"],
+                    "relScore": it.extra.get("relScore"), "clkScore": it.extra.get("clkScore"),
                     "cost": round(it.cost), "clk": round(it.clk), "cause": cause, "fix": fix})
     return out
 
@@ -1022,7 +1036,7 @@ def extension_effect(api, cid: str, added: dict, until: dt.date) -> list[dict]:
 
 def extension_audit(api, cid: str, items: list[Item], info: dict | None = None, place_groups: set[str] = frozenset()) -> list[dict]:
     """확장소재(이미지 · 서브링크 · 가격 · 홍보문구 · 전화 등)가 없거나 1종뿐인 큰 광고그룹.
-    확장소재를 붙이면 광고가 크게 보여 같은 순위에서도 클릭률이 오르고, 품질지수가 올라 클릭 단가가 내려감.
+    확장소재를 붙이면 광고가 크게 보여 같은 순위에서도 클릭률이 오르고, 품질 점수에도 도움이 됨.
     info 를 주면 noPromo(홍보문구가 빠진 그룹 이름, 광고비 큰 순) · added(종류마다 단 날) · profile(종류별 개수)을 담아 줌.
     플레이스 광고그룹(place_groups)은 파워링크용 확장소재를 붙일 수 없어(업종별 인기메뉴 · 뷰티스타일 등만) 보지 않음."""
     total = sum(it.cost for it in items) or 1
@@ -1076,7 +1090,7 @@ def extension_audit(api, cid: str, items: list[Item], info: dict | None = None, 
     if none:
         out.append({"type": "structure", "title": f"확장소재가 하나도 없는 광고그룹 {len(none)}개",
                     "detail": "광고비가 큰 그룹인데 이미지 · 서브링크 · 가격 · 홍보문구 같은 확장소재가 없습니다. 붙이면 광고가 크게 보여 "
-                              "같은 순위에서도 더 많이 눌리고, 품질지수가 올라 클릭 단가가 내려갑니다. 예) "
+                              "같은 순위에서도 더 많이 눌리고, 네이버 품질 점수에도 도움이 됩니다. 예) "
                               + ", ".join(n for n, _ in none[:5])})
     if thin:
         out.append({"type": "structure", "title": f"확장소재가 한 종류뿐인 광고그룹 {len(thin)}개",
@@ -1210,7 +1224,7 @@ def silent_audit(silent: list[Item]) -> list[dict]:
     return [{"type": "structure", "title": f"4주 동안 한 번도 노출되지 않은 키워드 {len(silent)}개",
              "detail": f"예) {', '.join(it.name for it in silent[:5])} (광고그룹: {', '.join(groups[:3])}). "
                        "검색하는 사람이 거의 없거나 입찰가가 최소 노출선보다 낮은 경우입니다. 꼭 필요한 말이면 입찰가를 확인하고, "
-                       "아니면 정리하세요, 키워드가 적고 깔끔해야 문구가 키워드와 잘 맞아 품질지수도 오릅니다."}]
+                       "아니면 정리하세요, 키워드가 적고 깔끔해야 문구가 키워드와 잘 맞아 품질 점수도 오릅니다."}]
 
 
 def structure_audit(items: list[Item], text_ads: list[dict], campaigns: list[dict]) -> list[dict]:
@@ -1244,7 +1258,7 @@ def structure_audit(items: list[Item], text_ads: list[dict], campaigns: list[dic
         out.append({"type": "structure", "title": f"하루 예산이 없는 캠페인 {len(open_)}개",
                     "detail": "예산 한도가 없으면 경쟁이 심한 날 광고비가 크게 나갈 수 있습니다. 평소 하루 광고비의 1.5배 정도로 "
                               "한도를 두는 것을 추천합니다. 예) " + ", ".join(str(c.get("name", "")) for c in open_[:5])})
-    # 4) 키워드가 너무 많은 광고그룹, 문구가 키워드와 안 맞아 품질지수가 떨어지기 쉬움
+    # 4) 키워드가 너무 많은 광고그룹, 문구가 키워드와 안 맞아 품질 점수가 떨어지기 쉬움
     per_group: dict[str, list[Item]] = {}
     for it in items:
         if it.level == "keyword":
@@ -1252,7 +1266,7 @@ def structure_audit(items: list[Item], text_ads: list[dict], campaigns: list[dic
     big = [v for v in per_group.values() if len(v) > BIG_GROUP]
     if big:
         out.append({"type": "structure", "title": f"키워드가 {BIG_GROUP}개 넘는 광고그룹 {len(big)}개",
-                    "detail": "한 그룹에 키워드가 많으면 광고 문구가 검색어와 덜 맞아 품질지수가 떨어지기 쉽습니다. 뜻이 비슷한 "
+                    "detail": "한 그룹에 키워드가 많으면 광고 문구가 검색어와 덜 맞아 품질 점수가 떨어지기 쉽습니다. 뜻이 비슷한 "
                               "키워드끼리 20~50개 정도로 나누는 것을 추천합니다. 예) " + ", ".join(v[0].adgroup for v in big[:5])})
     # 5) 뜻이 다른 키워드가 섞인 광고그룹, 구체적인 쪼개기 안 (묶음 · 키워드 · 광고비)
     splits = []
@@ -1265,7 +1279,7 @@ def structure_audit(items: list[Item], text_ads: list[dict], campaigns: list[dic
         out.append({"type": "structure", "title": f"뜻이 다른 키워드가 섞인 광고그룹 {len(splits)}개",
                     "detail": " / ".join(x["text"] for x in splits[:3])
                               + ", 묶음마다 광고그룹을 따로 만들고, 제목에 그 묶음의 핵심어를 넣으세요. "
-                                "검색어와 문구가 맞으면 품질지수가 올라 같은 순위를 더 싸게 삽니다.",
+                                "검색어와 문구가 맞으면 더 잘 눌리고 네이버 품질 점수에도 도움이 됩니다.",
                     "splits": splits[:5]})
     return out
 

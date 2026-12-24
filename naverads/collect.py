@@ -16,7 +16,7 @@ from conversions import BASIS_NAMES, aggregate, parse_rows as parse_conv, trustw
 from conversions import apply as apply_conv
 from naver_api import NaverAds, NaverAdsError, to_num
 from optimize import TOP_RANK  # noqa: E402
-from optimize import (competition_alert, silent_audit, review_audit, unlinked_audit, review_block, extension_audit, brand_audit, structure_audit, ab_tests, assign_experiment, backtest, budget_exhaustion, fetch_periods, sim_tune, low_quality, optimize_bids,
+from optimize import (quality_grade, score10, competition_alert, silent_audit, review_audit, unlinked_audit, review_block, extension_audit, brand_audit, structure_audit, ab_tests, assign_experiment, backtest, budget_exhaustion, fetch_periods, sim_tune, low_quality, optimize_bids,
                       positive_candidates, brand_name)
 from tracking import assess, place_only
 from setup_plan import setup_plan
@@ -695,8 +695,8 @@ def _extras(api, cid, s, result, daily, camp_name, group_names, product_items, t
     lq = low_quality(result["items"], text_ads)
     if lq:
         out["lowQuality"] = lq
-        insights.append({"type": "quality", "title": f"품질지수가 낮은 키워드 {len(lq)}개",
-                         "detail": "품질지수가 낮으면 같은 순위를 더 비싸게 삽니다. "
+        insights.append({"type": "quality", "title": f"네이버 품질 점수가 낮은 키워드 {len(lq)}개",
+                         "detail": "네이버가 검색어와 광고가 덜 맞거나 덜 눌릴 것으로 보는 키워드입니다(10점 중 3점 이하). "
                                    + " / ".join(f"{q['name']}: {q['fix']}" for q in lq[:2])
                                    + f" (낮은 키워드 광고비 합계 {won(sum(q['cost'] for q in lq))})"})
 
@@ -1391,7 +1391,7 @@ def build_report(api: NaverAds, client: dict, s: Settings, today: dt.date, *,
                         bid=to_num(g.get("bidAmt") if k.get("useGroupBidAmt") else k.get("bidAmt")),
                         campaign_id=c["nccCampaignId"], adgroup_id=g["nccAdgroupId"],
                         use_group_bid=bool(k.get("useGroupBidAmt")),
-                        extra={"qi": (k.get("nccQi") or {}).get("qiGrade"),
+                        extra={"qi": quality_grade(k), "relScore": score10(k.get("adRelevanceScore")), "clkScore": score10(k.get("expectedClickScore")),
                                # 사람이 일부러 끈 것(키워드 · 그룹 · 캠페인)과 검수 보류는 '노출 0' 점검에서 뺌
                                "off": bool(k.get("userLock") or g.get("userLock") or c.get("userLock") or review_block(k)),
                                "regTm": str(k.get("regTm") or "")[:10]},
