@@ -20,7 +20,7 @@ from accounts import dashboard_accounts, load_accounts  # noqa: E402
 from analyze import Settings, exposure_profile, spend_profile, trial_profile  # noqa: E402
 from collect import build_report, weekly_past  # noqa: E402
 from naver_api import NaverAds  # noqa: E402
-from run import KST, Dashboard, is_managed  # noqa: E402
+from run import KST, Dashboard, is_managed, pulse_line  # noqa: E402
 
 EXTRA = int(os.environ.get("REHEARSAL_EXTRA", "2"))        # 자동 운영 고객 말고 더 돌려 볼 AI 관리 고객 수
 CLIENT_S = 10 * 60
@@ -45,6 +45,7 @@ def main() -> int:
     lr = res0.get("learning") or {}
     print(f"업체 간 학습: 기록 {lr.get('recorded', '?')}개 · 채점 {lr.get('basis')} · 반영 "
           f"{ {k: v for k, v in lr.items() if k not in ('basis', 'recorded') and v} or '아직 없음' }")
+    print(pulse_line(res0.get("pulse")))
     web, note = dashboard_accounts()
     accounts = load_accounts(make=NaverAds, extra=web)
     clients = [{k: c[k] for k in ("id", "name", "loginId")} for c in accounts.clients]

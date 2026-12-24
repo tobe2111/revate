@@ -238,6 +238,15 @@ def apply_learning(configs: dict, learning: dict | None) -> str:
     return " · ".join([f"증액 문턱 {up:+.2f} · 감액 문턱 {down:+.2f}", *got])
 
 
+def pulse_line(pulse: dict | None) -> str:
+    """작동 점검(홈페이지 featurePulse): 기능마다 최근 리포트에서 결과가 나온 업체 수. 오류 없이 조용히 안 도는 기능을 찾음 (개수만)."""
+    if not isinstance(pulse, dict) or not isinstance(pulse.get("list"), list):
+        return f"작동 점검: 읽지 못함 {(pulse or {}).get('error', '') if isinstance(pulse, dict) else ''}".rstrip()
+    dead = pulse.get("dead") or []
+    return (f"작동 점검 (업체 {pulse.get('clients')}곳): " + (f"⚠ 한 곳도 안 나옴: {', '.join(dead)}" if dead else "조용히 멈춘 기능 없음")
+            + " · " + " ".join(f"{x.get('name')} {x.get('n')}/{x.get('of')}" + "," for x in pulse["list"]).rstrip(","))
+
+
 def is_managed(conf: dict) -> bool:
     """'AI 관리'(매일 아침 분석 · 자동 운영 대상). 홈페이지가 아직 이 칸을 안 주면(예전 판) 메일 발송 켜짐으로 대신."""
     conf = conf or {}
