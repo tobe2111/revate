@@ -1552,7 +1552,8 @@ def build_report(api: NaverAds, client: dict, s: Settings, today: dt.date, *,
         suggestions = suggestions[:10]
 
     alerts = (find_alerts(daily, has_conversion=result["mode"] == "profit", bizmoney=api.bizmoney(cid),
-                          period_cost=result["totals"]["cost"], ad_kinds=ad_kinds)
+                          period_cost=result["totals"]["cost"], ad_kinds=ad_kinds,
+                          period_clk=result["totals"]["clk"])
               if kind == "daily" else [])
     if lead_info:
         from leads import health

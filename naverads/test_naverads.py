@@ -471,6 +471,28 @@ class AlertTest(unittest.TestCase):
         titles = [x["title"] for x in find_alerts(daily, has_conversion=True)]
         self.assertTrue(any("노출·클릭되지 않음" in t for t in titles))
 
+    def test_empty_balance_says_already_stopped(self):
+        """충전금이 바닥나 하루 이틀 멈춘 계정에 '오늘 안에 멈출 수 있습니다'라고 하지 않음 (12-24 hueatt)."""
+        from plan import build_plan
+        z = self.day(0, conv=0, sales=0, clk=0)
+        run = lambda gap, biz: find_alerts([self.day(8000)] * 12 + [z] * gap, has_conversion=False, bizmoney=biz)
+        for gap in (1, 2):
+            a = run(gap, 611)
+            self.assertEqual([(x["type"], x["stoppedDays"]) for x in a], [("balance", gap)])        # '노출 없음'과 겹치지 않음
+            p = build_plan({"alerts": a})[0]
+            self.assertEqual(p["title"], "비즈머니 충전, 잔액 611원")
+            self.assertIn(f"{gap}일째 나가지 않고", p["why"])
+        self.assertNotIn("stoppedDays", str(run(1, 20000)))      # 돈이 남았으면 까닭을 단정하지 않음
+        self.assertNotIn("stoppedDays", str(run(0, 611)))        # 어제까지 나갔으면 '곧 멈춤'
+        self.assertIn("오늘 안에", build_plan({"alerts": run(0, 611)})[0]["why"])
+
+    def test_unknown_stop_points_at_thin_balance(self):
+        z = self.day(0, conv=0, sales=0, clk=0)
+        run = lambda biz: find_alerts([z] * 14, has_conversion=False, period_cost=87165, period_clk=42, bizmoney=biz)[0]
+        self.assertEqual(run(2552)["cause"], "unknown")
+        self.assertIn("클릭 1번 값 정도", run(2552)["detail"])
+        self.assertIn("순서로 확인", run(500000)["detail"])
+
     def test_stopped_for_days_keeps_warning(self):
         """멈춘 지 4일째부터 경고가 사라지던 것 (12-23: 멈춘 6곳 중 5곳이 경고 없음)."""
         from plan import build_plan

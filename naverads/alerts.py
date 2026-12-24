@@ -26,21 +26,29 @@ def stopped_days(daily: list[dict]) -> int:
     return n
 
 
-def stop_cause(bizmoney: float | None, day_cost: float, ad_kinds: dict[str, int] | None) -> tuple[str, str]:
+def stop_cause(bizmoney: float | None, day_cost: float, ad_kinds: dict[str, int] | None, cpc: float = 0) -> tuple[str, str]:
     """(까닭 이름, 사장님이 할 일). 확실히 아는 것만 단정하고, 모르면 볼 곳을 순서대로 알려 줌."""
-    if bizmoney is not None and bizmoney < max(1000, day_cost * 0.5):
+    if balance_out(bizmoney, day_cost):
         return "balance", (f"비즈머니(광고 충전금)가 {won(bizmoney)} 남아 광고가 나가지 못합니다. 네이버 광고시스템 오른쪽 위 '비즈머니'에서 "
                            "충전하면 다시 나갑니다. '자동 충전'을 켜 두면 다시 멈추지 않습니다.")
     if ad_kinds and not any("[" not in k and "(" not in k for k in ad_kinds):
         return "off", ("켜져 있는 광고 소재가 하나도 없습니다 (꺼 두었거나 네이버 검수에서 막힘). 네이버 광고시스템에서 광고 상태를 확인해 주세요. "
                        "일부러 끄신 것이면 그대로 두셔도 됩니다.")
+    if bizmoney is not None and cpc > 0 and bizmoney < cpc * 3:      # 단정은 못 하지만 충전금부터 보는 게 맞음 (12-24 서초와이즈치과: 2,552원 · 클릭 1번 2,075원)
+        return "unknown", (f"비즈머니가 {won(bizmoney)} 남아 클릭 {max(1, int(bizmoney // cpc))}번 값 정도입니다 (클릭 1번 평균 {won(cpc)}). 먼저 충전해 보시고, "
+                           "그래도 나가지 않으면 캠페인 · 광고그룹이 꺼져 있는지 확인해 주세요. 일부러 끄신 것이면 그대로 두셔도 됩니다.")
     return "unknown", ((f"비즈머니는 {won(bizmoney)} 남아 있습니다. " if bizmoney is not None else "")
                        + "네이버 광고시스템에서 ① 비즈머니 잔액 ② 캠페인 · 광고그룹이 꺼져 있는지 ③ 하루 예산과 노출 기간 순서로 확인해 주세요. "
                          "일부러 끄신 것이면 그대로 두셔도 됩니다.")
 
 
+def balance_out(bizmoney: float | None, day_cost: float) -> bool:
+    """충전금이 하루 광고비의 절반도 안 남아 광고가 나가기 어려운가."""
+    return bizmoney is not None and bizmoney < max(1000, day_cost * 0.5)
+
+
 def find_alerts(daily: list[dict], *, has_conversion: bool, bizmoney: float | None = None,
-                period_cost: float = 0, ad_kinds: dict[str, int] | None = None) -> list[dict]:
+                period_cost: float = 0, ad_kinds: dict[str, int] | None = None, period_clk: float = 0) -> list[dict]:
     alerts: list[dict] = []
     if len(daily) < 2:
         return alerts
@@ -62,13 +70,21 @@ def find_alerts(daily: list[dict], *, has_conversion: bool, bizmoney: float | No
     stopped = gap >= STOP_DAYS and bool(spent_days or period_cost > 0)      # 한 달 내내 0원인 계정은 원래 쉬는 곳이라 말하지 않음
     if stopped:
         day_cost = sum(spent_days) / len(spent_days) if spent_days else 0
-        cause, how = stop_cause(bizmoney, day_cost, ad_kinds)
+        cause, how = stop_cause(bizmoney, day_cost, ad_kinds, period_cost / period_clk if period_clk else 0)
         alerts.append({
             "type": "stopped", "level": "높음" if gap <= STOP_URGENT_DAYS else "주의",
             "title": f"광고가 {gap}일{' 넘게' if gap == len(daily) else '째'} 멈춰 있습니다", "detail": how,
             "days": gap, "cause": cause, **({"bizmoney": round(bizmoney)} if bizmoney is not None else {}),
         })
-    elif len(active_days) >= 5 and y["cost"] == 0 and y.get("clk", 0) == 0:
+    # 멈춘 지 하루 이틀이어도 충전금이 바닥이면 까닭이 분명함, '오늘 안에 멈출 수 있음'이 아니라 '이미 멈춤'으로 (12-24 hueatt: 611원 · 이틀째 0원)
+    out_now = not stopped and gap >= 1 and avg_cost > 0 and balance_out(bizmoney, sum(d["cost"] for d in active_days) / max(1, len(active_days)))
+    if out_now:
+        alerts.append({
+            "type": "balance", "level": "높음", "title": f"충전금이 바닥나 광고가 {gap}일째 나가지 않고 있습니다",
+            "detail": f"비즈머니(광고 충전금)가 {won(bizmoney)} 남았습니다. 충전하면 다시 나갑니다. '자동 충전'을 켜 두면 다시 멈추지 않습니다.",
+            "bizmoney": round(bizmoney), "daysLeft": 0, "avgCost": round(avg_cost), "stoppedDays": gap,
+        })
+    elif not stopped and len(active_days) >= 5 and y["cost"] == 0 and y.get("clk", 0) == 0:
         alerts.append({
             "level": "높음", "title": "어제 광고가 한 번도 노출·클릭되지 않음",
             "detail": "비즈머니 소진, 광고 검수 보류, 캠페인 일시중지 중 하나일 가능성이 큽니다. 광고시스템을 확인해보세요.",
@@ -89,7 +105,7 @@ def find_alerts(daily: list[dict], *, has_conversion: bool, bizmoney: float | No
             })
 
     # 4) 비즈머니 잔액 부족
-    if not stopped and bizmoney is not None and avg_cost > 0 and bizmoney < avg_cost * LOW_BALANCE_DAYS:
+    if not stopped and not out_now and bizmoney is not None and avg_cost > 0 and bizmoney < avg_cost * LOW_BALANCE_DAYS:
         days = bizmoney / avg_cost
         alerts.append({
             "level": "높음" if days < 1 else "주의",
