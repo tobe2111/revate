@@ -18,7 +18,7 @@ from naver_api import NaverAds, NaverAdsError, to_num
 from optimize import TOP_RANK  # noqa: E402
 from optimize import (competition_alert, silent_audit, review_audit, review_block, extension_audit, brand_audit, structure_audit, ab_tests, assign_experiment, backtest, budget_exhaustion, fetch_periods, sim_tune, low_quality, optimize_bids,
                       positive_candidates, brand_name)
-from tracking import assess
+from tracking import assess, place_only
 from setup_plan import setup_plan
 
 PLACE_AD_TYPES = {"LOCAL_AD", "PLACE_AD", "ADVOOST_PLACE_AD"}      # 플레이스 광고 소재
@@ -363,7 +363,7 @@ def _extras(api, cid, s, result, daily, camp_name, group_names, product_items, t
             campaigns: list[dict] | None = None, conv=None, camp_items=None, do_backtest: bool = False,
             today: dt.date | None = None, lag_info: dict | None = None, brand: str = "",
             blocked: list[dict] | None = None, silent: list[Item] | None = None, exp_groups: set[str] | None = None,
-            creative_ai: bool = True, place_groups: set[str] | None = None) -> dict:
+            creative_ai: bool = True, place_groups: set[str] | None = None, site: str = "") -> dict:
     """요일·시간대·기기 / 쇼핑 상품 / 광고 문구 / 제외 키워드. 하나가 실패해도 나머지는 계속."""
     profit_mode = result["mode"] == "profit"
     insights: list[dict] = []
@@ -574,7 +574,7 @@ def _extras(api, cid, s, result, daily, camp_name, group_names, product_items, t
             already = {n["term"] for n in neg}
             cands = [k for k, v in sorted(spent.items(), key=lambda kv: -kv[1]) if v > 0 and k not in already]
             kws = [it.name for it in sorted(result["items"], key=lambda i: -i.cost) if it.level == "keyword"]
-            return classify_search_terms(cands, kws, brand)
+            return classify_search_terms(cands, kws, brand, **({"site": site} if site else {}))
         ai_flag = soft("검색어 뜻 분석", intents) or {}
         if ai_flag:
             acc: dict[tuple[str, str], list[float]] = {}
@@ -739,7 +739,7 @@ def _extras(api, cid, s, result, daily, camp_name, group_names, product_items, t
         out["extEffect"] = eff
     shapes = soft("설정 모양 확인", lambda: shape_probe(api, cid, result["items"])) or []
     diagnostics.extend(shapes)
-    struct += soft("업체명 키워드 점검", lambda: brand_audit(result["items"], brand)) or []
+    struct += soft("업체명 키워드 점검", lambda: brand_audit(list(result["items"]) + list(silent or []), brand)) or []
     struct = review_audit(blocked or []) + struct      # 노출 자체가 안 되는 문제가 가장 급함
     struct += silent_audit(silent or [])
     struct += competition_alert(result["items"])
@@ -1542,19 +1542,26 @@ def build_report(api: NaverAds, client: dict, s: Settings, today: dt.date, *,
     if kind == "daily":
         if ads_failed:
             diagnostics.append("소재 목록 일부를 못 가져옴")
+        tracking: dict = {}
+        try:
+            tracking = assess(*landing_order(landing_urls, landing_group, result["items"]),
+                                       result["mode"] == "profit" or has_conversion_data(result["items"]))
+            shown = {k for k in ad_kinds if "[" not in k}
+            if not tracking.get("pages") and shown and shown <= PLACE_AD_TYPES:
+                tracking = place_only()
+        except Exception as e:  # noqa: BLE001
+            diagnostics.append(f"전환 추적 점검 실패: {type(e).__name__}")
         extra = _extras(api, cid, s, result, daily, camp_name, group_names, product_items, text_ads,
                         d(since), d(until), last_day, use_ai, diagnostics, campaigns=campaigns, conv=conv,
                         camp_items=camp_items, do_backtest=backtest_today, today=today, lag_info=lag_info,
                         brand=brand_name(client.get("name", "")), blocked=blocked, silent=silent, exp_groups=exp_groups,
-                        creative_ai=creative_ai, place_groups=place_groups)
+                        creative_ai=creative_ai, place_groups=place_groups,
+                        site=" / ".join(dict.fromkeys(p["title"] for p in tracking.get("pages") or [] if p.get("title")))[:200])
         extra["adKinds"] = " · ".join(f"{k} {n}개" for k, n in sorted(ad_kinds.items(), key=lambda x: -x[1])) or "없음"
         if ad_shape:       # 문구 분석이 못 읽는 소재가 있음 (칸 이름만)
             extra["adShape"] = " / ".join(f"{k}: {v}" for k, v in ad_shape.items())[:3000]
-        try:
-            extra["tracking"] = assess(*landing_order(landing_urls, landing_group, result["items"]),
-                                       result["mode"] == "profit" or has_conversion_data(result["items"]))
-        except Exception as e:  # noqa: BLE001
-            diagnostics.append(f"전환 추적 점검 실패: {type(e).__name__}")
+        if tracking:
+            extra["tracking"] = tracking
         try:
             ls = landing_scores(landing_group, result["items"])
             if ls:

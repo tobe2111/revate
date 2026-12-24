@@ -109,31 +109,50 @@ def segment_insights(rows: list[dict], kind: str, s: Settings) -> list[dict]:
     return out
 
 
+def _term_row(cols: list[str]) -> tuple[int, int, int] | None:
+    """(광고그룹 칸, 검색어 칸, 숫자가 시작될 수 있는 첫 칸). 기기 칸(P · M)이 있으면 그 뒤부터가 숫자."""
+    gi = next((i for i, c in enumerate(cols) if c.startswith("grp-")), -1)
+    if gi < 0:
+        return None
+    dev = next((i for i in range(gi + 2, len(cols)) if cols[i].strip().upper() in ("P", "M")), -1)
+    term_i = next((i for i in range(gi + 1, len(cols))
+                   if cols[i].strip() and not cols[i].replace(".", "").replace("-", "").isdigit()
+                   and not cols[i].startswith(("nad-", "nkw-"))), -1)
+    if dev >= 0 and (term_i < 0 or term_i >= dev):
+        term_i = gi + 1                       # '1004' 처럼 숫자뿐인 검색어
+    return (gi, term_i, max(term_i, dev) + 1) if term_i >= 0 else None
+
+
 def parse_search_terms(rows: list[list[str]]) -> list[dict]:
     """EXPKEYWORD(검색어 보고서) TSV 줄 → [{adgroup, term, imp, clk, cost}].
-    열 순서가 문서마다 달라, 'grp-' 로 시작하는 광고그룹 ID 다음의 첫 글자 칸을 검색어로,
-    그 뒤 숫자 칸을 노출·클릭·비용 순으로 봅니다. 앞뒤가 안 맞는 줄은 버립니다."""
+    네이버 순서: 날짜 · 고객 · 캠페인 · 광고그룹 · 검색어 · 매체 · 기기 · 검색어 종류(0/1) · 노출 · 클릭 · 비용 …
+    칸 위치는 줄마다 따로 찾지 않고 보고서 전체에서 가장 잘 맞는 한 곳으로 정함. 줄마다 찾으면 확장 검색(종류 1) · 노출 50번이 넘는 줄에서
+    '매체 번호 · 1 · 노출'을 '노출 · 클릭 · 비용'으로 잘못 읽어 클릭률이 0.0%로, 노출 수가 광고비로 나왔음 (12-24)."""
+    parsed = [(cols, at) for cols in rows if (at := _term_row(cols))]
+
+    def triple(cols, c):
+        cells = [x.strip() for x in cols[c:c + 3]]
+        if len(cells) < 3 or not all(x.replace(".", "", 1).isdigit() for x in cells):
+            return None
+        imp, clk, cost = (to_num(x) for x in cells)
+        # 네이버 최소 클릭 단가 50원 이상, 클릭이 없으면 비용도 없음
+        fits = imp >= clk and cost >= clk * 50 and (clk > 0 or cost == 0)
+        return (imp, clk, cost) if fits else None
+
+    score: dict[int, int] = {}
+    for cols, (_, _, start) in parsed:
+        for c in range(start, len(cols) - 2):
+            t = triple(cols, c)
+            if t and t[0] > 0:
+                score[c] = score.get(c, 0) + 1
+    if not score:
+        return []
+    col = min(score, key=lambda c: (-score[c], c))
     out = []
-    for cols in rows:
-        gi = next((i for i, c in enumerate(cols) if c.startswith("grp-")), -1)
-        if gi < 0:
-            continue
-        term_i = next((i for i in range(gi + 1, len(cols))
-                       if cols[i].strip() and not cols[i].replace(".", "").replace("-", "").isdigit()
-                       and not cols[i].startswith(("nad-", "nkw-"))), -1)
-        if term_i < 0:
-            continue
-        nums = [to_num(c) for c in cols[term_i + 1:] if c.replace(".", "").replace("-", "").isdigit()]
-        nums = [n for n in nums if n >= 0]
-        if len(nums) < 3:
-            continue
-        # 앞쪽 매체·기기 코드는 건너뛰고 '노출 ≥ 클릭', '비용 ≥ 클릭 × 50원'(네이버 최소 클릭 단가 70원)
-        # 이 맞는 첫 묶음을 노출·클릭·비용으로 봄
-        for j in range(len(nums) - 2):
-            imp, clk, cost = nums[j], nums[j + 1], nums[j + 2]
-            if imp > 0 and imp >= clk and cost >= clk * 50 and (clk > 0 or cost == 0):
-                out.append({"adgroup": cols[gi], "term": cols[term_i].strip(), "imp": imp, "clk": clk, "cost": cost})
-                break
+    for cols, (gi, term_i, _) in parsed:
+        t = triple(cols, col)
+        if t and t[0] > 0:
+            out.append({"adgroup": cols[gi], "term": cols[term_i].strip(), "imp": t[0], "clk": t[1], "cost": t[2]})
     return out
 
 
