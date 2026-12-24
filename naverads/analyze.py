@@ -792,6 +792,8 @@ def rule_summary(result: dict, s: Settings, label: str = "항목") -> list[str]:
     """AI 를 쓸 수 없을 때도 보낼 수 있는 기본 요약 문장."""
     t = result["totals"]
     items: list[Item] = result["items"]
+    if not t["cost"] and not t["clk"]:
+        return ["분석 기간에 나간 광고비와 클릭이 없습니다. 광고를 쉬는 중이면 그대로 두셔도 되고, 아니라면 네이버 광고시스템에서 캠페인이 켜져 있는지 확인해 주세요."]
     if result.get("mode") == "efficiency":
         lines = [f"광고비 {won(t['cost'])}, 클릭 {t['clk']:,}회 (클릭당 {won(t['cost'] / t['clk'] if t['clk'] else 0)}).",
                  f"전환 {t['conv']:g}건 · 매출 {won(t['sales'])}이 잡혔지만 {eff_why(result)} 이익 대신 클릭 효율로 판단했습니다. "

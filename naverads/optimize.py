@@ -134,13 +134,17 @@ def optimize_bids(api, cid: str, items: list[Item], s: Settings, diagnostics: li
             if up and s.target_roas and it.real_roas < s.target_roas / 100:
                 continue                # 고객이 정한 목표 ROAS 아래인 키워드는 '더 남는다'는 예상이 있어도 올리지 않음
             notes = []
-            if not up and it.verdict in ("증액", "유지") and it.profit >= 0 and not leads:
+            known = s.margin_confirmed      # 마진율을 받지 않은 계정에 '57만원 더 남음'처럼 이익 금액을 단정하지 않음
+            if not up and it.verdict in ("증액", "유지") and it.profit >= 0 and not leads and known:
                 notes.append("이익은 나지만 입찰가를 낮추면 더 남음")
             if leads:
                 # 문의 기준 계정, 이익 금액은 가상의 값이라 말하지 않고, 문의를 계정 평균 단가 안에서 받는 최대 클릭 단가만 알려 줌
                 notes.append(f"문의를 계정 평균 문의당 비용 안에서 가장 많이 받는 입찰가 (네이버 추정 기준, 이 키워드의 최대 클릭 단가 {won(vpc)})")
             elif s.growth:
                 notes.append(f"손해 없이 클릭이 가장 많은 입찰가 (매출 성장 목표 · 네이버 추정 기준, 손익분기 클릭 단가 {won(vpc)})")
+            elif not known:
+                base = "시작 전 성과를 기준으로 보면" if s.baseline_roas else f"마진율을 {s.margin:g}%로 가정하면"
+                notes.append(f"{base} 클릭 1번에 {won(vpc)}까지가 알맞음 (네이버 추정 기준)" + ("" if s.baseline_roas else ", 실제 마진율을 넣으면 정확해집니다"))
             else:
                 notes.append(f"예상 이익이 가장 큰 입찰가 (네이버 추정 기준 약 {won(gain)} 더 남음, 손익분기 클릭 단가 {won(vpc)})")
             set_verdict(it, "증액" if up else "감액", s, *notes)      # 앞선 '3위 예상…' 같은 메모는 버리고 새로 씀
@@ -1118,7 +1122,10 @@ def brand_audit(items: list[Item], brand: str) -> list[dict]:
     first = "".join(ch for ch in str(brand).split()[0].lower() if ch.isalnum()) if str(brand).split() else ""
     kws = [it for it in items if it.level == "keyword"]
     names = [it.name.replace(" ", "").lower() for it in kws]
-    if not kws or any(b in n or core in n or (len(first) >= 2 and n.startswith(first)) for n in names):
+    # '부평 디어래쉬'처럼 첫 낱말이 지역 · 업종이면 '부평속눈썹'도 업체명으로 보여 놓침: 키워드 절반 이상이 그 말로 시작하면 상호로 보지 않음
+    heads = sum(1 for n in names if first and n.startswith(first))
+    own = len(first) >= 2 and not (first != b and heads >= 5 and heads * 2 >= len(names))
+    if not kws or any(b in n or core in n or (own and n.startswith(first)) for n in names):
         return []
     return [{"type": "structure", "title": "업체명 키워드가 등록돼 있지 않음",
              "detail": f"'{brand}' 처럼 업체명을 검색한 손님은 이미 사려는 사람입니다. 업체명 키워드가 없으면 경쟁사가 그 검색에 "

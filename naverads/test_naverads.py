@@ -4613,6 +4613,37 @@ class ExpansionAuditTest(unittest.TestCase):
         self.assertIn("클릭률", ex["detail"])
         self.assertEqual(ex["terms"][0]["term"], "피부과 알바")
 
+    def test_plan_estimates_stay_modest(self):
+        import plan
+        rep = {"mode": "efficiency", "period": {"days": 28}, "totals": {"cost": 595212, "clk": 669}, "items": [],
+               "positiveKeywords": [{"term": "명함제작", "source": "ai", "monthly": 202980}],
+               "negativeKeywords": [{"term": "강남", "kind": "ai", "cost": 65}]}
+        p = plan.build_plan(rep)
+        self.assertEqual([o["kind"] for o in p], ["add"])                    # 65원짜리 확인은 할 일로 내지 않음
+        self.assertLess(p[0]["clicksDay"] * 30, 669 * 0.35)
+        rep["negativeKeywords"][0]["cost"] = 6500
+        self.assertIn("neg", [o["kind"] for o in plan.build_plan(rep)])
+
+    def test_region_first_name_is_not_a_brand_keyword(self):
+        from optimize import brand_audit
+        kws = [Item(id=str(i), name="부평" + w, level="keyword") for i, w in enumerate(("속눈썹", "속눈썹펌", "역속눈썹", "눈썹", "네일"))]
+        self.assertTrue(brand_audit(kws, "부평 디어래쉬"))
+        self.assertEqual(brand_audit(kws + [Item(id="9", name="디어래쉬 부평", level="keyword"), Item(id="8", name="부평디어래쉬", level="keyword")], "부평 디어래쉬"), [])
+
+    def test_silent_account_summary(self):
+        from analyze import rule_summary
+        out = rule_summary({"mode": "efficiency", "totals": {"cost": 0, "clk": 0, "conv": 0, "sales": 0}, "items": []}, Settings())
+        self.assertEqual(len(out), 1)
+        self.assertIn("클릭이 없습니다", out[0])
+
+    def test_no_profit_claim_without_margin(self):
+        rep = lambda s: build_report(FakeAPI(), {"id": "111", "name": "샵1"}, s, dt.date(2026, 11, 30))
+        notes = lambda s: " ".join(i.get("note") or "" for i in rep(s)["items"])
+        self.assertIn("더 남음", notes(Settings(margin=25)))
+        n = notes(Settings(margin=25, margin_confirmed=False))
+        self.assertNotIn("더 남음", n)
+        self.assertIn("마진율을 25%로 가정하면", n)
+
     def test_good_searches_are_not_called_waste(self):
         import plan
         from collect import expansion_audit

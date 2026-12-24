@@ -9,6 +9,8 @@ id 는 날마다 같은 제안이면 같게 만들어, 홈페이지가 '며칠�
 from __future__ import annotations
 
 SEARCH_TERM_DAYS = 7      # 검색어 보고서 기간 (collect.SEARCH_TERM_DAYS 와 같게)
+NEW_KW_MAX = 0.3          # 새 키워드는 적은 돈으로 시험하므로, 지금 클릭의 30% 넘게 늘어난다고 말하지 않음 (투모로우: 월 670번인 계정에 '4,059번 더')
+TINY_MONTH = 1000         # 한 달 절약이 이보다 작은 제외 키워드 확인 · 시간대 조정은 할 일로 내지 않음 (65원짜리 할 일이 중요한 일을 가림)
 NEW_KW_CTR = 0.02         # AI 새 키워드 클릭 어림에 쓰는 클릭률 (collect.AI_KW_EST_CTR 와 같게)
 DOWN_KEEP = 0.6           # 입찰가를 낮추면 광고비가 그 비율만큼 그대로 줄지 않음(순위가 조금 내려가며 클릭 단가가 덜 내려감), 보수적으로
 SEG_SHARE = 0.08          # 광고비의 8% 이상 쓰는 구간만
@@ -175,7 +177,7 @@ def build_plan(report: dict) -> list[dict]:
         real = [p for p in pos if p.get("source") != "ai"]
         ai = [p for p in pos if p.get("source") == "ai"]
         clicks = sum((p.get("clk") or 0) / (p.get("costDays") or SEARCH_TERM_DAYS) for p in real) \
-            + sum((p.get("monthly") or 0) / 30 * NEW_KW_CTR for p in ai)
+            + min(sum((p.get("monthly") or 0) / 30 * NEW_KW_CTR for p in ai), max(1, (tot.get("clk") or 0) / days * NEW_KW_MAX))
         parts = []
         if real:
             parts.append(f"손님이 실제로 검색해 클릭한 말 {len(real)}개")
@@ -292,6 +294,8 @@ def build_plan(report: dict) -> list[dict]:
     # 끄라고 한 키워드에 '품질 올리기 · 입찰가 바꾸기 · 노출 늘리기'를 함께 말하지 않음 (서로 어긋나는 지시)
     stopped = {o["id"].split(":", 1)[1] for o in out if o["kind"] == "stop"}
     out = [o for o in out if not (o["kind"] in ("quality", "down", "up") and ":" in o["id"] and o["id"].split(":", 1)[1] in stopped)]
+
+    out = [o for o in out if not ((o["id"].startswith("neg:") or o["kind"] == "segment") and 0 < o["saveDay"] * 30 < TINY_MONTH)]
 
     def score(o):
         v = o["gainDay"] + o["saveDay"] + o["clicksDay"] * acct_cpc * 0.5
