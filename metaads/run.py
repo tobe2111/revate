@@ -64,7 +64,8 @@ def periods(today: dt.date) -> dict:
 
 def settings(args) -> Settings:
     return Settings.from_dict({"margin": args.margin, "organic": args.organic, "vat": not args.no_vat,
-                               "minClicks": args.min_clicks, "leadValue": args.lead_value})
+                               "minClicks": args.min_clicks, "leadValue": args.lead_value,
+                               "marginConfirmed": getattr(args, "margin_confirmed", True)})
 
 
 def save(rep: dict, out: Path) -> tuple[Path, bool]:
@@ -113,6 +114,10 @@ class Dashboard:
     def accounts(self) -> list[dict]:
         return (self.call("GET", "/ads/api/meta/accounts") or {}).get("accounts", [])
 
+    def put_found(self, accounts: list[dict]) -> dict:
+        """토큰으로 볼 수 있는 광고 계정: 운영사 콘솔에서 번호를 옮겨 적지 않고 골라 추가하게."""
+        return self.call("PUT", "/ads/api/meta/found", {"accounts": accounts}) or {}
+
     def credentials(self) -> dict:
         return self.call("GET", "/ads/api/meta/credentials") or {}
 
@@ -142,6 +147,7 @@ def args_for(base, s: dict):
     """홈페이지 계정 설정(settingsOut)을 분석 옵션으로."""
     a = argparse.Namespace(**vars(base))
     a.margin = float(s.get("margin", a.margin))
+    a.margin_confirmed = s.get("marginConfirmed", True) is not False
     a.organic = float(s.get("organic", a.organic))
     a.min_clicks = int(s.get("minClicks", a.min_clicks))
     a.lead_value = float(s.get("leadValue", a.lead_value))
@@ -158,6 +164,19 @@ def finish(rep: dict) -> dict:
     return rep
 
 
+def send_found(api, dash) -> None:
+    """토큰으로 볼 수 있는 계정 목록을 홈페이지에 (읽기만). 실패해도 분석은 그대로."""
+    try:
+        rows = [{"id": str(a.get("id", "")).removeprefix("act_"), "name": a.get("name", ""), "status": a.get("account_status") or 0,
+                 "currency": a.get("currency", "")} for a in api.ad_accounts()][:100]
+        dash.put_found(rows)
+        summary(f"ℹ️ 토큰으로 볼 수 있는 광고 계정 {len(rows)}곳을 홈페이지에 알렸습니다")
+    except MetaAdsError as e:
+        summary(f"⚠️ 볼 수 있는 광고 계정 목록을 읽지 못했습니다 (코드 {e.code}) → {e.hint}")
+    except Exception as e:     # noqa: BLE001
+        summary(f"⚠️ 볼 수 있는 광고 계정 목록을 홈페이지에 알리지 못했습니다 ({type(e).__name__})")
+
+
 def cmd_sync(args) -> int:
     dash = Dashboard.from_env()
     if not dash:
@@ -168,10 +187,12 @@ def cmd_sync(args) -> int:
     except Exception as e:     # noqa: BLE001
         summary(f"❌ 홈페이지에서 메타 계정 목록을 받지 못했습니다: {e}")
         return 1
+    api = meta_from(dash)
+    if api is not None:
+        send_found(api, dash)
     if not accounts:
         summary("ℹ️ 홈페이지에 등록된 메타 광고 계정이 없습니다. 운영사 콘솔 → 메타 광고에서 계정을 추가하면 다음 실행부터 분석합니다.")
         return 0
-    api = meta_from(dash)
     if api is None:
         summary("ℹ️ 메타 토큰이 아직 없어 건너뜁니다 (운영사 콘솔 → 설정 · 보안 → 열쇠 칸의 META_ACCESS_TOKEN)")
         return 0

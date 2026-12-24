@@ -10,7 +10,9 @@ N = 바꾼 뒤 지난 날수(최대 14일). 7일이 안 됐으면 아직 재지 
 from __future__ import annotations
 
 import datetime as dt
+from dataclasses import replace
 
+MARGIN_LOW, MARGIN_HIGH = 15.0, 60.0      # 마진율을 모를 때 잡아 보는 값 (analyze_meta 와 같음)
 MIN_DAYS = 7
 MAX_DAYS = 14
 MAX_ACTIONS = 30
@@ -44,9 +46,16 @@ def _profit(w: dict, s) -> float:
 def judge(kind: str, before: dict, after: dict, s, profit_mode: bool) -> tuple[float, str]:
     """(gain, 판정). gain: 이익 모드면 이익 변화, 아니면 아낀 광고비(예산은 같은 클릭을 산 값 기준)."""
     if profit_mode:
-        gain = _profit(after, s) - _profit(before, s)
         band = max(SAME_MIN, before["cost"] * SAME_PCT)
-        return round(gain), ("비슷" if abs(gain) < band else "좋아짐" if gain > 0 else "나빠짐")
+
+        def at(st):
+            g = _profit(after, st) - _profit(before, st)
+            return round(g), ("비슷" if abs(g) < band else "좋아짐" if g > 0 else "나빠짐")
+        gain, verdict = at(s)
+        # 마진율을 확인하지 않았으면 15% 로 봐도 60% 로 봐도 같은 결론일 때만 말함
+        if not getattr(s, "margin_confirmed", True) and len({at(replace(s, margin=m))[1] for m in (MARGIN_LOW, MARGIN_HIGH)} | {verdict}) > 1:
+            verdict = "판단 보류"
+        return gain, verdict
     if kind == "pause":
         saved = before["cost"] - after["cost"]
         return round(saved), ("좋아짐" if saved >= SAME_MIN else "비슷")
