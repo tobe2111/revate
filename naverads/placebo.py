@@ -16,6 +16,7 @@ def one(c):
         gids = [g["nccAdgroupId"] for k in api.campaigns(cid) for g in api.adgroups(cid, k["nccCampaignId"])]
         D = lambda n: dt.timedelta(days=n)
         st = api.stats(cid, gids, (Y - D(60)).isoformat(), Y.isoformat())
+        if not any(to_num((st.get(g) or {}).get("convAmt")) > 0 for g in gids): return [], "매출 없음"
         big = sorted((g for g in gids if to_num((st.get(g) or {}).get("salesAmt")) > 0), key=lambda g: -to_num(st[g]["salesAmt"]))[:6]
         ids = []
         for g in big:
@@ -26,7 +27,7 @@ def one(c):
             ids = sorted(ids, key=lambda i: -to_num((s2.get(i) or {}).get("salesAmt")))[:60]
         win = []; print("받는 중", len(ids), round(time.time() - T0), flush=True)
         for w in range(W):
-            if time.time() - T0 > 170: break
+            if time.time() - T0 > 330: break
             e = Y - D(7 * w)
             try: s = api.stats(cid, ids, (e - D(27)).isoformat(), e.isoformat())
             except Exception: break
@@ -65,7 +66,8 @@ def judge(rule, b, a, B, A, i):
     if (a[0] - b[0]) * 1.1 / 28 >= d2 * .7: return True
     return n0 - n1 >= 2 * 1.5 * math.sqrt(max(1, n0 + n1))
 for basis in ("매출 앎", "매출 앎 · 전에 흑자", "매출 앎 · 전에 적자"):
-    for rule in ("지금", "비교군+확실", "확실2", "확실2.5", "확실3"):
+    for rule in ("지금", "확실1.5", "확실2", "확실2.5", "확실3"):
+        if not any(len(r[0]) > 8 for r in res): continue
         n = first = anyl = hit = hn = acct = 0
         for win, _ in res:
             m = 0
