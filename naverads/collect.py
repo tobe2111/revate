@@ -8,7 +8,7 @@ import json
 from alerts import find_alerts
 from ai import (classify_search_terms, explain_alert, extension_ideas, suggest_ad_copy,
                 suggest_keywords)
-from analyze import (TARGET_CPC_SHARE, Item, bid_in_range, Settings, analyze, evaluate, has_conversion_data, judge_efficiency, rule_summary, set_verdict, shrink_and_judge,
+from analyze import (TARGET_CPC_SHARE, Item, bid_in_range, Settings, analyze, evaluate, has_conversion_data, judge_efficiency, margin_guess, margin_proof, rule_summary, set_verdict, shrink_and_judge,
                      verdict_summary, won)
 from insights import (JUNK_WORDS, junk_hit, winning_ads, breakdown_rows, low_ctr_ads, ad_profile, negative_candidates, parse_search_terms,
                       segment_insights, weekday_rows, hour_blocks, detail_breakdown, detail_index)
@@ -511,6 +511,8 @@ def _extras(api, cid, s, result, daily, camp_name, group_names, product_items, t
                 judge_efficiency(items, s)
             else:   # 키워드와 같은 통계 보정, 클릭 몇 번에 우연히 안 팔린 상품을 '중단 검토'로 보지 않게 (자동 운영이 끄는 근거)
                 shrink_and_judge(items, s)
+            if margin_guess(s, result["mode"]):
+                margin_proof(items, s)
             items.sort(key=lambda it: it.cost, reverse=True)
             return items
         prods = soft("쇼핑 상품 분석", products) or []
@@ -1497,6 +1499,8 @@ def build_report(api: NaverAds, client: dict, s: Settings, today: dt.date, *,
             c.sales *= lag_info["factor"]
             c.conv *= lag_info["factor"]
     camp_items = [evaluate(c, s) for c in camp_items]
+    if margin_guess(s, result["mode"]):
+        margin_proof(camp_items, s)
     if lead_info and lead_info["used"]:
         from analyze import set_verdict
         kw_camps = {it.campaign_id for it in result["items"] if it.level == "keyword"}
@@ -1662,6 +1666,8 @@ def build_report(api: NaverAds, client: dict, s: Settings, today: dt.date, *,
 
     if getattr(api, "no_conv_amt", False):
         diagnostics.append("네이버가 전환매출(convAmt)을 주지 않아 매출 기준 판단이 제한됨, API 필드 확인 필요")
+    if margin_guess(s, result["mode"]):       # 임시 마진으로만 나온 결론은 거두고, 마진율과 상관없이 맞는 것만 남김
+        margin_proof(result["items"], s)
     # 입찰가 최적화 등으로 판정이 바뀌었을 수 있으니 판정별 합계·아낄 돈을 마지막 판정으로 다시 셈
     result.update(verdict_summary(result["items"], s, result["mode"]))
     # 네이버 광고시스템 화면과 같은 숫자 (모든 전환, 지연 보정 없음), '네이버 표시'는 이것으로
