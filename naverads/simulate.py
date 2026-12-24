@@ -730,6 +730,21 @@ def brake_on(kws: list[Kw], nxt: dt.date, rule: str, last_act) -> str:
     return kind if b > 0 and r < b * 0.6 and (b - r) * 7 >= 30000 else ""
 
 
+def tune_step(kws: list[Kw], hist: list[dict], nxt: dt.date, cur: dict | None, win: int = 28) -> dict | None:
+    """실험용: 조치 결과로 기준을 다듬는 calibrate.tune 흉내. 조치 전 win 일과 최근 win 일의 하루 이익을 견줌(조치 뒤 win 일이 다 찬 것만)."""
+    from calibrate import tune
+    by = {k.id: k for k in kws}
+
+    def per_day(k, a, b):
+        e = [x for d, x in k.log.items() if a <= d < b]
+        cost, sales = sum(x["cost"] for x in e) / win, sum(v for x in e for _, v in x["buys"]) / win
+        return {"costPerDay": cost, "salesPerDay": sales, "profitPerDay": sales * MARGIN - cost}
+    w = dt.timedelta(days=win)
+    acts = [{"action": h["op"], "doneAt": h["day"].isoformat(), "before": per_day(by[h["id"]], h["day"] - w, h["day"]),
+             "after": per_day(by[h["id"]], nxt - w, nxt) if nxt - w >= h["day"] else None} for h in hist]
+    return tune(cur, acts, acts)
+
+
 def run(seed: int, mode: str) -> dict:
     for key in ("_first", "_fb0", "_bid0", "_fbn", "_cls", "_nrep", "_base", "_drop", "_gwt", "_hwt"):    # 실험 상태는 계정(시드)마다 새로
         ABLATE.pop(key, None)
@@ -783,6 +798,7 @@ def run(seed: int, mode: str) -> dict:
             saved_patch.append((m, attr, getattr(m, attr)))
             setattr(m, attr, val)
         due, last_act, braked = False, None, 0
+        hist, tuned, n_tuned = [], None, 0
         for i in range(DAYS):
             day = START + dt.timedelta(days=i)
             shaken_day(kws, day, i, sim_rng, seed)
@@ -798,6 +814,12 @@ def run(seed: int, mode: str) -> dict:
                 conf = {"margin": MARGIN * 100, **((ABLATE.get("conf") or {}) if mode == "ours" else {})}
                 if mode == "simple" or (mode == "ours" and ABLATE.get("basis") == "all"):
                     conf["convBasis"] = "all"
+                if ABLATE.get("tune") and mode == "ours":      # 실험용: 조치 결과로 기준 다듬기 (업체에서는 calibrate.py)
+                    new = tune_step(kws, hist, nxt, tuned)
+                    if new:
+                        tuned, n_tuned = new, n_tuned + 1
+                    if tuned:
+                        conf["tuning"] = tuned
                 s = Settings.from_dict(conf)
                 if mode == "simple" or (mode == "ours" and ABLATE.get("shrink") is False):
                     s.prior_clicks = 0
@@ -866,7 +888,10 @@ def run(seed: int, mode: str) -> dict:
                 if held == "up":                               # 늘리는 조치만 쉼
                     rep = {**rep, "items": [it for it in rep["items"] if it["verdict"] != "증액"]}
                 rep["_sim_day"] = nxt
+                bids = {k.id: (k.bid, k.paused) for k in kws}
                 did = apply_report(kws, rep)
+                hist += [{"id": k.id, "day": nxt, "op": "off" if k.paused else "bid_up" if k.bid > bids[k.id][0] else "bid_down"}
+                         for k in kws if (k.bid, k.paused) != bids[k.id]]
                 applied += did
                 last_act = nxt if did else last_act
     finally:
@@ -880,6 +905,7 @@ def run(seed: int, mode: str) -> dict:
     res = true_profit(kws, START + dt.timedelta(days=WARMUP))
     res.update(acc)
     res["applied"], res["braked"] = applied, braked
+    res["tuned"], res["tuning"] = n_tuned, tuned
     return res
 
 
