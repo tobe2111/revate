@@ -35,4 +35,4 @@ jobs:
           NAVER_ACCOUNTS: ${{ secrets.NAVER_ACCOUNTS }}
           DASHBOARD_URL: ${{ secrets.DASHBOARD_URL }}
           DASHBOARD_TOKEN: ${{ secrets.DASHBOARD_TOKEN }}
-        run: python naverads/rehearsal.py
+        run: python naverads/placebo.py
