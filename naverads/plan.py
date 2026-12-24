@@ -245,10 +245,9 @@ def build_plan(report: dict) -> list[dict]:
         add(f"ab:{t.get('loserAdId')}", "copy", f"'{t.get('adgroup')}' 덜 눌리는 문구 끄기: '{t.get('loser')}'",
             f"클릭률 {round((t.get('loserCtr') or 0) * 100, 2)}% vs 이긴 문구 {round((t.get('winnerCtr') or 0) * 100, 2)}%"
             f" (확실도 {round((t.get('confidence') or 0) * 100)}%)", "auto", "높음")
-    for q in report.get("lowQuality") or []:
-        add(f"qi:{q.get('id')}", "quality", f"'{q.get('name')}' 품질지수 올리기 ({q.get('qi')}단계)",
-            f"{q.get('fix', '')}, 품질지수가 오르면 같은 순위를 더 싸게 삽니다 ({days}일 광고비 {_won(q.get('cost') or 0)})",
-            "quality", "보통", save=(q.get("cost") or 0) / days * 0.1)
+    for q in (report.get("lowQuality") or [])[:5]:      # 돈 많이 쓰는 것부터 다섯, 나머지는 리포트 표에
+        add(f"qi:{q.get('id')}", "quality", f"'{q.get('name')}' 네이버 품질 점수 올리기 (지금 10점 중 {q.get('qi')}점)",
+            f"{q.get('fix', '')} ({days}일 광고비 {_won(q.get('cost') or 0)})", "quality", "보통")
     for x in report.get("structure") or report.get("insights") or []:
         if str(x.get("title", "")).startswith("뜻이 다른 키워드가 섞인"):
             add("split:" + _sig([x["title"]]), "quality", "광고그룹 나누기: " + x["title"], x.get("detail", ""),

@@ -209,7 +209,7 @@ def _settings_payload(report: dict) -> dict:
         if rows:
             keys = ("key", "cost", "clk") + (("conv", "profit") if report.get("mode") == "profit" else ())
             out[name] = [{kk: r.get(kk) for kk in keys} for r in rows]
-    for src, name, keys in (("lowQuality", "품질지수낮음", ("name", "adgroup", "qi", "cost", "fix")),
+    for src, name, keys in (("lowQuality", "품질점수낮음", ("name", "adgroup", "qi", "cost", "fix")),
                             ("budgetLimited", "예산부족", ("title", "detail")),
                             ("budgetShift", "예산옮기기", ("title", "detail")),
                             ("adTests", "덜눌리는문구", ("adgroup", "winner", "loser", "winnerCtr", "loserCtr"))):
@@ -317,7 +317,7 @@ AD_COPY_SYSTEM = """당신은 네이버 파워링크 광고 문구를 쓰는 카
 - 원래 문구에 있는 사실(상품·혜택·지역·가격)만 씁니다. 없는 할인·무료배송·1위 같은 주장을 지어내지 않습니다.
 - 과장·최상급 표현(최고, 1위, 100%)과 특수문자 남용을 피합니다 (네이버 광고 검수 기준).
 - 검색한 사람이 바로 이해하는 구체적인 표현을 씁니다.
-- '주요 키워드'가 있으면 제목에 그중 하나를 자연스럽게 넣습니다 (검색어와 맞으면 굵게 보이고 품질지수가 올라 클릭 단가가 내려갑니다).
+- '주요 키워드'가 있으면 제목에 그중 하나를 자연스럽게 넣습니다 (검색어와 맞으면 굵게 보이고 네이버 품질 점수에도 도움이 됩니다).
 - '이 계정에서 잘 눌린 문구'가 있으면 그 말투 · 구성 · 강조점을 참고합니다 (내용을 베끼지 말고, 이 광고의 사실로 씁니다).
 - 두 대안은 서로 다른 각도로 씁니다 (예: 하나는 혜택, 하나는 구체적 상황·용도). 그래야 겨뤄 볼 의미가 있습니다."""
 

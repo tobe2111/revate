@@ -406,7 +406,7 @@ def media_leak(raw: dict[str, dict], s: Settings) -> list[dict]:
 
 def low_ctr_keywords(items) -> list[dict]:
     """노출은 많은데 클릭이 유난히 적은 키워드, 광고 문구가 검색 의도와 안 맞거나 순위가 너무 낮음.
-    비용은 거의 안 들지만 품질지수를 깎아 다른 키워드 단가까지 올림."""
+    비용은 거의 안 들지만 품질 점수를 깎아 다른 키워드 단가까지 올림."""
     imp = sum(it.imp for it in items)
     clk = sum(it.clk for it in items)
     if imp < 5000 or not clk:
@@ -764,8 +764,8 @@ def to_markdown(a: dict) -> str:
         L += [f"| {r['name']} | {r['rank']}위 | {won(r['cpc'])} | {won(r['cost'])} | {won(r['profit'])} |" for r in a["rankPremium"]] + [""]
     if a.get("lowCtr"):
         L += ["## 노출은 많은데 클릭이 거의 없는 키워드", "",
-              "돈은 거의 안 들지만, 네이버가 '광고 품질이 낮다'고 보고 품질지수(광고 품질 점수)를 깎습니다. "
-              "품질지수가 낮으면 같은 순위에도 클릭 단가가 비싸집니다. 광고 문구에 이 키워드를 넣거나, 맞지 않으면 빼세요.", "",
+              "돈은 거의 안 들지만, 네이버가 '광고 품질이 낮다'고 보고 광고 품질 점수를 깎습니다. "
+              "광고 문구에 이 키워드를 넣거나, 맞지 않으면 빼세요.", "",
               "| 키워드 | 그룹 | 노출 | 클릭률 | 평균 순위 |", "|---|---|---:|---:|---:|"]
         L += [f"| {x['name']} | {x['group']} | {x['imp']:,} | {x['ctr'] * 100:.2f}% | {x['rank'] or '-'} |" for x in a["lowCtr"]] + [""]
     if a["insights"]:
