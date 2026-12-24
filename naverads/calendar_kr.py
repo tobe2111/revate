@@ -26,6 +26,8 @@ FIXED = [("신정", 1, 1), ("발렌타인데이", 2, 14), ("삼일절", 3, 1), (
 MOVE = 0.2            # 다음 2주 수요가 ±20% 넘게 움직일 때
 EVENT_MOVE = 0.3      # 그날 수요가 ±30% 넘게 움직이는 날
 AHEAD_DAYS = 10
+MIN_CLICKS = 100      # 4주 클릭이 이보다 적으면 몇 번만 달라져도 크게 흔들려 말하지 않음
+JUMP = 1.5            # 2.5배 넘게 뛴 것은 수요보다 작년에 광고를 새로 켜거나 늘린 영향 (12-24: 한 식당에 '크리스마스 +480%')
 
 
 def _nth_weekday(year: int, month: int, weekday: int, n: int) -> dt.date:
@@ -82,9 +84,11 @@ def season_signal(api, cid: str, camps: list[str], today: dt.date) -> dict | Non
     span = lambda a, b: api.stats(cid, camps, a.isoformat(), b.isoformat())
     base, metric = _amount(span(ly - dt.timedelta(days=28), ly - dt.timedelta(days=1)))
     nxt, _ = _amount(span(ly, ly + dt.timedelta(days=13)), metric)
-    if base <= 0:
+    if base <= 0 or (metric == "클릭" and base < MIN_CLICKS):
         return None                                                    # 작년 자료 없음 (신규 계정)
     next14 = (nxt / 14) / (base / 28) - 1
+    if next14 > JUMP:
+        return None                                                    # 자동 운영이 이 값으로 광고비 한도를 넓히므로, 못 믿을 값은 쓰지 않음
     out = {"next14": round(next14, 3), "metric": metric, "basis": "작년 같은 때 (이 계정)", "events": []}
     for name, d in upcoming(today)[:3]:
         lyd = last_year_date(name, d)
@@ -92,16 +96,18 @@ def season_signal(api, cid: str, camps: list[str], today: dt.date) -> dict | Non
             continue
         pre, m = _amount(span(lyd - dt.timedelta(days=29), lyd - dt.timedelta(days=2)))
         ev, _ = _amount(span(lyd - dt.timedelta(days=1), lyd + dt.timedelta(days=1)), m)
-        if pre <= 0:
+        if pre <= 0 or (m == "클릭" and pre < MIN_CLICKS):
             continue
         lift = (ev / 3) / (pre / 28) - 1
+        if m == "클릭" and lift > JUMP:
+            continue
         out["events"].append({"name": name, "date": d.isoformat(), "lift": round(lift, 3)})
     big = [e for e in out["events"] if abs(e["lift"]) >= EVENT_MOVE]
     if next14 >= MOVE:
-        out["advice"] = f"작년 이맘때 다음 2주 {metric}이(가) {next14:.0%} 늘었습니다, 성수기 앞이라 잘 되는 키워드에 광고비를 더 실을 여유를 둡니다."
+        out["advice"] = f"작년 이맘때 다음 2주 {metric}이 {next14:.0%} 늘었습니다, 성수기 앞이라 잘 되는 키워드에 광고비를 더 실을 여유를 둡니다."
     elif next14 <= -MOVE:
-        out["advice"] = f"작년 이맘때 다음 2주 {metric}이(가) {abs(next14):.0%} 줄었습니다, 비수기라 효율 낮은 키워드는 자동 판단이 알아서 줄입니다."
+        out["advice"] = f"작년 이맘때 다음 2주 {metric}이 {abs(next14):.0%} 줄었습니다, 비수기라 효율 낮은 키워드는 자동 판단이 알아서 줄입니다."
     for e in big:
         word = "늘었습니다" if e["lift"] > 0 else "줄었습니다"
-        out.setdefault("eventAdvice", []).append(f"{e['name']}({e['date'][5:]}): 작년 그날 {metric}이(가) 평소보다 {abs(e['lift']):.0%} {word}")
+        out.setdefault("eventAdvice", []).append(f"{e['name']}({e['date'][5:]}): 작년 그날 {metric}이 평소보다 {abs(e['lift']):.0%} {word}")
     return out

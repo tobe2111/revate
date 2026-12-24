@@ -94,19 +94,25 @@ def segment_insights(rows: list[dict], kind: str, s: Settings) -> list[dict]:
     kind = "hour" if kind == "hourblock" else kind      # 화면·메일은 '시간대' 한 종류로 다룸
     if bad:
         names = ", ".join(fmt(r["key"]) for r in bad[:6])
-        out.append({"type": kind, "title": f"{label}: {names} 은(는) 평균보다 효율이 낮음",
+        out.append({"type": kind, "title": f"{label}: {topic(names)} 평균보다 효율이 낮음",
                     "detail": f"이 구간 실제 ROAS {', '.join(pct(r['roas']) for r in bad[:6])} (계정 평균 {pct(avg)}). "
                               f"네이버 광고 {label} 입찰 가중치를 "
                               + ", ".join(f"{fmt(r['key'])} {weight(r)}%" for r in bad[:6]) + " 정도로 낮추는 것을 추천합니다.",
                     "weights": {str(r["key"]): weight(r) for r in bad[:6]}})
     if good:
         names = ", ".join(fmt(r["key"]) for r in good[:6])
-        out.append({"type": kind, "title": f"{label}: {names} 은(는) 평균보다 잘 됨",
+        out.append({"type": kind, "title": f"{label}: {topic(names)} 평균보다 잘 됨",
                     "detail": f"실제 ROAS {', '.join(pct(r['roas']) for r in good[:6])} (계정 평균 {pct(avg)}, 손익분기 {pct(be)} 이상). "
                               f"{label} 입찰 가중치를 " + ", ".join(f"{fmt(r['key'])} {weight(r)}%" for r in good[:6])
                               + " 정도로 올려볼 만합니다.",
                     "weights": {str(r["key"]): weight(r) for r in good[:6]}})
     return out
+
+
+def topic(word: str) -> str:
+    """받침에 맞춰 '화요일은' · '16~19시는'. 한글로 끝나지 않으면 '는' (PC는)."""
+    c = ord(word[-1]) - 0xAC00 if word else -1
+    return word + ("은" if 0 <= c < 11172 and c % 28 else "는")
 
 
 def _term_row(cols: list[str]) -> tuple[int, int, int] | None:

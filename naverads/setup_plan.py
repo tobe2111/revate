@@ -73,6 +73,11 @@ def setup_plan(report: dict) -> dict:
     def add(area, status, title, action="", auto=False, impact=2):
         rows.append({"area": area, "status": status, "title": title, "action": action, "auto": auto, "impact": impact})
 
+    # 0) 심사 반려: 등록해 두고도 안 나가는 광고 (있을 때만 보임)
+    rv = _has(ins, "네이버 검수에서 막혀")
+    if rv:
+        add("광고 심사", "todo", rv[0]["title"], rv[0].get("detail", ""), impact=5)
+
     # 1) 전환 추적, 이게 없으면 '돈 버는 키워드 키우기 · 손해 키워드 줄이기'를 못 함
     li = report.get("leads") or {}
     platform = (report.get("tracking") or {}).get("status") == "platform"

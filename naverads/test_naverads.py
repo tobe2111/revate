@@ -769,8 +769,8 @@ class InsightsTest(unittest.TestCase):
         self.assertEqual({r["key"]: r["roas"] for r in b["device"]}, {"PC": 0.5, "모바일": 8.0})
         self.assertEqual([r["key"] for r in b["hour"]], ["02", "20"])
         titles = [i["title"] for i in self.rep["insights"]]
-        self.assertIn("기기: PC 은(는) 평균보다 효율이 낮음", titles)
-        self.assertIn("시간대: 20~23시 은(는) 평균보다 잘 됨", titles)
+        self.assertIn("기기: PC는 평균보다 효율이 낮음", titles)
+        self.assertIn("시간대: 20~23시는 평균보다 잘 됨", titles)
 
     def test_segments_compare_to_account_average(self):
         from insights import segment_insights
@@ -1211,12 +1211,44 @@ class OptimizeTest(unittest.TestCase):
         self.assertEqual(review_block({"inspectStatus": "REJECTED"}), "검수 보류")
         self.assertEqual(review_block({"statusReason": "KEYWORD_REJECTED"}), "검수 보류")
         self.assertEqual(review_block({"inspectStatus": "REJECTED", "userLock": True}), "")   # 직접 끈 건 제외
+        for why, want in (("AD_DISAPPROVED", "검수 보류"), ("KEYWORD_DISAPPROVED", "검수 보류"), ("AD_UNDER_REVIEW", ""), ("BUSINESS_CHANNEL_UNDER_REVIEW", "")):
+            self.assertEqual(review_block({"status": "PAUSED", "statusReason": why}), want, why)
         self.assertEqual(review_audit([]), [])
         out = review_audit([{"kind": "keyword", "name": "원목침대", "adgroup": "침대"},
                             {"kind": "ad", "name": "nad-1", "adgroup": "소파"}])
         self.assertIn("2개", out[0]["title"])
         self.assertIn("원목침대", out[0]["detail"])
         self.assertIn("소파", out[0]["detail"])
+
+    def test_disapproved_ads_reach_the_customer(self):
+        """반려된 문구 · 품절 상품을 실제 리포트까지, 꺼 둔 것은 빼고 (12-24 실제 고객)."""
+        import collect
+        class Api(FakeAPI):
+            def ads(self, cid, gid):
+                rows = [dict(a) for a in super().ads(cid, gid)]
+                for a in rows:
+                    a.update(status="PAUSED", statusReason="AD_ABNORMAL_INTERLOCK" if "SHOPPING" in str(a.get("type", "")).upper() else "AD_DISAPPROVED")
+                return rows
+        rep = collect.build_report(Api(), {"id": "1", "name": "샵"}, Settings(margin=25), dt.date(2026, 11, 30), use_ai=False)
+        titles = " / ".join(x["title"] for x in rep["insights"])
+        self.assertIn("네이버 검수에서 막혀", titles)
+        self.assertIn("상품 연결이 끊겨", titles)
+        self.assertEqual(rep["setupPlan"]["items"][0]["area"], "광고 심사")
+
+    def test_words_fit_the_customer(self):
+        from analyze import rule_summary
+        from calendar_kr import season_signal
+        from insights import topic
+        self.assertEqual([topic(w) for w in ("화요일", "16~19시", "PC")], ["화요일은", "16~19시는", "PC는"])
+        res = {"mode": "efficiency", "items": [], "totals": {"cost": 1000, "clk": 10, "conv": 0, "sales": 0}, "byVerdict": {}, "saving": 0, "lossCost": 0}
+        self.assertIn("스마트플레이스", " ".join(rule_summary({**res, "tracking": {"status": "platform"}}, Settings())))
+        self.assertIn("설정하면", " ".join(rule_summary(res, Settings())))
+        def api(before, after):
+            return type("A", (), {"stats": lambda self, c, i, a, b: {"c": {"clkCnt": before if a < "2025-12-20" else after}}})()
+        day = dt.date(2026, 12, 24)
+        self.assertIsNone(season_signal(api(1000, 2500), "1", ["c"], day))        # +400%: 작년에 광고를 늘린 것
+        self.assertIsNone(season_signal(api(40, 30), "1", ["c"], day))            # 클릭이 너무 적음
+        self.assertAlmostEqual(season_signal(api(1000, 750), "1", ["c"], day)["next14"], 0.5)
 
     def test_negative_candidates_are_careful(self):
         from insights import negative_candidates
