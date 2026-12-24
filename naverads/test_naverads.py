@@ -3447,6 +3447,41 @@ class ShardTest(unittest.TestCase):
         self.assertIn("묶음 2/2", buf.getvalue())
 
 
+class PulseTest(unittest.TestCase):
+    def run_summary(self, reply):
+        import tempfile
+        from contextlib import redirect_stdout
+        from io import StringIO
+        from unittest import mock
+        import run
+        with tempfile.TemporaryDirectory() as d:
+            Path(d, "ads-summary-0.txt").write_text("묶음 1/1, 3곳")
+            buf = StringIO()
+            with redirect_stdout(buf), mock.patch.object(run.Dashboard, "call", side_effect=reply), \
+                    mock.patch.dict(os.environ, {"MODE": "test", "REPORT_TO": "", "SHARDS": "1", "DASHBOARD_URL": "https://x.test", "DASHBOARD_TOKEN": "t"}):
+                run.summarize(d)
+        return buf.getvalue()
+
+    def test_summary_tells_silent_features_every_morning(self):
+        """12-25: 이 줄을 넣는 수정이 실패했는데 모르고 '매일 기록한다'고 알림 → 실제로 찍히는지 시험으로 지킴"""
+        out = self.run_summary([{"pulse": {"clients": 9, "dead": ["새 문구"], "list": [{"name": "새 문구", "n": 0, "of": 1}, {"name": "진단", "n": 9, "of": 9}]}}])
+        self.assertIn("작동 점검 (업체 9곳): ⚠ 한 곳도 안 나옴: 새 문구", out)
+        self.assertIn("진단 9/9", out)
+        self.assertIn("한 곳에서도 결과가 안 나온 기능: 새 문구", out)
+        ok = self.run_summary([{"pulse": {"clients": 9, "dead": [], "list": []}}])
+        self.assertIn("조용히 멈춘 기능 없음", ok)
+        self.assertNotIn("결과가 안 나온 기능", ok)
+        bad = self.run_summary(OSError("x"))
+        self.assertIn("작동 점검 실패 (OSError)", bad)
+        self.assertIn("묶음 1/1", bad)            # 점검이 실패해도 결과는 그대로
+
+    def test_workflow_gives_the_summary_step_its_token(self):
+        y = (Path(__file__).parent.parent / ".github/workflows/naver-ads-report.yml")
+        if y.exists():
+            step = y.read_text().split("결과 메일 한 통", 1)[1].split("run: python", 1)[0]
+            self.assertIn("DASHBOARD_TOKEN", step)
+
+
 class AutopilotHeldTest(unittest.TestCase):
     def test_guard_held_actions_are_reported(self):
         from run import run_autopilot

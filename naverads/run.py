@@ -732,6 +732,15 @@ def summarize(folder: str) -> None:
                 "GitHub Actions 화면에서 그 묶음을 확인해 주세요. 그 묶음 고객은 오늘 리포트를 못 받았을 수 있습니다.\n\n" + body)
     report_to = env("REPORT_TO", required=False)
     url = os.environ.get("DASHBOARD_URL", "").strip().rstrip("/")
+    token = os.environ.get("DASHBOARD_TOKEN", "").strip()
+    if url and token:            # 오류 없이 조용히 안 도는 기능 찾기: 모든 묶음이 리포트를 올린 뒤에 한 번. 실패해도 결과 메일은 그대로
+        try:
+            pulse = (Dashboard(url, token).call("GET", "/ads/api/configs") or {}).get("pulse")
+            log(pulse_line(pulse))
+            if isinstance(pulse, dict) and pulse.get("dead"):
+                body += "\n\n⚠️ 오류는 없지만 한 곳에서도 결과가 안 나온 기능: " + ", ".join(map(str, pulse["dead"]))
+        except Exception as e:  # noqa: BLE001
+            log(f"작동 점검 실패 ({type(e).__name__})")
     if url:
         body += f"\n\n관리 화면: {url}/super/ads"
     print(body)
