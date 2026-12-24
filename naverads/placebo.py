@@ -32,28 +32,28 @@ def disp(W, i, L):      # 켜기 전 과거의 같은 길이 짝들이 우연(�
         b, a = S(W, j, L, 2), S(W, j + L, L, 2)
         if b + a >= 10: z.append((a - b) / math.sqrt(a + b))
     return max(1, math.sqrt(sum(x * x for x in z) / len(z))) if len(z) >= 4 else None
-for L in (1, 2, 3, 4):
-    n = f0 = f1 = fk = hit0 = hit1 = 0; ac = set(); Z = []
-    for k, (W, _) in enumerate(res):
-        for i in range(L, len(W) - L + 1):
-            b, a = S(W, i - L, L, 2), S(W, i, L, 2)
-            if b < 10: continue
-            n += 1; ac.add(k); f0 += dropped(b, a); Z.append((a - b) / math.sqrt(a + b))
-            d = disp(W, i - 0, L) if i - 2 * L >= 0 else None
-            if d: fk += 1; f1 += dropped(b, a, d); hit0 += dropped(b, b * .4); hit1 += dropped(b, b * .4, d)
-    if n: print(f"전환 브레이크 {L}주: 표본 {n} · 계정 {len(ac)} · 흔들림 {math.sqrt(sum(z*z for z in Z)/n):.2f}배 · 헛판정 {f0/n:.1%} · 과거 흔들림 반영 {f1/max(1,fk):.1%} ({fk}) · 60% 급감 찾음 {hit0/max(1,fk):.0%} → {hit1/max(1,fk):.0%}")
-n = a1 = 0
-for W, _ in res:
-    for i in range(4, len(W) - 3):
-        if S(W, i - 4, 4, 2) < 10: continue
-        n += 1; a1 += any(dropped(S(W, i - L, L, 2), S(W, i, L, 2)) for L in (1, 2, 3, 4))
-print(f"켠 뒤 4주 안에 한 번이라도 헛브레이크: {a1}/{n}")
-for m in (.3,):
+def q(xs, p): xs = sorted(xs); return xs[min(len(xs) - 1, int(len(xs) * p))]
+def rules(past, d):      # past: 과거 짝들의 차이, d: 이번 차이
+    a = [abs(x) for x in past]; r = math.sqrt(sum(x * x for x in past) / len(past))
+    return {"90%": abs(d) > q(a, .9), "최대": abs(d) > max(a), "2배": abs(d) > 2 * r, "최대+2배": abs(d) > max(max(a), 2 * r), "2.5배": abs(d) > 2.5 * r}
+for name, f, need in (("이익", lambda x: x[3] * .3 - x[0] * 1.1, 3), ("전환", lambda x: x[2], 2)):
     for L in (1, 2, 4):
-        ch = []; cov = tot = 0; ac = set()
+        c, big, n, ac = collections.Counter(), collections.Counter(), 0, set()
         for k, (W, _) in enumerate(res):
-            P = lambda i: S(W, i, L, 3) * m - S(W, i, L, 0) * 1.1
-            for i in range(L, len(W) - L + 1):
-                if not S(W, i - L, L, 3) and not S(W, i, L, 3) or not P(i - L): continue
-                ac.add(k); ch.append((P(i) - P(i - L)) / abs(P(i - L)))
-        if ch: q = sorted(map(abs, ch)); print(f"성적표 이익 변화 {L}주: 표본 {len(ch)} · 계정 {len(ac)} · 아무 일 없어도 |변화| 가운데 {q[len(q)//2]:.0%} · 10번 중 1번은 {q[int(len(q)*.9)]:.0%} 넘음 · 30% 넘게 달라 보임 {sum(x > .3 for x in q)/len(q):.0%}")
+            if sum(x[need] for x in W) <= 0 or sum(x[2] for x in W) < 40: continue
+            P = [sum(f(x) for x in W[i:i + L]) for i in range(len(W) - L + 1)]
+            for i in range(L, len(P)):          # i: 켠 주
+                past = [P[j + L] - P[j] for j in range(max(0, i - 2 * L - 25), i - 2 * L + 1)]
+                if len(past) < 8: continue
+                n += 1; ac.add(k); d = P[i] - P[i - L]
+                g = sum(x[3] * .3 if need == 3 else x[2] for x in W[i - L:i])
+                for r, v in rules(past, d).items(): c[r] += v
+                for r, v in rules(past, g * .6).items(): big[r] += v
+        if n: print(f"{name} {L}주: 표본 {n} · 계정 {len(ac)} · 헛판정 " + " ".join(f"{r} {c[r]/n:.0%}" for r in ("90%", "최대", "2배", "최대+2배", "2.5배")) + " · 매출 60% 변화 찾음 " + " ".join(f"{r} {big[r]/n:.0%}" for r in ("90%", "최대", "2배", "최대+2배", "2.5배")))
+b = n = 0
+for W, _ in res:
+    P = [x[3] * .3 - x[0] * 1.1 for x in W]
+    for i in range(2, len(P)):
+        pr = (P[i - 1] + P[i - 2]) / 2
+        if sum(x[3] for x in W) and pr > 0: n += 1; b += P[i] < pr * .6 and pr - P[i] >= 30000
+print(f"이익 브레이크 (매주 보면): {b}/{n}")
