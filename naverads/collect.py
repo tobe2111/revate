@@ -24,6 +24,30 @@ from setup_plan import setup_plan
 PLACE_AD_TYPES = {"LOCAL_AD", "PLACE_AD", "ADVOOST_PLACE_AD"}      # 플레이스 광고 소재
 KEYWORD_CAMPAIGN_TYPES = {"WEB_SITE", "POWER_CONTENTS", "BRAND_SEARCH", "PLACE"}
 HISTORY_DAYS = 28         # 판정 기간 바로 앞 기간, '클릭 1번이 버는 돈'만 반쯤 믿고 보탬 (입찰가와 무관한 값이라)
+
+PAST_WEEKS = 30           # 성적표가 '평소 흔들리는 폭'을 아는 데 쓰는 지난 주 수 (12-24: 아무 일 없어도 4주 이익이 보통 76% 다르게 나옴)
+
+
+def weekly_past(api, cid: str, on: str, today: dt.date, vat: bool = True, weeks: int = PAST_WEEKS) -> list[list[int]]:
+    """자동 운영을 켜기 전 주별 [광고비, 클릭, 전환, 매출] (오래된 주부터). 홈페이지 성적표(ads.js pastSwing)가 '좋아졌다'를 우연과 가르는 데 씀."""
+    try:
+        end = dt.date.fromisoformat(str(on or "")[:10]) - dt.timedelta(days=1)
+    except ValueError:
+        return []
+    end, out = min(end, today - dt.timedelta(days=3)), []
+    ids = [c["nccCampaignId"] for c in api.campaigns(cid) if c.get("nccCampaignId")]
+    for w in range(weeks if ids else 0):
+        e = end - dt.timedelta(days=7 * w)
+        try:
+            st = api.stats(cid, ids, (e - dt.timedelta(days=6)).isoformat(), e.isoformat())
+        except NaverAdsError:
+            break                       # 더 오래된 자료는 네이버가 안 줌
+        t = [sum(to_num((v or {}).get(f)) for v in st.values()) for f in ("salesAmt", "clkCnt", "ccnt", "convAmt")]
+        if not any(t):
+            break                       # 광고를 하지 않던 때는 '평소'가 아님
+        out.append([round(t[0] * (1.1 if vat else 1)), round(t[1]), round(t[2]), round(t[3])])
+    return out[::-1]
+
 PERIOD_DAYS = 28          # 판정에 쓰는 기간. 시뮬레이션에서 14·21·28·42일 중 28일이 가장 안정적 (SIMULATION.md)
 CHART_DAYS = 14           # 일별 그래프·어제·주간 비교에 쓰는 기간
 LAG_DAYS = 2              # 전환이 늦게 잡히는 최근 일수

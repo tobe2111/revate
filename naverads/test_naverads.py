@@ -2541,6 +2541,22 @@ class StructureAuditTest(unittest.TestCase):
 
 
 class AutopilotCallTest(unittest.TestCase):
+    def test_weekly_past_stops_where_ads_were_off_and_ends_before_autopilot(self):
+        from collect import weekly_past
+        calls = []
+
+        class Api:
+            def campaigns(self, cid):
+                return [{"nccCampaignId": "c1"}]
+
+            def stats(self, cid, ids, a, b):
+                calls.append((a, b))
+                return {"c1": {"salesAmt": 1000 * len(calls), "clkCnt": 5, "ccnt": 1, "convAmt": 9000}} if len(calls) < 4 else {}
+        got = weekly_past(Api(), "1", "2026-12-07", dt.date(2026, 12, 24))
+        self.assertEqual(calls[0], ("2026-11-30", "2026-12-06"))
+        self.assertEqual(got, [[3300, 5, 1, 9000], [2200, 5, 1, 9000], [1100, 5, 1, 9000]])      # 오래된 주부터, 부가세 포함
+        self.assertEqual(weekly_past(Api(), "1", "", dt.date(2026, 12, 24)), [])
+
     def test_extensions_are_counted_apart_from_new_ads(self):
         from run import run_autopilot
 
