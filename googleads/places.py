@@ -64,6 +64,19 @@ def add_places(rep: dict, places: list[dict] | None, devices: list[dict] | None)
         rep["places"] = out
 
 
+def add_landing(rep: dict, ads: list[dict] | None) -> None:
+    """광고를 누르면 열리는 주소를 광고비가 큰 순서로 rep['landing'] 에 (구매 추적 점검표가 자동으로 열어 봄)."""
+    got: dict[str, dict] = {}
+    for a in ads or []:
+        if a.get("finalUrl"):
+            g = got.setdefault(a["finalUrl"], {"url": a["finalUrl"], "cost": 0.0, "clk": 0.0})
+            g["cost"] += a.get("cost", 0)
+            g["clk"] += a.get("clk", 0)
+    top = sorted(got.values(), key=lambda x: (-x["cost"], -x["clk"]))[:3]
+    if top:
+        rep["landing"] = [{"url": x["url"][:300], "cost": round(x["cost"]), "clk": round(x["clk"])} for x in top]
+
+
 def tag_silent(rep: dict) -> str:
     """클릭은 많은데 켜 둔 전환이 '페이지 조회'까지 모두 0건이면 그 페이지 조회 전환 이름, 아니면 ''."""
     acts = [a for a in (rep.get("conversionSetup") or {}).get("actions") or [] if a.get("on")]

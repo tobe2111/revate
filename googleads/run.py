@@ -42,7 +42,7 @@ from analyze_google import analyze, conversion_check              # noqa: E402
 from google_api import GoogleAds, GoogleAdsError, dashed, digits  # noqa: E402
 import demo as demo_data                                        # noqa: E402
 import effects                                                  # noqa: E402
-from places import NO_KEYWORD, add_places                         # noqa: E402
+from places import NO_KEYWORD, add_landing, add_places            # noqa: E402
 from report import ai_comment, build_html, rule_comment         # noqa: E402
 
 PERIOD_DAYS = 28
@@ -232,6 +232,7 @@ def build(api: GoogleAds, cid: str, s: Settings, today: dt.date, brand_terms=Non
         except GoogleAdsError as e:
             summary(f"⚠️ 광고가 나간 곳을 읽지 못해 건너뜁니다 ({e.code})")
     add_places(rep, places, devices)
+    add_landing(rep, ads)
     if ads:
         add_copy(rep, ads, kws, terms, actions, today)
     if setup_due(setup, camps, today):

@@ -5,7 +5,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from google_api import GoogleAds  # noqa: E402
-from places import add_places  # noqa: E402
+from places import add_landing, add_places  # noqa: E402
 
 
 def rep(channel="DEMAND_GEN", view=0, lead=0, clk=21407, bidding="TARGET_SPEND"):
@@ -52,6 +52,15 @@ class PlacesTest(unittest.TestCase):
             r = rep(**kw)
             add_places(r, PLACES, DEV)
             self.assertEqual("click_bidding" in types(r), want, kw)
+
+    def test_landing_biggest_cost_first(self):
+        r = {}
+        ad = lambda u, c: {"finalUrl": u, "cost": c, "clk": 1}
+        add_landing(r, [ad("https://a.kr/", 10), ad("https://b.kr/x", 8), ad("https://b.kr/x", 7), ad("", 99)])
+        self.assertEqual([x["url"] for x in r["landing"]], ["https://b.kr/x", "https://a.kr/"])
+        r = {}
+        add_landing(r, None)
+        self.assertNotIn("landing", r)
 
     def test_api_sums_by_network(self):
         api = GoogleAds.__new__(GoogleAds)
