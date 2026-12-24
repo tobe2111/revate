@@ -291,6 +291,7 @@ jobs:
           SHARDS: ${{ needs.plan.outputs.n || 4 }}
           REPORT_RESULT: ${{ needs.report.result }}   # 묶음 중 하나라도 실패 · 끊김이면 결과 없는 묶음을 메일에 적음
           DASHBOARD_URL: ${{ secrets.DASHBOARD_URL }}
+          DASHBOARD_TOKEN: ${{ secrets.DASHBOARD_TOKEN }}     # 작동 점검 읽기
           REPORT_LINK_BASE: ${{ vars.REPORT_LINK_BASE }}
           SMTP_USER: ${{ secrets.SMTP_USER }}
           SMTP_PASS: ${{ secrets.SMTP_PASS }}
