@@ -4613,6 +4613,32 @@ class ExpansionAuditTest(unittest.TestCase):
         self.assertIn("클릭률", ex["detail"])
         self.assertEqual(ex["terms"][0]["term"], "피부과 알바")
 
+    def test_good_searches_are_not_called_waste(self):
+        import plan
+        from collect import expansion_audit
+        terms = [{"adgroup": "g1", "term": "모앤도트", "imp": 100, "clk": 7, "cost": 5572},
+                 {"adgroup": "g1", "term": "가발 만드는 법", "imp": 100, "clk": 3, "cost": 3000}]
+        run = lambda bad: expansion_audit(terms, [], {"g1"}, {"g1": ("c", "가발")}, Settings(vat=False), bad=bad)
+        ex = run({"가발 만드는 법"})
+        self.assertEqual(ex["wasteCost"], 3000)
+        self.assertIn("막을 말 예) 가발 만드는 법.", ex["detail"])
+        self.assertIn("많이 들어온 말 예) 모앤도트.", ex["detail"])
+        ok = run(set())
+        self.assertNotIn("막을 말", ok["detail"])
+        kinds = [[o["kind"] for o in plan.build_plan({"mode": "efficiency", "items": [], "expansion": x})] for x in (ex, ok)]
+        self.assertEqual(kinds, [["neg"], ["add"]])
+
+    def test_stopped_account_is_not_told_to_change_bids(self):
+        import plan
+        rep = {"mode": "efficiency", "period": {"days": 28}, "items": [
+                   {"level": "keyword", "id": "k", "name": "속눈썹", "adgroup": "g", "campaign": "c", "verdict": "감액", "cost": 9000, "clk": 40, "bid": 1000, "suggestedBid": 700}],
+               "setupPlan": {"items": [{"area": "기기별 입찰", "status": "todo", "title": "모바일이 비쌈"},
+                                       {"area": "전환 추적", "status": "todo", "title": "추적 없음", "impact": 5}]}}
+        self.assertIn("down", [o["kind"] for o in plan.build_plan(rep)])
+        p = plan.build_plan({**rep, "alerts": [{"type": "stopped", "cause": "balance", "title": "멈춤", "detail": "충전", "bizmoney": 0}]})
+        self.assertEqual([o["title"] for o in p], ["비즈머니 충전, 잔액 0원", "전환 추적, 추적 없음"])
+        self.assertNotIn("manual", [o["howText"] for o in p])
+
     def test_quiet_when_expansion_does_as_well(self):
         from collect import expansion_audit
         items = [Item(id="k", name="꽃배달", level="keyword", adgroup="g", adgroup_id="grp-1")]

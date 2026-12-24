@@ -557,10 +557,12 @@ def _extras(api, cid, s, result, daily, camp_name, group_names, product_items, t
 
     def negatives():
         days = [(until_date - dt.timedelta(days=b)).isoformat() for b in range(SEARCH_TERM_DAYS)]
+        raw = 0
         for rows in api.stat_reports(cid, "EXPKEYWORD", days).values():
+            raw += len(rows)
             terms.extend(parse_search_terms(rows))
-        if not terms:
-            diagnostics.append("검색어 보고서가 비었거나 형식을 읽지 못함")
+        if not terms:            # 빈 것(플레이스만 하는 곳 · 멈춘 곳은 정상)과 못 읽은 것(고쳐야 할 일)을 나눠 적음
+            diagnostics.append(f"검색어 보고서 {raw}줄을 받았지만 형식을 읽지 못함" if raw else "검색어 보고서에 줄이 없음 (플레이스만 하거나 광고가 멈춘 계정은 정상)")
         items = [it.to_dict() for it in result["items"]]
         return negative_candidates(terms, items, group_names, s, by_result=result["mode"] != "efficiency")
     neg = soft("검색어 분석", negatives) or []
@@ -603,7 +605,8 @@ def _extras(api, cid, s, result, daily, camp_name, group_names, product_items, t
                                        f"예) {', '.join(p['term'] for p in pos[:3])}"})
     # 확장 검색 · AI 확장이 켜진 광고그룹이 등록 안 한 검색어에 쓰는 돈, 사람 마케터가 꼭 보는 새는 곳
     if terms and exp_groups:
-        ex = soft("확장 검색 점검", lambda: expansion_audit(terms, result["items"], exp_groups, group_names, s))
+        ex = soft("확장 검색 점검", lambda: expansion_audit(terms, result["items"], exp_groups, group_names, s,
+                                                             bad={n["term"] for n in neg} | set(ai_flag)))
         if ex:
             out["expansion"] = ex
             insights.append({"type": "structure", "title": ex["title"], "detail": ex["detail"]})
@@ -911,9 +914,10 @@ EXP_SHARE = 0.3            # 확장 검색 그룹 검색어 광고비 중 등록
 EXP_MIN_COST = 5000        # 그리고 최근 며칠 그 돈이 이만큼 넘으면 말함
 
 
-def expansion_audit(terms: list[dict], items, exp_groups: set[str], group_names: dict, s) -> dict | None:
+def expansion_audit(terms: list[dict], items, exp_groups: set[str], group_names: dict, s, bad: set[str] = frozenset()) -> dict | None:
     """확장 검색 · AI 확장이 켜진 광고그룹에서, 등록하지 않은 검색어로 나간 돈이 크고 등록 키워드보다 효율이 나쁘면 알림.
-    (등록 키워드와 같은 검색어 = 정확히 산 말, 나머지 = 네이버가 넓혀서 붙인 말)"""
+    (등록 키워드와 같은 검색어 = 정확히 산 말, 나머지 = 네이버가 넓혀서 붙인 말)
+    bad = 제외 후보 · AI 가 살 사람이 아니라고 본 말. 나머지를 '새는 돈'이라 하지 않음 (가게 이름 · 지역 맛집처럼 좋은 말이 많음)"""
     reg: dict[str, set[str]] = {}
     for it in items:
         if it.level == "keyword" and it.adgroup_id:
@@ -949,13 +953,17 @@ def expansion_audit(terms: list[dict], items, exp_groups: set[str], group_names:
     top = sorted(by_term.items(), key=lambda kv: -kv[1][0])[:5]
     names = [group_names.get(g, ("", g))[1] for g in list(groups)[:3]]
     share = agg["out"][2] / tot
-    return {"share": round(share, 3), "cost": round(agg["out"][2]), "groups": len(groups),
+    waste = sorted(((k, v) for k, v in by_term.items() if k in bad), key=lambda kv: -kv[1][0])
+    good = [k for k, _ in sorted(by_term.items(), key=lambda kv: -kv[1][0]) if k not in bad][:3]
+    todo = (f"막을 말 예) {', '.join(k for k, _ in waste[:3])}. " if waste else "") + (
+        f"많이 들어온 말 예) {', '.join(good)}. 우리 손님이 찾을 말이면 키워드로 등록해 입찰가를 따로 정하세요. " if good else "")
+    return {"share": round(share, 3), "cost": round(agg["out"][2]), "wasteCost": round(sum(v[0] for _, v in waste)), "groups": len(groups),
             "terms": [{"term": k, "cost": round(v[0]), "clk": round(v[1])} for k, v in top],
             "title": f"확장 검색으로 등록 안 한 검색어에 광고비 {share:.0%}",
             "detail": f"확장 검색 · AI 확장이 켜진 광고그룹({', '.join(names)}{' 등' if len(groups) > 3 else ''})에서 등록하지 않은 검색어로 "
                       f"{won(agg['out'][2])}이 나갔습니다" + (f", {', '.join(worse)}" if worse else "") + ". "
-                      f"예) {', '.join(k for k, _ in top[:3])}. 잘 되는 검색어는 키워드로 등록하고, 엉뚱한 말은 제외 키워드로 막으세요. "
-                      "그래도 새면 광고그룹 설정에서 확장 검색을 끄는 것을 검토하세요."}
+                      + todo + ("엉뚱한 말은 제외 키워드로 막고, 그래도 계속 들어오면 광고그룹 설정에서 확장 검색을 끄는 것을 검토하세요."
+                                if waste else "엉뚱한 말이 보이면 그때 제외 키워드로 막으세요.")}
 
 
 BRAND_RELEASE_CLICKS = 100   # 업체명이 든 키워드라도 클릭을 이만큼 받고 매출 · 문의가 0이면 보호하지 않음 (상호가 흔한 말 · 작품명일 때)
