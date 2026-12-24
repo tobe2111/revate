@@ -30,6 +30,11 @@ GOOGLE_SYSTEM = """당신은 한국 온라인 광고 대행사의 시니어 퍼�
 - 형식: 인사 없이 바로 본문. 4~6개의 짧은 문단 또는 글머리표. 마지막 줄은 이번 주 가장 중요한 할 일 1가지.
 - '판단방식'이 전환 추적 없음이면 이익·손해를 말하지 말고, 구글 태그(전환 추적) 설정을 권한 뒤 클릭 효율로만 씁니다."""
 
+
+def margin_known(rep: dict) -> bool:
+    return rep["settings"].get("marginConfirmed", True) is not False
+
+
 KEYS = ("name", "campaign", "cost", "clk", "sales", "googleSales", "profit", "realRoas", "verdict", "note",
         "channelKo", "biddingKo", "lostBudget")
 
@@ -38,6 +43,8 @@ def payload(rep: dict) -> dict:
     pick = lambda x: {k: x[k] for k in KEYS if k in x}
     return {
         "판단방식": "실제 이익 기준" if rep["mode"] == "profit" else "전환 추적 없음, 클릭 효율로만 판단",
+        **({} if margin_known(rep) else {"마진율_확인전": "마진율을 아직 고객에게 확인하지 않아 25%로 가정한 값입니다. 이익 · 손해 · 손익분기 금액이나 판정을 "
+                                      "사실처럼 말하지 말고, 마진율을 알려 달라고 한 번 권하세요."}),
         "기간": rep["period"],
         "설정": rep["settings"],
         "손익분기ROAS": rep["breakEvenRoas"],
@@ -57,7 +64,11 @@ def rule_comment(rep: dict) -> list[str]:
     """AI 없이도 보낼 수 있는 기본 요약."""
     t = rep["totals"]
     lines = []
-    if rep["mode"] == "profit":
+    if rep["mode"] == "profit" and not margin_known(rep):
+        lines.append(f"- 최근 {rep['period']['days']}일 구글 광고비 {won(t['cost'])}, 인정 매출 {won(t['sales'])} (실제 ROAS {pct(t['realRoas'])}).")
+        lines.append("- 마진율을 확인하기 전이라 남은 돈은 아직 말할 수 없습니다. 마진율이 달라도 결론이 같은 제안만 올렸습니다"
+                     + (f" (마진율을 넣으면 볼 제안 {rep['marginHeld']}건은 미룸)." if rep.get("marginHeld") else "."))
+    elif rep["mode"] == "profit":
         lines.append(f"- 최근 {rep['period']['days']}일 구글 광고비 {won(t['cost'])}, 인정 매출 {won(t['sales'])} "
                      f"(실제 ROAS {pct(t['realRoas'])}, 손익분기 {pct(rep['breakEvenRoas'])}).")
         lines.append(f"- 실제로 남은 돈: {won(t['profit'])}." if t["profit"] >= 0 else f"- 실제로는 {won(-t['profit'])} 손해입니다.")
@@ -140,8 +151,8 @@ def build_html(rep: dict, comment_lines: list[str], ai_used: bool) -> str:
     demo = "<div class=demo>연습용 가상 데이터입니다. 실제 광고 성과가 아닙니다.</div>" if acct.get("demo") else ""
     kpis = [("광고비", won(t["cost"]), "부가세 포함" if rep["settings"]["vat"] else ""),
             ("인정 매출", won(t["sales"]), "구매 전환만" if rep["settings"]["basis"] == "purchase" else "구글 전환 전체"),
-            ("실제 ROAS", pct(t["realRoas"]), f"손익분기 {pct(rep['breakEvenRoas'])}"),
-            ("실제 이익", won(t["profit"]), f"마진 {rep['settings']['margin']:g}% 기준")]
+            ("실제 ROAS", pct(t["realRoas"]), f"손익분기 {pct(rep['breakEvenRoas'])}" if margin_known(rep) else "손익분기는 마진율 확인 뒤"),
+            ("실제 이익", won(t["profit"]) if margin_known(rep) else "마진 확인 전", f"마진 {rep['settings']['margin']:g}% 기준")]
     kpi_html = "".join(f"<div class=kpi><div class=k>{a}</div><div class=v>{b}</div><div class=sub>{c}</div></div>"
                        for a, b, c in kpis)
     ins = "".join(f"<li><b>🚨 {_e(a['title'])}</b><br>{_e(a['detail'])}</li>" for a in rep.get("alerts", []))

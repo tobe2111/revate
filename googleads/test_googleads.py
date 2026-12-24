@@ -244,6 +244,32 @@ class RunTest(unittest.TestCase):
         self.assertEqual(run.main(["sync"]), 0)
 
 
+class MarginUnknown(unittest.TestCase):
+    def test_only_margin_proof_proposals(self):
+        import datetime as dt
+        run = _load("g_run_margin", "run.py")
+        rule_comment = greport.rule_comment
+        g = gdemo.generate(until=dt.date(2026, 12, 23))
+        def go(d):
+            return run.analyze_safe(g["campaigns"], g["keywords"], g["terms"], g["daily"], run.settings_of(d), since=g["since"], until=g["until"],
+                                    days=g["days"], purchase=g["purchase"], weekdays=g["weekdays"], devices=g["devices"], ads=g["ads"], hours=g["hours"])
+        known, unknown = go({"margin": 25}), go({"margin": 25, "marginConfirmed": False})
+        self.assertNotIn("marginHeld", known)
+        a, b = {p["id"] for p in known["proposals"]}, {p["id"] for p in unknown["proposals"]}
+        self.assertLess(len(b), len(a))
+        self.assertGreater(unknown["marginHeld"], 0)
+        self.assertNotIn("kw:2010229~3003:pause", b)           # 마진을 모르면 끄기 대신 입찰가만 낮춤
+        self.assertIn("kw:2010229~3003:bid_down", b)
+        self.assertIn("kw:2010277~3005:pause", b)              # 구매 0건 키워드는 마진과 상관없이 끔
+        self.assertNotIn("kw:2010381~3008:pause", b)           # 마진 60% 면 끌 일이 아님
+        self.assertFalse(any("cmp:105" in x for x in b))       # 마진에 따라 올림 · 줄임이 뒤집히는 예산
+        up = next(p for p in unknown["proposals"] if p["id"] == "kw:2010145~3001:bid_up")
+        self.assertEqual(up["after"], 290)                     # 늘릴 때는 빠듯한 마진으로 계산한 값
+        text = " ".join(rule_comment(unknown))
+        self.assertNotIn("실제로 남은 돈", text)
+        self.assertNotIn("손해입니다", text)
+
+
 if __name__ == "__main__":
     unittest.main()
 
