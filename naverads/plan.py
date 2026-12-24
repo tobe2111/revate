@@ -283,7 +283,10 @@ def build_plan(report: dict) -> list[dict]:
     if halt:                               # 멈춘 광고의 입찰가 · 예산 · 시간대는 지금 바꿔도 달라질 게 없음, 다시 켜는 것과 세팅만 남김
         out = [o for o in out if o["kind"] not in HALT_SKIP]
         have |= HALT_SKIP
+    platform = (report.get("tracking") or {}).get("status") == "platform"
     for r in (report.get("setupPlan") or {}).get("items", []):
+        if platform and r.get("area") == "전환 추적":      # 플레이스 · 블로그로 가는 광고: 붙일 수 없는 코드를 '가장 큰 할 일'로 올리지 않음 (12-24, 8곳). 점검표에는 그대로 남음
+            continue
         if r.get("status") != "todo" or SETUP_KIND.get(r.get("area")) in have:   # 위에서 이미 구체적인 할 일로 나온 영역은 빼기
             continue
         if not any(o["title"] == r.get("title") for o in out):
