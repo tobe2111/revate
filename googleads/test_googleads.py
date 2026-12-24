@@ -634,6 +634,7 @@ class LogicTest(unittest.TestCase):
         self.assertIn("10일째", a["title"])
         self.assertIn("12월 13일까지 하루 평균 70,000원", a["detail"])
         self.assertIn("구글이 알려 준 까닭: 캠페인 종료일이 지남.", a["detail"])
+        self.assertEqual(a["why"], "캠페인 종료일이 지남")
         self.assertEqual(len(rep["daily"]), 23)
         self.assertFalse([p for p in rep["proposals"] if p["op"] in ga.GROW_OPS])          # 멈춘 광고에 늘리자고 하지 않음
         self.assertIn("10일째", greport.rule_comment(rep)[0])

@@ -304,7 +304,7 @@ def find_alerts(daily: list[dict], why: str = "") -> list[dict]:
         tail = (f"구글이 알려 준 까닭: {why}." if why else
                 "결제 수단 문제, 광고 검토 거절, 캠페인 일시중지나 종료 중 하나일 가능성이 큽니다. 구글 광고 화면의 알림을 확인해 주세요.")
         last = before[-1]["date"]
-        out.append({"type": "stopped", "level": "높음", "date": daily[-n]["date"], "days": n,       # date = 멈춘 첫날: 같은 멈춤을 매일 다시 메일로 알리지 않게
+        out.append({"type": "stopped", "level": "높음", "date": daily[-n]["date"], "days": n, "why": why,       # date = 멈춘 첫날: 같은 멈춤을 매일 다시 메일로 알리지 않게
                     "title": "어제 광고가 한 번도 클릭되지 않았습니다" if n == 1 else f"광고가 {n}일째 나가지 않고 있습니다",
                     "detail": (tail if n == 1 else f"{int(last[5:7])}월 {int(last[8:])}일까지 하루 평균 {round(sum(d['cost'] for d in before) / len(before)):,}원씩 쓰다가 멈췄습니다. " + tail)
                               + " 일부러 끄신 것이면 그대로 두셔도 됩니다."})
