@@ -648,7 +648,7 @@ def true_profit(kws: list[Kw], since: dt.date) -> dict:
         for day, e in k.log.items():
             if day >= since:
                 cost += e["cost"]
-                sales += sum(a for _, a in e["buys"])
+                sales += sum(a for _, a in e["buys"]) + e.get("hidden", 0)
     return {"cost": cost, "sales": sales, "profit": sales * MARGIN - cost}
 
 
@@ -671,6 +671,63 @@ def decision_accuracy(kws: list[Kw], rep: dict) -> dict:
 
 
 ABLATE: dict = {}       # 실험용: {"lag": 0, "shrink": False, "basis": "all", "optimizer": False}
+
+
+def shaken_day(kws: list[Kw], day: dt.date, i: int, rng: random.Random, seed: int) -> None:
+    """실험용 사고 · 출렁임: wobble = 계정 전체 구매율이 주마다 흔들리는 폭 · shock = (시작일, 끝일, 구매율 배수) · blind = (시작일, 끝일) 전환 추적 고장
+    (팔리지만 기록이 안 됨. 실제 이익에는 hidden 으로 셈)"""
+    mul = 1.0
+    if ABLATE.get("wobble"):
+        sd = ABLATE["wobble"]
+        mul = math.exp(random.Random(seed * 1009 + i // 7).gauss(-sd * sd / 2, sd))
+    sh = ABLATE.get("shock")
+    if sh and sh[0] <= i < sh[1]:
+        mul *= sh[2]
+    if mul == 1.0:
+        simulate_day(kws, day, rng)
+    else:
+        old = [k.p_buy for k in kws]
+        for k in kws:
+            k.p_buy = min(0.9, k.p_buy * mul)
+        simulate_day(kws, day, rng)
+        for k, p in zip(kws, old):
+            k.p_buy = p
+    bl = ABLATE.get("blind")
+    if bl and bl[0] <= i < bl[1]:
+        for k in kws:
+            e = k.log[day]
+            e["hidden"], e["buys"], e["signups"] = sum(a for _, a in e["buys"]), [], 0
+
+
+def brake_on(kws: list[Kw], nxt: dt.date, rule: str, last_act) -> str:
+    """홈페이지 autoBrake 흉내. rule = "지금" | "증액만" | "폭N" (평소 흔들리는 폭의 N배를 넘을 때) | "전환끊김" (팔리던 계정의 구매가 5일 동안 확실히 끊김), "+증액만" 을 붙이면 늘리는 조치만 쉼.
+    돌려주는 값: "" 안 섬 · "all" 새 조치 모두 쉼 · "up" 늘리는 조치만 쉼"""
+    if "&" in rule:         # 여러 브레이크를 함께: 하나라도 모두 쉼이면 모두 쉼
+        got = [brake_on(kws, nxt, r, last_act) for r in rule.split("&")]
+        return "all" if "all" in got else "up" if "up" in got else ""
+    if rule == "경고":      # 이미 있는 '최근 7일 전환 0건' 경고(alerts.py), 이 경고가 뜬 날은 자동 운영이 쉼
+        def cnt(a, b):
+            return sum(sum(1 for lag, _ in k.log[d]["buys"] if lag <= (nxt - d).days - 1) for k in kws for d in k.log if a <= (nxt - d).days <= b)
+        return "all" if cnt(1, 7) == 0 and cnt(8, 28) >= 6 else ""
+    if last_act is None or (nxt - last_act).days > 14:
+        return ""
+    def tot(a, b):          # a~b 일 전 하루 이익 · 구매 수 (그때까지 잡힌 것만)
+        p = n = 0.0
+        for d in range(a, b + 1):
+            for k in kws:
+                e = k.log.get(nxt - dt.timedelta(days=d))
+                if e:
+                    got = [x for lag, x in e["buys"] if lag <= d - 1]
+                    p += sum(got) * MARGIN - e["cost"]; n += len(got)
+        return p / (b - a + 1), n
+    kind = "up" if "증액만" in rule else "all"
+    if "전환끊김" in rule:
+        n1, n0 = tot(3, 7)[1], tot(8, 28)[1] / 21 * 5
+        return kind if n0 >= 5 and (n1 - n0) / math.sqrt(n1 + n0 * 5 / 21 + n0 * n0 * 0.09) < -2.5 else ""
+    r, b = tot(3, 9)[0], tot(10, 23)[0]
+    if "폭" in rule:
+        return kind if (b - r) > float(rule.split("폭")[1].split("+")[0]) * ABLATE["_swing"] and (b - r) * 7 >= 30000 else ""
+    return kind if b > 0 and r < b * 0.6 and (b - r) * 7 >= 30000 else ""
 
 
 def run(seed: int, mode: str) -> dict:
@@ -725,11 +782,19 @@ def run(seed: int, mode: str) -> dict:
             m = importlib.import_module(mod)
             saved_patch.append((m, attr, getattr(m, attr)))
             setattr(m, attr, val)
+        due, last_act, braked = False, None, 0
         for i in range(DAYS):
             day = START + dt.timedelta(days=i)
-            simulate_day(kws, day, sim_rng)
+            shaken_day(kws, day, i, sim_rng, seed)
             nxt = day + dt.timedelta(days=1)
-            if mode in ("ours", "simple") and nxt.weekday() == 0 and i >= ABLATE.get("start_day", 13):   # start_day: 자동 운영 시작을 늦춘 날 (켠 뒤 지켜보기 기간 흉내)
+            held = ""
+            if nxt.weekday() == 0 and i >= ABLATE.get("start_day", 13):   # start_day: 자동 운영 시작을 늦춘 날 (켠 뒤 지켜보기 기간 흉내)
+                due = True
+            if due and ABLATE.get("brake"):      # 브레이크가 서면 다음 날 다시 봄 (홈페이지 autoBrake 처럼 날마다)
+                held = brake_on(kws, nxt, ABLATE["brake"], last_act)
+                braked += bool(held)
+            if mode in ("ours", "simple") and due and held != "all":
+                due = False
                 conf = {"margin": MARGIN * 100, **((ABLATE.get("conf") or {}) if mode == "ours" else {})}
                 if mode == "simple" or (mode == "ours" and ABLATE.get("basis") == "all"):
                     conf["convBasis"] = "all"
@@ -798,8 +863,12 @@ def run(seed: int, mode: str) -> dict:
                     rep = sim_intent(kws, rep, ABLATE["intent_noise"], random.Random(seed * 17 + 3))
                 if i < ABLATE.get("up_start_day", 0):          # 실험용: 이 날 전에는 줄이는 조치만 (늘리는 조치는 지켜보기)
                     rep = {**rep, "items": [it for it in rep["items"] if it["verdict"] != "증액"]}
+                if held == "up":                               # 늘리는 조치만 쉼
+                    rep = {**rep, "items": [it for it in rep["items"] if it["verdict"] != "증액"]}
                 rep["_sim_day"] = nxt
-                applied += apply_report(kws, rep)
+                did = apply_report(kws, rep)
+                applied += did
+                last_act = nxt if did else last_act
     finally:
         _an.INTENT_HOOK = None
         collect.LAG_DAYS = saved_lag
@@ -810,7 +879,7 @@ def run(seed: int, mode: str) -> dict:
             setattr(m, attr, val)
     res = true_profit(kws, START + dt.timedelta(days=WARMUP))
     res.update(acc)
-    res["applied"] = applied
+    res["applied"], res["braked"] = applied, braked
     return res
 
 
