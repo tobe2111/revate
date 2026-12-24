@@ -4613,6 +4613,12 @@ class ExpansionAuditTest(unittest.TestCase):
         self.assertIn("클릭률", ex["detail"])
         self.assertEqual(ex["terms"][0]["term"], "피부과 알바")
 
+    def test_setup_title_does_not_repeat_the_area(self):
+        import plan
+        t = lambda area, title: plan.build_plan({"mode": "efficiency", "items": [], "setupPlan": {"items": [{"area": area, "status": "todo", "title": title}]}})[0]["title"]
+        self.assertEqual(t("전환 추적", "전환 추적이 없어 이익을 못 잽니다"), "전환 추적이 없어 이익을 못 잽니다")
+        self.assertEqual(t("시간대", "새벽 광고비가 11%입니다"), "시간대, 새벽 광고비가 11%입니다")
+
     def test_plan_estimates_stay_modest(self):
         import plan
         rep = {"mode": "efficiency", "period": {"days": 28}, "totals": {"cost": 595212, "clk": 669}, "items": [],
