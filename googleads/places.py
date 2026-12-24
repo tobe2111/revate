@@ -35,9 +35,10 @@ def add_places(rep: dict, places: list[dict] | None, devices: list[dict] | None)
     """리포트에 '어디에 나갔나' 알림과 rep['places'] 를 더함."""
     dead = tag_silent(rep)
     if dead:
+        dead_name = "'페이지 조회'" if dead == "페이지 조회" else f"'페이지 조회'({dead})"
         rep["insights"].insert(0, {
             "type": "tag_silent", "title": "홈페이지의 구글 태그가 작동하지 않는 것 같습니다",
-            "detail": f"광고 클릭이 {rep['totals']['clk']:,}번인데 '페이지 조회'({dead})조차 최근 30일 0건입니다. 이 상태면 신청이 들어와도 구글은 0건으로 셉니다. "
+            "detail": f"광고 클릭이 {rep['totals']['clk']:,}번인데 {dead_name}조차 최근 30일 0건입니다. 이 상태면 신청이 들어와도 구글은 0건으로 셉니다. "
                       "홈페이지에 태그가 붙어 있는지, 광고를 누르면 도착하는 페이지에도 있는지 먼저 확인해 주세요."})
     out = []
     for c in rep.get("campaigns") or []:
