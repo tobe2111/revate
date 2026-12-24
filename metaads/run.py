@@ -177,6 +177,20 @@ def send_found(api, dash) -> None:
         summary(f"⚠️ 볼 수 있는 광고 계정 목록을 홈페이지에 알리지 못했습니다 ({type(e).__name__})")
 
 
+def done_today(account: dict, now: dt.datetime | None = None) -> bool:
+    """늦게 도는 GitHub 예약 실행이, 홈페이지가 아침에 이미 돌린 계정을 또 분석하지 않게 (리포트 받은 시각이 한국 날짜로 오늘인가)."""
+    if os.environ.get("GITHUB_EVENT_NAME") != "schedule":
+        return False
+    try:
+        at = dt.datetime.fromisoformat(str(account.get("reportAt") or "").replace("Z", "+00:00"))
+    except ValueError:
+        return False
+    kst = dt.timezone(dt.timedelta(hours=9))
+    if at.tzinfo is None:
+        at = at.replace(tzinfo=dt.timezone.utc)
+    return at.astimezone(kst).date() == (now or dt.datetime.now(kst)).astimezone(kst).date()
+
+
 def cmd_sync(args) -> int:
     dash = Dashboard.from_env()
     if not dash:
@@ -195,6 +209,10 @@ def cmd_sync(args) -> int:
         return 0
     if api is None:
         summary("ℹ️ 메타 토큰이 아직 없어 건너뜁니다 (운영사 콘솔 → 설정 · 보안 → 열쇠 칸의 META_ACCESS_TOKEN)")
+        return 0
+    accounts = [a for a in accounts if not done_today(a)]
+    if not accounts:
+        summary("ℹ️ 오늘 아침 분석이 이미 끝나 건너뜁니다 (예비 실행)")
         return 0
     ok = failed = n_plan = 0
     for a in accounts:
