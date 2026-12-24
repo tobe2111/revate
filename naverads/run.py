@@ -757,6 +757,12 @@ def apply_sim_tune(dash, cid: str, conf: dict, sim: dict | None) -> bool:
         return False
 
 
+# 조치 결과로 기준을 다듬는 학습을 실제로 적용할지. 가상 계정 240쌍 · 24주 시험(sim_tune.py)에서 이익 차이가 없고(−0.4만 원 [−9.0, +8.3]),
+# 계정이 달라도 같은 끝값으로 밀려감(나빴던 때 줄인 키워드는 그냥 둬도 평균으로 돌아오는데 그것을 성공으로 셈) → 끔.
+# 예전엔 '메일 발송' 스위치에 묶여 있어, 메일을 켜면 이 기능까지 함께 켜졌음. 업체 간 학습(apply_learning)은 이것과 별개로 켜져 있음.
+AUTO_TUNE = False
+
+
 def auto_tune(dash, configs: dict, today: dt.date, acts: list[dict] | None = None, all_configs: dict | None = None) -> list[dict]:
     """실행한 조치의 결과로 고객사별 판정 기준을 다듬습니다. 실패해도 리포트는 계속. 읽은 조치 목록을 돌려줌."""
     if acts is None:
@@ -765,12 +771,15 @@ def auto_tune(dash, configs: dict, today: dt.date, acts: list[dict] | None = Non
         except Exception as e:  # noqa: BLE001
             log(f"기준값 자동 조정 건너뜀 ({type(e).__name__})")
             return []
+    if not AUTO_TUNE:
+        log(f"조치 결과: 측정된 조치 {sum(1 for a in acts if a.get('after'))}건 (기준값 자동 조정은 꺼 둠, 시험에서 이득 없음)")
+        return acts
     by_client: dict[str, list[dict]] = {}
     for a in acts:
         by_client.setdefault(str(a.get("customerId")), []).append(a)
     changed = 0
     for cid, conf in configs.items():
-        if not conf.get("enabled"):
+        if not is_managed(conf):
             continue
         new = tune(conf.get("tuning"), by_client.get(cid, []), acts)
         if new:
@@ -784,7 +793,7 @@ def auto_tune(dash, configs: dict, today: dt.date, acts: list[dict] | None = Non
     try:
         from industry import industry_seeds
         for cid, t in industry_seeds(all_configs or configs).items():      # 같은 업종 찾기는 모든 묶음에서, 쓰기는 내 묶음만
-            if cid not in configs or not configs[cid].get("enabled"):
+            if cid not in configs or not is_managed(configs[cid]):
                 continue
             dash.put_tuning(cid, t)
             configs[cid]["tuning"] = t

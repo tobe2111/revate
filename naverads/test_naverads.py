@@ -1911,6 +1911,28 @@ class EffectivenessTest(unittest.TestCase):
                  "after": {"profitPerDay": 0, "salesPerDay": 3000}}] * 5
         self.assertEqual(tune(None, sold, blind)["downRatio"], 0.75)
 
+    def test_auto_tune_stays_off_whatever_mail_switch(self):
+        """이득이 확인되지 않은 기준 다듬기는 메일 스위치와 상관없이 적용하지 않음. 조치 목록은 주간 보고용으로 그대로 돌려줌."""
+        import run
+        put = []
+
+        class D:
+            def actions(self, since):
+                return [{"customerId": "1", "action": "bid_down", "doneAt": f"2026-10-0{n}",
+                         "before": {"profitPerDay": -9, "salesPerDay": 1, "costPerDay": 9}, "after": {"profitPerDay": 5, "salesPerDay": 9, "costPerDay": 3}}
+                        for n in range(1, 8)]
+
+            def put_tuning(self, cid, t):
+                put.append(cid)
+        for enabled in (True, False):
+            got = run.auto_tune(D(), {"1": {"enabled": enabled, "managed": True}}, dt.date(2026, 12, 24))
+            self.assertEqual(len(got), 7)
+        self.assertEqual(put, [])
+        from unittest import mock
+        with mock.patch.object(run, "AUTO_TUNE", True):      # 다시 켜면 메일을 끈 업체도 대상
+            run.auto_tune(D(), {"1": {"enabled": False, "managed": True}}, dt.date(2026, 12, 24))
+        self.assertEqual(put, ["1"])
+
     def test_tune_rules(self):
         good_cuts = [self.act("bid_down", -1000, 0)] * 5
         t = tune(None, good_cuts, [])
