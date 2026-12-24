@@ -22,6 +22,7 @@ GitHub 실행 기록은 공개될 수 있어, CI(GITHUB_ACTIONS)에서는 계정
 from __future__ import annotations
 
 import argparse
+import copy
 import datetime as dt
 import json
 import os
@@ -29,6 +30,7 @@ import sys
 import time
 import urllib.error
 import urllib.request
+from dataclasses import replace
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -148,6 +150,32 @@ def setup_due(brief, camps: list[dict], today: dt.date) -> bool:
     return (today - at).days <= SETUP_DAYS
 
 
+MARGIN_LOW, MARGIN_HIGH = 15.0, 60.0      # 마진율을 모를 때 빠듯하게 · 후하게 잡아 보는 값
+GROW_OPS = {"bid_up", "budget_up", "troas_down", "add_keyword"}
+
+
+def analyze_safe(camps, kws, terms, daily, s: Settings, **kw) -> dict:
+    """마진율을 고객에게 확인하지 않은 계정은 15% 로 잡아도 60% 로 잡아도 결론이 같은 제안만 올립니다.
+    (같은 캠페인이 60% 면 '예산 올림', 15% 면 '예산 줄임'이 되기도 해서, 25% 가정만 믿고 바꾸지 않게)"""
+    def run(st):
+        a, k = copy.deepcopy((camps, kws, terms, daily)), copy.deepcopy(kw)
+        return analyze(*a, st, **k)
+    rep = run(s)
+    rep["settings"]["marginConfirmed"] = s.margin_confirmed
+    if s.margin_confirmed or rep["mode"] != "profit":
+        return rep
+    low, high = ({p["id"]: p for p in run(replace(s, margin=m))["proposals"]} for m in (MARGIN_LOW, MARGIN_HIGH))
+    keep = []
+    for p in rep["proposals"]:
+        a, b = low.get(p["id"]), high.get(p["id"])
+        if a and b and a["op"] == b["op"] == p["op"]:
+            # 늘리는 일은 빠듯한 마진으로, 줄이는 일은 후한 마진으로 계산한 값(덜 바꾸는 쪽)을 씀
+            keep.append(a if p["op"] in GROW_OPS else b)
+    rep["marginHeld"] = len(rep["proposals"]) - len(keep)
+    rep["proposals"] = keep
+    return rep
+
+
 def build(api: GoogleAds, cid: str, s: Settings, today: dt.date, brand_terms=None, actions=None, past=None, margin_rules=None, setup=None) -> dict:
     since, until = periods(today)
     a, b = since.isoformat(), until.isoformat()
@@ -183,7 +211,7 @@ def build(api: GoogleAds, cid: str, s: Settings, today: dt.date, brand_terms=Non
     except GoogleAdsError as e:
         ads = None
         summary(f"⚠️ 광고 문구별 성과를 읽지 못해 문구 제안은 건너뜁니다 ({e.code})")
-    rep = analyze(camps, kws, terms, daily, s, since=a, until=b, days=PERIOD_DAYS, account=info, history=history, weekdays=weekdays, devices=devices, ads=ads, effects=past, hours=hours, margin_rules=margin_rules,
+    rep = analyze_safe(camps, kws, terms, daily, s, since=a, until=b, days=PERIOD_DAYS, account=info, history=history, weekdays=weekdays, devices=devices, ads=ads, effects=past, hours=hours, margin_rules=margin_rules,
                   purchase=purchase, brand_terms=brand_terms, actions=actions, today=today)
     try:
         conv = conversion_check(api.conversion_setup(cid))
@@ -276,7 +304,7 @@ def save(rep: dict, out: Path) -> Path:
 
 def demo_report(args) -> dict:
     g = demo_data.generate(until=dt.date.today() - dt.timedelta(days=1))
-    rep = analyze(g["campaigns"], g["keywords"], g["terms"], g["daily"], settings_of(None, args),
+    rep = analyze_safe(g["campaigns"], g["keywords"], g["terms"], g["daily"], settings_of(None, args),
                   since=g["since"], until=g["until"], days=g["days"], account=g["account"], purchase=g["purchase"], weekdays=g["weekdays"], devices=g["devices"], ads=g["ads"], hours=g["hours"])
     rep["effects"] = demo_data.effects(dt.date.today())
     rep["effectsSummary"] = effects.summarize(rep["effects"])
