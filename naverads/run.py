@@ -41,7 +41,7 @@ from ai import _payload, weekly_memo, write_comment   # noqa: E402
 from calibrate import tune                         # noqa: E402
 from channels import attach as attach_channels, fetch_store   # noqa: E402
 from analyze import Settings, eff_tracked, eff_why, rule_summary, won    # noqa: E402
-from collect import PERIOD_DAYS, add_baseline, build_monthly, build_report, previous_month   # noqa: E402
+from collect import PERIOD_DAYS, add_baseline, build_monthly, build_report, weekly_past, previous_month   # noqa: E402
 from mailer import (Mailer, build_html, build_monthly_html, build_monthly_text,  # noqa: E402
                     build_text, message, monthly_subject, stop_url, subject_line)
 from naver_api import NaverAds, NaverAdsError      # noqa: E402
@@ -410,6 +410,12 @@ def main() -> None:
                 except NaverAdsError:
                     report.setdefault("diagnostics", []).append("서비스 전 기준값 조회 실패")
             report.pop("_campaign_ids", None)
+            if conf.get("autopilot"):
+                try:
+                    report["weeklyPast"] = weekly_past(api, client["id"], conf.get("autopilotOnAt"), today, s.vat)
+                    log(f"  성적표: 켜기 전 {len(report['weeklyPast'])}주 읽음 (평소 흔들리는 폭)")
+                except NaverAdsError as e:
+                    log(f"  성적표: 켜기 전 자료를 못 읽음 {type(e).__name__}")
             if mode == "send":
                 apply_sim_tune(dash, client["id"], conf, report.get("simTune"))
             if os.environ.get("NAVER_DATALAB_ID") and (today.weekday() == 0 or mode == "test"):   # 수요 예측, 주 1회

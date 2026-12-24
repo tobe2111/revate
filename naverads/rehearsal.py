@@ -18,7 +18,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import naver_api  # noqa: E402
 from accounts import dashboard_accounts, load_accounts  # noqa: E402
 from analyze import Settings, exposure_profile, spend_profile, trial_profile  # noqa: E402
-from collect import build_report  # noqa: E402
+from collect import build_report, weekly_past  # noqa: E402
 from naver_api import NaverAds  # noqa: E402
 from run import KST, Dashboard, is_managed  # noqa: E402
 
@@ -69,6 +69,7 @@ def main() -> int:
                 + " · ".join(f"{k} {v}" for k, v in sorted(verdicts.items(), key=lambda kv: -kv[1]))
                 + f" · {int(time.time() - t0)}초")
         if conf.get("autopilot"):
+            line += f" · 성적표용 지난 {len(weekly_past(api, client['id'], conf.get('autopilotOnAt'), today))}주 읽음"
             g = dash.call("POST", "/ads/api/gate-preview", {"customerId": client["id"],
                                                              "adIds": [a.get("adId") for a in (rep.get("adCopy") or [])[:3]],
                                                              "report": {"mode": rep.get("mode"), "settings": rep.get("settings") or {}}}) or {}
