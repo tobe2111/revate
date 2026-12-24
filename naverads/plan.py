@@ -288,7 +288,7 @@ def build_plan(report: dict) -> list[dict]:
         if r.get("status") != "todo" or SETUP_KIND.get(r.get("area")) in have:   # 위에서 이미 구체적인 할 일로 나온 영역은 빼기
             continue
         if not any(o["title"] == r.get("title") for o in out):
-            add(f"setup:{r.get('area')}:{r.get('title')}", "setup", f"{r.get('area')}, {r.get('title')}", "",
+            add(f"setup:{r.get('area')}:{r.get('title')}", "setup", _setup_title(r), "",
                 r.get("action") or "", "높음", extra={"impact": r.get("impact", 2)})
 
     # 끄라고 한 키워드에 '품질 올리기 · 입찰가 바꾸기 · 노출 늘리기'를 함께 말하지 않음 (서로 어긋나는 지시)
@@ -309,6 +309,12 @@ def build_plan(report: dict) -> list[dict]:
         o.pop("impact", None)
         o["effect"] = effect_text(o)
     return out[:PLAN_MAX]
+
+
+def _setup_title(r: dict) -> str:
+    """'전환 추적, 전환 추적이 없어 …' 처럼 같은 말을 두 번 하지 않게."""
+    area, title = str(r.get("area") or ""), str(r.get("title") or "")
+    return title if area and area in title else f"{area}, {title}"
 
 
 def effect_text(o: dict) -> str:
