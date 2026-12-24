@@ -2541,6 +2541,18 @@ class StructureAuditTest(unittest.TestCase):
 
 
 class AutopilotCallTest(unittest.TestCase):
+    def test_learning_from_efficiency_accounts_only_makes_it_stricter(self):
+        import analyze
+        from run import apply_learning
+        old = analyze.EFF_DOWN_MIN_CLICKS, analyze.EFF_GROUP_POOL, analyze.EFF_UP
+        try:
+            self.assertEqual(apply_learning({"1": {}}, {"effDownStrict": False}), "")
+            self.assertEqual((analyze.EFF_DOWN_MIN_CLICKS, analyze.EFF_GROUP_POOL, analyze.EFF_UP), old)
+            self.assertIn("엄격", apply_learning({"1": {}}, {"effDownStrict": True, "effUpOff": True}))
+            self.assertEqual((analyze.EFF_DOWN_MIN_CLICKS, analyze.EFF_GROUP_POOL, analyze.EFF_UP), (0, 0, False))
+        finally:
+            analyze.EFF_DOWN_MIN_CLICKS, analyze.EFF_GROUP_POOL, analyze.EFF_UP = old
+
     def test_weekly_past_stops_where_ads_were_off_and_ends_before_autopilot(self):
         from collect import weekly_past
         calls = []
