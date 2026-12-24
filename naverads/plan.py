@@ -23,12 +23,16 @@ HOW = {
     "ext": NAVER + "광고그룹 → 확장소재 탭 → 추가 (아래 'AI 확장소재 초안'을 그대로 써도 됩니다)",
     "quality": NAVER + "광고그룹 → 광고 문구에 이 키워드를 넣고, 연결 페이지가 그 상품을 바로 보여 주는지 확인합니다",
     "budget": NAVER + "캠페인 → 하루 예산 수정",
+    "manual": "네이버 광고시스템에서 직접 합니다",
 }
 
 
 # 세팅 점검표 영역 → 이 계획표의 할 일 종류 (같은 영역이 이미 구체적인 할 일로 있으면 점검표 줄은 겹치므로 뺌)
 SETUP_KIND = {"제외 키워드": "neg", "광고 문구": "copy", "키워드 구조": "quality", "확장소재": "ext", "예산": "budget",
               "시간대": "segment", "기기별 입찰": "segment"}
+
+
+HALT_SKIP = {"stop", "down", "up", "neg", "add", "budget", "segment"}      # 광고가 나가고 있어야 뜻이 있는 할 일
 
 
 DEVICE_API = {"PC": "PC", "모바일": "MOBILE"}
@@ -184,9 +188,10 @@ def build_plan(report: dict) -> list[dict]:
 
     ex = report.get("expansion")
     if ex:
-        add("exp:" + _sig(t["term"] for t in ex.get("terms") or []), "neg", ex["title"], ex["detail"],
-            NAVER + "광고그룹 → 기본 설정 → '확장 검색' · 'AI 확장', 먼저 제외 키워드로 막아 보고, 그래도 새면 끕니다",
-            "보통", save=(ex.get("cost") or 0) / SEARCH_TERM_DAYS * 0.5)   # 넓힌 말의 절반쯤이 헛돈이라고 보수적으로 어림
+        add("exp:" + _sig(t["term"] for t in ex.get("terms") or []), "neg" if ex.get("wasteCost") else "add", ex["title"], ex["detail"],
+            NAVER + ("광고그룹 → 기본 설정 → '확장 검색' · 'AI 확장', 먼저 제외 키워드로 막아 보고, 그래도 새면 끕니다" if ex.get("wasteCost")
+                     else "광고그룹 → 키워드 추가에서 우리 손님이 찾을 말만 골라 등록"),
+            "보통")      # 막을 말의 돈은 '제외 키워드' 할 일에서 이미 셈, 여기서 절약액을 또 말하지 않음
     for r in (report.get("reach") or [])[:5]:
         if any(o["id"] == f"up:{r['id']}" for o in out):
             continue                       # 이미 '올리기'로 나온 키워드는 겹치지 않게
@@ -274,6 +279,9 @@ def build_plan(report: dict) -> list[dict]:
 
     # 7) 세팅 점검표의 할 일 (전환 추적 · 예산 없음 등), 돈으로 못 재지만 영향이 큰 것
     have = {o["kind"] for o in out}
+    if halt:                               # 멈춘 광고의 입찰가 · 예산 · 시간대는 지금 바꿔도 달라질 게 없음, 다시 켜는 것과 세팅만 남김
+        out = [o for o in out if o["kind"] not in HALT_SKIP]
+        have |= HALT_SKIP
     for r in (report.get("setupPlan") or {}).get("items", []):
         if r.get("status") != "todo" or SETUP_KIND.get(r.get("area")) in have:   # 위에서 이미 구체적인 할 일로 나온 영역은 빼기
             continue
