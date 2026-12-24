@@ -424,17 +424,18 @@ def cmd_check(args) -> int:
             cids = [a.get("customerId", "") for a in dash.accounts() if a.get("managed", True)][:3]
         except Exception:      # noqa: BLE001
             cids = []
-    for cid in filter(None, cids):
+    for n, cid in enumerate(filter(None, cids), 1):
+        show = f"{n}번째" if CI else cid          # 실행 기록은 공개라 고객 번호를 남기지 않음
         try:
             info = api.account(cid)
             since, until = periods(dt.date.today())
             camps = api.campaigns(cid, since.isoformat(), until.isoformat())
-            summary(f"✅ 광고 계정 {cid} 접근 가능{' (테스트 계정)' if info['test'] else ''} · 통화 {info['currency']} · 캠페인 {len(camps)}개")
+            summary(f"✅ 광고 계정 {show} 접근 가능{' (테스트 계정)' if info['test'] else ''} · 통화 {info['currency']} · 캠페인 {len(camps)}개")
             if info["currency"] and info["currency"] != "KRW":
                 summary("⚠️ 원화(KRW)가 아닌 계정입니다. 금액은 그 통화 그대로 계산됩니다.")
         except GoogleAdsError as e:
             ok = False
-            summary(f"❌ 광고 계정 {cid} 확인 실패 ({e.code}) → {e.hint}")
+            summary(f"❌ 광고 계정 {show} 확인 실패 ({e.code}) → {e.hint}")
             continue
         ok = dry_run(api, cid) and ok
     try:
@@ -464,6 +465,20 @@ def cmd_report(args) -> int:
     return 0
 
 
+def done_today(account: dict, now: dt.datetime | None = None) -> bool:
+    """늦게 도는 GitHub 예약 실행이, 홈페이지가 아침에 이미 돌린 계정을 또 분석하지 않게 (리포트 받은 시각이 한국 날짜로 오늘인가)."""
+    if os.environ.get("GITHUB_EVENT_NAME") != "schedule":
+        return False
+    try:
+        at = dt.datetime.fromisoformat(str(account.get("reportAt") or "").replace("Z", "+00:00"))
+    except ValueError:
+        return False
+    kst = dt.timezone(dt.timedelta(hours=9))
+    if at.tzinfo is None:
+        at = at.replace(tzinfo=dt.timezone.utc)
+    return at.astimezone(kst).date() == (now or dt.datetime.now(kst)).astimezone(kst).date()
+
+
 def cmd_sync(args) -> int:
     dash = Dashboard.from_env()
     if not dash:
@@ -481,6 +496,10 @@ def cmd_sync(args) -> int:
     miss = api.missing()
     if miss:
         summary("ℹ️ 구글 열쇠가 아직 없어 건너뜁니다: " + ", ".join(miss) + " (운영사 콘솔 → 설정 · 보안 → 열쇠 칸)")
+        return 0
+    accounts = [a for a in accounts if not done_today(a)]
+    if not accounts:
+        summary("ℹ️ 오늘 아침 분석이 이미 끝나 건너뜁니다 (예비 실행)")
         return 0
     ok = failed = props = 0
     for a in accounts:

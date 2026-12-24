@@ -575,6 +575,18 @@ class SyncTest(unittest.TestCase):
             if not x["skip"] and x["kind"] == "budget":
                 self.assertLessEqual(abs(x["after"]["daily_budget"] - x["before"]["daily_budget"]), x["before"]["daily_budget"] * 0.21)
 
+    def test_backup_schedule_skips_accounts_done_today(self):
+        """홈페이지가 아침에 돌린 뒤 몇 시간 늦게 도는 GitHub 예약이 같은 계정을 또 분석하지 않음."""
+        self.assertTrue(callable(run.done_today))
+        now = dt.datetime(2026, 12, 25, 3, 0, tzinfo=dt.timezone.utc)          # 한국 낮 12시
+        with mock.patch.dict(os.environ, {"GITHUB_EVENT_NAME": "schedule"}):
+            self.assertTrue(run.done_today({"reportAt": "2026-12-24 22:45:00"}, now))         # 한국 25일 07:45
+            self.assertFalse(run.done_today({"reportAt": "2026-12-24 03:00:00"}, now))        # 어제 낮
+            self.assertFalse(run.done_today({"reportAt": ""}, now))
+            self.assertFalse(run.done_today({}, now))
+        with mock.patch.dict(os.environ, {"GITHUB_EVENT_NAME": "workflow_dispatch"}):
+            self.assertFalse(run.done_today({"reportAt": "2026-12-24 22:45:00"}, now))        # 직접 시작한 실행은 늘 분석
+
     def test_sync_without_dashboard_or_token(self):
         with mock.patch.object(run.Dashboard, "from_env", return_value=None), contextlib_redirect():
             self.assertEqual(run.cmd_sync(_parse(["sync"])), 1)

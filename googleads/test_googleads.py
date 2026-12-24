@@ -231,6 +231,21 @@ class RunTest(unittest.TestCase):
             self.assertTrue(rep["generatedAt"])
             self.assertTrue((Path(d) / "report.html").exists())
 
+    def test_backup_schedule_skips_accounts_done_today(self):
+        """홈페이지가 아침에 돌린 뒤 몇 시간 늦게 도는 GitHub 예약이 같은 계정을 또 분석하지 않음."""
+        import datetime as dt
+        import os
+        from unittest import mock
+        run = _load("g_run_done", "run.py")
+        now = dt.datetime(2026, 12, 25, 3, 0, tzinfo=dt.timezone.utc)          # 한국 낮 12시
+        with mock.patch.dict(os.environ, {"GITHUB_EVENT_NAME": "schedule"}):
+            self.assertTrue(run.done_today({"reportAt": "2026-12-24 22:45:00"}, now))         # 한국 25일 07:45
+            self.assertFalse(run.done_today({"reportAt": "2026-12-24 03:00:00"}, now))        # 어제 낮
+            self.assertFalse(run.done_today({"reportAt": ""}, now))
+            self.assertFalse(run.done_today({}, now))
+        with mock.patch.dict(os.environ, {"GITHUB_EVENT_NAME": "workflow_dispatch"}):
+            self.assertFalse(run.done_today({"reportAt": "2026-12-24 22:45:00"}, now))        # 직접 시작한 실행은 늘 분석
+
     def test_sync_without_keys_skips_quietly(self):
         run = _load("g_run2", "run.py")
 
