@@ -892,7 +892,7 @@ def run_autopilot(dash, cid: str) -> str:
         # 입찰가는 홈페이지가 한 번에 15개까지만 바꿈(네이버 호출 한도), 남은 게 있고 진척이 있으면 몇 번 더 부름.
         # 키워드마다 7일 잠금이 있어 여러 번 불러도 한 키워드는 주 1회만 바뀜.
         rounds = BIDS_ROUNDS if task == "bids" else 1
-        n, r = 0, {}
+        n, ext, r = 0, 0, {}
         for _ in range(rounds):
             try:
                 r = dash.call("POST", f"/ads/api/autopilot/{cid}/{task}") or {}
@@ -917,6 +917,8 @@ def run_autopilot(dash, cid: str) -> str:
                 log("  자동 운영: 자동 브레이크 (광고비 급증)")
                 return "⛔ " + str(r["skipped"])
             n += len(r.get("done") or [])
+            # 확장소재(홍보문구 · 추가제목 · 추가설명)를 단 것은 새 광고 문구와 따로 셈 (12-24: 확장소재 6개가 'AI 새 문구 추가 6개'로 적힘)
+            ext += sum(1 for x in r.get("done") or [] if isinstance(x, dict) and x.get("op") == "add_ext")
             if isinstance(r.get("stuck"), dict) and "stuck:" + task not in why:
                 # 홈페이지가 '며칠째 같은 이유로 빈손'이라고 알려 준 일 (조건이 이 계정에 맞지 않아 조용히 멈춘 것), 매일 점검이 이 줄을 봄
                 st = r["stuck"]
@@ -930,8 +932,10 @@ def run_autopilot(dash, cid: str) -> str:
                             and (x.get("drift") or "다시 읽어 보니" in str(x.get("reason", "")))}
             if not (r.get("remaining") and r.get("done")):
                 break
-        if n:
-            done.append(f"{label} {n}개")
+        if n - ext:
+            done.append(f"{label} {n - ext}개")
+        if ext:
+            done.append(f"확장소재 등록 {ext}개")
         if r.get("remaining"):
             rest.append(f"입찰가 {r['remaining']}개는 다음 실행 때")
     held = len(held_names)

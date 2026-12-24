@@ -2480,6 +2480,15 @@ class StructureAuditTest(unittest.TestCase):
 
 
 class AutopilotCallTest(unittest.TestCase):
+    def test_extensions_are_counted_apart_from_new_ads(self):
+        from run import run_autopilot
+
+        class Dash:
+            def call(self, method, path, body=None):
+                return {"ok": True, "done": [{"op": "add_ad"}, {"op": "add_ext"}, {"op": "add_ext"}] if path.endswith("/copy") else []}
+        line = run_autopilot(Dash(), "111")
+        self.assertIn("AI 새 문구 추가 1개, 확장소재 등록 2개", line)
+
     def test_calls_each_task_and_summarises(self):
         from run import run_autopilot
         calls = []
