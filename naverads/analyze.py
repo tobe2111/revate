@@ -680,7 +680,7 @@ def spend_profile(rep: dict) -> str:
     return " · ".join(part(n, xs) for n, xs in (("키워드", kw), ("광고그룹", other), ("쇼핑 상품", prods)) if xs) or "항목 없음"
 
 
-def trial_profile(actions: list[dict], customer_id: str, items: list[dict], today: str) -> str:
+def trial_profile(actions: list[dict], customer_id: str, items: list[dict], today: str, days: int = 28) -> str:
     """자동 운영이 시험 등록한 새 키워드의 성적 (개수 · 비율만). actions: 홈페이지 조치 목록, itemId 는 'pos:광고그룹|검색어'."""
     import datetime as dt
     mine = {}
@@ -694,9 +694,12 @@ def trial_profile(actions: list[dict], customer_id: str, items: list[dict], toda
           for x in items if isinstance(x, dict) and x.get("level") == "keyword"}
     cost = sum(x.get("cost") or 0 for x in by.values()) or 1
     got = [by[k] for k in mine if k in by]
+    # 등록한 뒤의 날수로 나눔: 28일로 나누면 갓 넣은 키워드가 돈을 거의 안 쓰는 것처럼 보임 (12-25, 1% 로 보였는데 실제 하루 11%)
+    live = lambda d: max(1, min(days, (dt.date.fromisoformat(today) - dt.date.fromisoformat(d)).days - 1)) if d else days
+    perday = sum((by[k].get("cost") or 0) / live(d) for k, d in mine.items() if k in by)
     old = [k for k, d in mine.items() if d and (dt.date.fromisoformat(today) - dt.date.fromisoformat(d)).days >= 21]
     return (f"등록 {len(mine)}개 (3주 지남 {len(old)}개) · 노출됨 {len(got)}개 · 클릭 남 {sum(1 for x in got if x.get('clk'))}개 · "
-            f"팔림 {sum(1 for x in got if x.get('conv'))}개 · 광고비의 {sum(x.get('cost') or 0 for x in got) / cost * 100:.0f}% · "
+            f"팔림 {sum(1 for x in got if x.get('conv'))}개 · 켜져 있던 날 기준 하루 광고비의 {perday / (cost / days) * 100:.0f}% · "
             f"평균 순위 중간값 {_mid([x['rank'] for x in got if x.get('rank')]):.1f}위")
 
 
