@@ -587,6 +587,8 @@ def main() -> None:
                 note += mnote
                 if "실패" in mnote:
                     failed_partial += 1
+            elif mode == "send" and dash and (old := redo_month(today)):
+                note += send_monthly(dash, mailer, api, client, conf, s, old, []).replace("월간 보고서", f"{old[1]}월 보고서 다시")   # 메일은 안 보냄
             done_n += 1
             if auto_line.startswith("자동 운영이 오늘 한 일"):
                 auto_n += 1
@@ -653,6 +655,15 @@ def customer_emails(conf: dict) -> list[str]:
     if not conf.get("enabled"):
         return []
     return [e.strip() for e in str(conf.get("email", "")).replace(";", ",").split(",") if e.strip()]
+
+
+# 예전 오류로 숫자가 빠진 채 저장된 월간 보고서를 한 번 다시 만드는 날 (첫날 실패하면 다음 날 한 번 더).
+# 2026-11: 12-01 에 만들 때 파워링크 캠페인과 확장 검색에서 나간 돈이 빠졌음 (12-06 · 12-25 에 고침)
+MONTHLY_REDO = {(2026, 11): ("2026-12-26", "2026-12-27")}
+
+
+def redo_month(today: dt.date) -> tuple[int, int] | None:
+    return next((m for m, days in MONTHLY_REDO.items() if today.isoformat() in days), None)
 
 
 def send_monthly(dash, mailer, api, client, conf, s, month, emails, stop: bool = False) -> str:

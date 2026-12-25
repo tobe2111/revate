@@ -2903,6 +2903,25 @@ class NaverAuditTest(unittest.TestCase):
         self.assertEqual(brand_audit(kws, "1234567"), [])         # 이름 대신 번호뿐이면 판단 안 함
 
 
+class RedoMonthTest(unittest.TestCase):
+    def test_old_month_is_rebuilt_without_mail(self):
+        """숫자가 빠진 채 저장된 달은 정한 날에만 다시 만들고, 메일 없이 저장만. 합계는 캠페인 합과 같음."""
+        from run import redo_month, send_monthly
+        self.assertEqual(redo_month(dt.date(2026, 12, 26)), (2026, 11))
+        self.assertIsNone(redo_month(dt.date(2026, 12, 28))); self.assertIsNone(redo_month(dt.date(2027, 1, 1)))
+        saved = {}
+
+        class Dash:
+            url = "https://x"
+            def put_monthly(self, cid, month, rep): saved[month] = rep
+
+        class Mail:
+            def send(self, *a, **k): raise AssertionError("메일을 보내면 안 됨")
+        out = send_monthly(Dash(), Mail(), FakeAPI(), {"id": "1", "name": "샵"}, {"token": "t"}, Settings(), (2026, 11), [])
+        self.assertIn("저장", out); rep = saved["2026-11"]
+        self.assertGreaterEqual(rep["totals"]["cost"] + 1, sum(c["cost"] for c in rep["campaigns"]))
+
+
 if __name__ == "__main__":
     unittest.main()
 
