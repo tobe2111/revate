@@ -56,7 +56,7 @@ def find_alerts(daily: list[dict], *, has_conversion: bool, bizmoney: float | No
     prev = daily[-8:-1]
     avg_cost = sum(d["cost"] for d in prev) / len(prev) if prev else 0
     active_days = [d for d in prev if d["cost"] > 0]
-    # 충전금이 며칠 갈지는 '광고가 나간 날'의 하루 광고비로. 주말에 쉬는 계정은 7일 평균이 실제보다 적어 늦게 알려 주게 됨 (12-25 퍼펙트사인2: 평균 24.6만원 · 나간 날 34.5만원)
+    # 충전금이 며칠 갈지는 '광고가 나간 날'의 하루 광고비로. 주말에 쉬는 계정은 7일 평균이 실제보다 적어 늦게 알려 주게 됨
     run_cost = sum(d["cost"] for d in active_days) / len(active_days) if active_days else 0
 
     # 1) 광고비 급증

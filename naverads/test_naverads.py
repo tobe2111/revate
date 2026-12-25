@@ -531,17 +531,17 @@ class AlertTest(unittest.TestCase):
 
     def test_low_balance_counts_only_running_days(self):
         """주말에 쉬는 계정: 7일 평균이 아니라 광고가 나간 날 기준으로 며칠 남았는지."""
-        daily = [self.day(c) for c in (345000, 345000, 345000, 0, 0, 345000, 345000, 345000)]
-        a = [x for x in find_alerts(daily, has_conversion=True, bizmoney=207663) if x.get("type") == "balance"][0]
-        self.assertEqual((a["avgCost"], a["daysLeft"]), (345000, 0.6))
+        daily = [self.day(c) for c in (300000, 300000, 300000, 0, 0, 300000, 300000, 300000)]
+        a = [x for x in find_alerts(daily, has_conversion=True, bizmoney=180000) if x.get("type") == "balance"][0]
+        self.assertEqual((a["avgCost"], a["daysLeft"]), (300000, 0.6))
         self.assertIn("0.6일치", a["title"])
 
     def test_place_shops_get_only_their_own_region(self):
         from regions import local_only, own_regions
-        mine = ["신정호맛집", "아산맛집", "아산파스타", "아산스테이크", "신정호파스타", "sm123012"]
+        mine = ["신정호맛집", "아산맛집", "아산파스타", "아산스테이크", "신정호파스타", "가게이름"]
         sug = [{"keyword": k} for k in ("식당", "성수맛집", "해운대맛집", "서울역맛집", "아산레스토랑", "아산 데이트")]
         self.assertEqual([s["keyword"] for s in local_only(sug, mine)], ["아산레스토랑", "아산 데이트"])
-        self.assertEqual(own_regions(["부평속눈썹", "부평역속눈썹", "부평 디어래쉬"]), {"부평"})
+        self.assertEqual(own_regions(["부평속눈썹", "부평역속눈썹", "부평 가게"]), {"부평"})
         self.assertEqual(own_regions(["아산맛집"] * 10 + ["천안맛집"]), {"아산"})      # 어쩌다 하나 섞인 지역은 빼고
         self.assertEqual(local_only(sug, ["속눈썹펌"]), [])                          # 지역을 모르면 권하지 않음
 
@@ -4758,10 +4758,48 @@ class ExpansionAuditTest(unittest.TestCase):
         self.assertEqual(t("전환 추적", "전환 추적이 없어 이익을 못 잽니다"), "전환 추적이 없어 이익을 못 잽니다")
         self.assertEqual(t("시간대", "새벽 광고비가 11%입니다"), "시간대, 새벽 광고비가 11%입니다")
 
+    def test_totals_cover_the_whole_account(self):
+        """확장 검색 · 꺼진 키워드에서 나간 돈도 합계에."""
+        from collect import whole_account
+        camp = [Item(id="c", name="c", level="campaign", cost=200000, clk=500, imp=30000)]
+        r = {"mode": "efficiency", "items": [], "totals": {"cost": 40000, "clk": 150, "imp": 20000, "sales": 0, "real": 0, "conv": 0, "profit": 0}}
+        whole_account(r, camp, Settings())
+        self.assertEqual((r["totals"]["cost"], r["totals"]["clk"], r["totals"]["profit"]), (200000, 500, 0))
+        self.assertEqual(r["offKeyword"], {"cost": 160000, "clk": 350})
+        from analyze import rule_summary
+        self.assertIn("160,000원(80%)", rule_summary(r, Settings())[1])
+        same = {"mode": "efficiency", "items": [], "totals": {"cost": 200000, "clk": 500, "imp": 30000, "sales": 0, "real": 0, "conv": 0, "profit": 0}}
+        whole_account(same, camp, Settings())
+        self.assertNotIn("offKeyword", same)
+        # 이익 계정: 빠졌던 광고비와 매출을 함께 더함
+        s = Settings(margin=30)
+        p = {"mode": "profit", "items": [], "totals": {"cost": 100000, "clk": 100, "imp": 1000, "sales": 500000, "real": 500000, "conv": 5, "profit": 50000}}
+        c2 = [Item(id="c", name="c", level="campaign", cost=150000, clk=160, imp=2000, sales=600000, conv=6)]
+        c2[0].real = 600000
+        whole_account(p, c2, s)
+        self.assertEqual((p["totals"]["cost"], p["totals"]["profit"], p["totals"]["conv"]), (150000, 30000, 6))
+        # 문의로 이익을 재는 계정은 셀 수 없는 매출을 손해로 보지 않음
+        q = {"mode": "profit", "items": [], "totals": {"cost": 100000, "clk": 100, "imp": 1000, "sales": 500000, "real": 500000, "conv": 5, "profit": 50000}}
+        whole_account(q, c2, s, by_leads=True)
+        self.assertEqual((q["totals"]["profit"], q["offKeyword"]["cost"]), (50000, 50000))
+
+    def test_summary_says_state_first(self):
+        from analyze import now_lines
+        base = ["광고비 100원.", "입찰가를 낮출 키워드 1개"]
+        out = now_lines([{"type": "stopped", "title": "광고가 12일째 멈춰 있습니다", "detail": "충전하세요."}], None, base)
+        self.assertEqual(out[0], "광고가 12일째 멈춰 있습니다. 충전하세요.")
+        self.assertNotIn("입찰가를 낮출 키워드 1개", out)
+        out = now_lines([], {"this": {"cost": 30000, "clk": 500}, "prev": {"cost": 60000, "clk": 1000}}, base)
+        self.assertEqual(out[1], "최근 7일 클릭은 500회로 그 전 7일(1,000회)보다 50% 줄었고, 광고비는 30,000원으로 50% 줄었습니다.")
+        self.assertIn("과 비슷하고, 광고비는 100원으로 비슷합니다.", now_lines([], {"this": {"cost": 100, "clk": 100}, "prev": {"cost": 100, "clk": 100}}, base)[1])
+        off = now_lines([], {"this": {"cost": 100, "clk": 100}, "prev": {"cost": 100, "clk": 100}}, ["광고비 100원.", "이 중 50원"], 28)
+        self.assertEqual((off[0], off[1]), ("최근 28일 광고비 100원.", "이 중 50원"))
+        self.assertEqual(now_lines([], {"this": {"cost": 5, "clk": 1}, "prev": {"cost": 5, "clk": 2}}, base), base)
+
     def test_plan_does_not_promise_clicks_already_coming(self):
         import plan
-        rep = {"mode": "efficiency", "period": {"days": 28}, "totals": {"cost": 55763, "clk": 195}, "items": [],
-               "positiveKeywords": [{"term": "태인경매", "source": "terms", "clk": 84, "costDays": 7}]}
+        rep = {"mode": "efficiency", "period": {"days": 28}, "totals": {"cost": 40000, "clk": 195}, "items": [],
+               "positiveKeywords": [{"term": "경매정보", "source": "terms", "clk": 84, "costDays": 7}]}
         p = plan.build_plan(rep)[0]
         self.assertEqual((p["clicksDay"], p["effect"]), (0, ""))
         self.assertIn("지금 하루 약 12번 클릭", p["why"])

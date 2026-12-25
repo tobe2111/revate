@@ -823,7 +823,41 @@ def pct(n: float) -> str:
     return f"{round(n * 100):,}%"
 
 
+def off_keyword_line(result: dict) -> list[str]:
+    """광고비 중 등록한 키워드 밖에서 나간 몫 (키워드 표의 합과 광고비가 다른 까닭)."""
+    off, cost = result.get("offKeyword") or {}, (result.get("totals") or {}).get("cost") or 0
+    if not cost or (off.get("cost") or 0) < cost * 0.1:
+        return []
+    return [f"이 중 {won(off['cost'])}({pct(off['cost'] / cost)})은 지금 켜 둔 키워드가 아니라, 네이버가 비슷한 말까지 넓혀 보여 준 '확장 검색'이나 지금은 꺼진 키워드 · 광고그룹에서 나갔습니다."]
+
+
+def now_lines(alerts: list[dict], weekly: dict | None, lines: list[str], days: int = 0) -> list[str]:
+    """요약 맨 앞에 '지금 어떤 상태인지'. 멈춘 광고는 멈췄다고 먼저 말하고, 나가는 광고는 지난 7일과 견줌 (예전엔 멈춘 광고의 요약에 멈췄다는 말이 없었음)."""
+    if days and lines and lines[0].startswith("광고비 "):
+        lines = [f"최근 {days}일 {lines[0]}", *lines[1:]]
+    halt = next((a for a in alerts or [] if a.get("type") == "stopped" or a.get("stoppedDays")), None)
+    if halt:
+        keep = [x for x in lines if not x.startswith(("입찰가를 낮출", "끄기를 검토할", "광고비를 늘릴"))]      # 멈춘 광고의 입찰가는 지금 바꿔도 달라질 게 없음
+        return [f"{halt['title']}. {halt['detail']}", *(["아래 숫자는 멈추기 전에 나간 광고 기준입니다."] if keep else []), *keep]
+    now, prev = (weekly or {}).get("this") or {}, (weekly or {}).get("prev") or {}
+    c1, c0, k1, k0 = now.get("cost") or 0, prev.get("cost") or 0, now.get("clk") or 0, prev.get("clk") or 0
+    if k0 < 20 or c0 <= 0:
+        return lines
+    def diff(a, b, end):
+        d = (a - b) / b
+        return f"비슷{'하고' if end == '고' else '합니다'}" if abs(d) < 0.1 else f"{abs(d):.0%} {'늘었' if d > 0 else '줄었'}{end}"
+    line = (f"최근 7일 클릭은 {k1:,}회로 그 전 7일({k0:,}회)" + ("과 " if abs(k1 - k0) / k0 < 0.1 else "보다 ") + diff(k1, k0, "고")
+            + f", 광고비는 {won(c1)}으로 {diff(c1, c0, '습니다')}.")
+    at = 2 if len(lines) > 1 and lines[1].startswith("이 중 ") else 1
+    return [*lines[:at], line, *lines[at:]]
+
+
 def rule_summary(result: dict, s: Settings, label: str = "항목") -> list[str]:
+    lines = _rule_summary(result, s, label)
+    return [*lines[:1], *off_keyword_line(result), *lines[1:]]
+
+
+def _rule_summary(result: dict, s: Settings, label: str = "항목") -> list[str]:
     """AI 를 쓸 수 없을 때도 보낼 수 있는 기본 요약 문장."""
     t = result["totals"]
     items: list[Item] = result["items"]

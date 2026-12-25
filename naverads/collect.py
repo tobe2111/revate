@@ -8,7 +8,7 @@ import json
 from alerts import find_alerts
 from ai import (classify_search_terms, explain_alert, extension_ideas, suggest_ad_copy,
                 suggest_keywords)
-from analyze import (TARGET_CPC_SHARE, Item, bid_in_range, Settings, analyze, evaluate, has_conversion_data, judge_efficiency, margin_guess, margin_proof, rule_summary, set_verdict, shrink_and_judge,
+from analyze import (TARGET_CPC_SHARE, Item, bid_in_range, Settings, analyze, evaluate, has_conversion_data, judge_efficiency, margin_guess, margin_proof, now_lines, rule_summary, set_verdict, shrink_and_judge,
                      verdict_summary, won)
 from insights import (JUNK_WORDS, junk_hit, winning_ads, breakdown_rows, low_ctr_ads, ad_profile, negative_candidates, parse_search_terms,
                       segment_insights, weekday_rows, hour_blocks, detail_breakdown, detail_index)
@@ -109,6 +109,29 @@ def _fill(item: Item, st: dict | None) -> Item:
 
 def _has_activity(it: Item) -> bool:
     return it.cost > 0 or it.imp > 0
+
+
+OFF_KEYWORD_MIN = 0.01      # 캠페인 합계와 이만큼도 안 다르면 반올림 차이로 봄
+
+
+def whole_account(result: dict, camp_items: list[Item], s: Settings, by_leads: bool = False) -> None:
+    """합계를 '계정에서 실제로 나간 돈'으로. 키워드 합계에는 확장 검색(등록 안 한 말로 들어온 클릭)과 꺼진 키워드에서 쓴 돈이 빠짐
+    (12-25: 확장 검색이 많은 계정은 실제의 5분의 1로 보였음). 키워드별 판정은 그대로."""
+    t = result["totals"]
+    rest = {k: max(0, sum(getattr(c, k) for c in camp_items) - (t.get(k) or 0)) for k in ("cost", "clk", "imp", "sales", "real", "conv")}
+    if rest["cost"] <= (t.get("cost") or 0) * OFF_KEYWORD_MIN or rest["cost"] < 1:
+        return
+    result["offKeyword"] = {"cost": round(rest["cost"]), "clk": round(rest["clk"])}
+    if by_leads:
+        if result["mode"] == "profit":      # 문의는 키워드로만 셈, 셀 수 없는 매출을 0원으로 보고 손해라 하지 않게 합계는 그대로
+            return
+        rest["sales"] = rest["real"] = rest["conv"] = 0
+    for k in ("cost", "clk", "imp", "sales", "real"):
+        t[k] = round((t.get(k) or 0) + rest[k])
+    t["conv"] = round((t.get("conv") or 0) + rest["conv"], 1)
+    if result["mode"] == "profit":
+        t["profit"] = round((t.get("profit") or 0) + rest["real"] * s.margin / 100 - rest["cost"])
+    t["roas"], t["realRoas"] = round(t["sales"] / t["cost"], 3), round(t["real"] / t["cost"], 3)
 
 
 def daily_profit(cost: float, sales: float, s: Settings) -> float:
@@ -1500,6 +1523,7 @@ def build_report(api: NaverAds, client: dict, s: Settings, today: dt.date, *,
             c.sales *= lag_info["factor"]
             c.conv *= lag_info["factor"]
     camp_items = [evaluate(c, s) for c in camp_items]
+    whole_account(result, camp_items, s, bool(lead_info and lead_info["used"]))
     if margin_guess(s, result["mode"]):
         margin_proof(camp_items, s)
     if lead_info and lead_info["used"]:
@@ -1688,6 +1712,8 @@ def build_report(api: NaverAds, client: dict, s: Settings, today: dt.date, *,
         summary = summary_lines(result, lead_info, won)
         # 문의 1건 가치를 모를 때의 '이익'은 비교용 가상 숫자라 바깥에 내보내지 않음 (판정에만 씀)
         result["totals"].update({"profit": 0, "real": 0, "sales": 0, "realRoas": 0, "roas": 0})
+    if kind == "daily":
+        summary = now_lines(alerts, weekly, summary, days)
     all_items: list[Item] = result.pop("items")
     rep = {
         **extra,
