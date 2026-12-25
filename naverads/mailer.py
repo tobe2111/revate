@@ -116,8 +116,9 @@ def compare_table(this: dict, prev: dict, this_label: str, prev_label: str, effi
         per = lambda d, n: {k: (v / n if isinstance(v, (int, float)) and v is not None else v) for k, v in d.items()}
         this, prev = per(this, days[0]), per(prev, days[1])
         this_label, prev_label = this_label + " 하루 평균", prev_label + " 하루 평균"
-    rows = [("광고비", "cost", False, won), ("클릭", "clk", True, lambda v: f"{round(v):,}회"),
-            ("전환매출", "sales", True, won)]
+    rows = [("광고비", "cost", False, won), ("클릭", "clk", True, lambda v: f"{round(v):,}회")]
+    if not efficiency or this.get("sales") or prev.get("sales"):      # 추적이 없는 고객에게 '전환매출 0원'은 안 팔렸다는 말로 읽힘
+        rows.append(("전환매출", "sales", True, won))
     if not efficiency:
         rows.append(("실제 남은 돈", "profit", True, won))
     td = 'style="padding:7px 6px;border-top:1px solid #dfe3e8;text-align:right"'
@@ -281,15 +282,16 @@ def build_monthly_html(report: dict, link: str) -> str:
     camps = "".join(
         f'<tr><td style="padding:7px 6px;border-top:1px solid #dfe3e8">{_e(c["name"])}</td>'
         f'<td style="padding:7px 6px;border-top:1px solid #dfe3e8;text-align:right">{won(c["cost"])}</td>'
-        f'<td style="padding:7px 6px;border-top:1px solid #dfe3e8;text-align:right">{"-" if efficiency else won(c["profit"])}</td></tr>'
+        f'<td style="padding:7px 6px;border-top:1px solid #dfe3e8;text-align:right">{f'{round(c.get("clk") or 0):,}회' if efficiency else won(c["profit"])}</td></tr>'
         for c in report.get("campaigns", [])[:5])
     return f"""<!doctype html><html><body style="margin:0;background:#f4f5f7;font-family:-apple-system,'Apple SD Gothic Neo','Malgun Gothic',sans-serif;color:#0f1216">
 <div style="display:none;max-height:0;overflow:hidden;opacity:0;color:transparent">{_e(month_headline(report))}&#8199;&#65279;&#847;&#8199;&#65279;&#847;&#8199;&#65279;&#847;</div>
 <div style="max-width:600px;margin:0 auto;padding:24px 12px"><div style="background:#ffffff;border:1px solid #dfe3e8;border-radius:4px;padding:28px 24px">
  <div style="font-size:13px;color:#1747e6;font-weight:600">유어팀 월간 광고 보고서</div>
  <h1 style="font-size:21px;font-weight:600;letter-spacing:-0.02em;margin:6px 0 4px">{_e(report['client']['name'])} 님 {int(y)}년 {int(m)}월 네이버 광고 결산</h1>
- <div style="font-size:12px;color:#646b75">{report['period']['since']} ~ {report['period']['until']} · {'마진율 입력 전' if nm else f"마진 {report['settings']['margin']:g}% 기준"}</div>
+ <div style="font-size:12px;color:#646b75">{report['period']['since']} ~ {report['period']['until']} {'' if report.get("mode") in ("efficiency", "leads") else '· 마진율 입력 전' if nm else f"· 마진 {report['settings']['margin']:g}% 기준"}</div>
  <p style="font-size:16px;font-weight:600;line-height:1.55;letter-spacing:-0.01em;margin:14px 0 0;color:#0f1216">{_e(month_headline(report))}</p>
+ {"".join(f'<p style="font-size:14px;line-height:1.6;margin:8px 0 0;color:#333a44">{_e(x)}</p>' for x in (report.get("summary") or [])[1:6])}
  {(f'<div style="margin-top:16px;padding:14px 16px;border-radius:4px;background:#eef2fd;color:#0f36b8">'
     f'<div style="font-weight:600;font-size:14px">유어팀 운영 전과 비교 (하루 평균)</div>'
     + "".join(f'<div style="font-size:14px;margin-top:4px">· {_e(l)}</div>' for l in report["proof"])
@@ -298,8 +300,8 @@ def build_monthly_html(report: dict, link: str) -> str:
  {compare_table(this, pm, f"{int(m)}월", f"{int(pmm)}월" if pmm else "지난달", efficiency,
                 (report["period"].get("days") or 0, pm.get("days") or 0))}
  {(f'<p style="font-size:14px;margin-top:12px">📞 광고로 온 문의 <b>{li["matched"]:,}건</b> · 문의 1건에 <b>{won(li["cpl"])}</b> (전화 · 카톡 · 상담 신청)</p>') if li.get("matched") else ''}
- {'<p style="font-size:13px;color:#d97706;margin-top:12px">' + (eff_why(report) if eff_tracked(report) else "전환 추적이 설정되지 않아") + ' 이익은 계산하지 않았습니다.</p>' if report.get("mode") == "efficiency" else ''}
- {f'<h2 style="font-size:15px;font-weight:600;margin:20px 0 0">캠페인 상위 5개</h2><table style="width:100%;border-collapse:collapse;font-size:13px"><tr style="color:#646b75;font-size:12px"><td></td><td style="text-align:right;padding:0 6px">광고비</td><td style="text-align:right;padding:0 6px">실제 이익</td></tr>{camps}</table>' if camps else ''}
+ {'<p style="font-size:13px;color:#d97706;margin-top:12px">' + eff_why(report) + ' 이익은 계산하지 않았습니다.</p>' if report.get("mode") == "efficiency" and eff_tracked(report) else ''}
+ {f'<h2 style="font-size:15px;font-weight:600;margin:20px 0 0">캠페인 상위 5개</h2><table style="width:100%;border-collapse:collapse;font-size:13px"><tr style="color:#646b75;font-size:12px"><td></td><td style="text-align:right;padding:0 6px">광고비</td><td style="text-align:right;padding:0 6px">{"클릭" if efficiency else "실제 이익"}</td></tr>{camps}</table>' if camps else ''}
  <div style="text-align:center;margin:24px 0 4px">
   <a href="{_e(link)}" style="display:inline-block;background:#1747e6;color:#ffffff;text-decoration:none;font-weight:600;padding:13px 26px;border-radius:4px">월간 보고서 보기 · PDF 저장</a>
  </div>
