@@ -24,6 +24,7 @@ cl = [c for c in acc.clients if is_managed(configs.get(c["id"], {}))]
 with ThreadPoolExecutor(6) as ex: res = list(ex.map(one, cl))
 print("못 읽음", collections.Counter(x for x in res if isinstance(x, str)))
 def kind(t): return "급증" if "배" in t else "멈춤" if "멈춰" in t else "어제 0" if "한 번도" in t else "전환 0" if "전환" in t else "기타"
+INJ = {}
 tot = {"옛": collections.Counter(), "새": collections.Counter()}
 for n, r in enumerate(res, 1):
     if not isinstance(r, tuple): continue
@@ -40,6 +41,15 @@ for n, r in enumerate(res, 1):
                     p = w[-8:-1]; mc = sum(x["clk"] for x in p) / 7; y = w[-1]
                     cpc = (y["cost"] / max(1, y["clk"])) / (sum(x["cost"] for x in p) / max(1, sum(x["clk"] for x in p)))
                     note.append(f"{y['cost'] / (sum(x['cost'] for x in p) / 7):.1f}배(클릭 {mc:.0f}→{y['clk']:.0f}, 단가 {cpc:.1f}배, 28일 최고의 {y['cost'] / max(1, max(x['cost'] for x in w[:-1])):.1f}배, 다음날 {(D[e]['cost'] / max(1, y['cost']) if e < H else 0):.1f}배)")
+    inj = {}
+    for e in range(29, H + 1):
+        w = D[e - 28:e]
+        if not w[-1]["clk"] or sum(1 for x in w[-8:-1] if x["clk"]) < 5: continue
+        for k in (2.5, 4):
+            v = [*w[:-1], {**w[-1], "cost": w[-1]["cost"] * k}]
+            for name, m in (("옛", alerts_old), ("새", alerts)):
+                h = any(kind(a["title"]) == "급증" for a in m.find_alerts(v, has_conversion=False)); g = inj.setdefault((k, name), [0, 0]); g[0] += h; g[1] += 1; q = INJ.setdefault((k, name), [0, 0]); q[0] += h; q[1] += 1
     zero = sum(1 for x in D[28:] if not x["clk"])
-    print(f"{n}번째{' 자동' if auto else ''}: 하루 클릭 {sum(x['clk'] for x in D[28:]) / 42:.1f} · 0클릭 날 {zero}/42 · 옛 {dict(hit['옛'])} → 새 {dict(hit['새'])} · 다음날 저절로 돌아옴 {dict(back)}" + (" · 급증 " + ", ".join(note[:6]) if note else ""))
+    print(f"{n}번째{' 자동' if auto else ''}: 하루 클릭 {sum(x['clk'] for x in D[28:]) / 42:.1f} · 0클릭 날 {zero}/42 · 옛 {dict(hit['옛'])} → 새 {dict(hit['새'])} · 다음날 저절로 돌아옴 {dict(back)}" + " · 가짜 급증 잡음 " + ", ".join(f"{k[0]}배 {k[1]} {a}/{b}" for k, (a, b) in inj.items()))
 print("합계 옛", dict(tot["옛"]), "→ 새", dict(tot["새"]))
+print("가짜 급증 합계", {f"{k[0]}배 {k[1]}": f"{a}/{b}" for k, (a, b) in INJ.items()})

@@ -9,6 +9,7 @@ from __future__ import annotations
 from analyze import won
 
 SPIKE_RATIO = 2.0         # 어제 광고비가 직전 7일 평균의 몇 배 이상이면
+SPIKE_OVER_PEAK = 1.2     # 지난 4주 가장 많이 쓴 날의 몇 배 이상이어야 급증으로 보나
 SPIKE_MIN_COST = 10_000   # 너무 작은 금액은 무시
 DRY_DAYS = 3              # 전환이 며칠 연속 0이면
 STOP_DAYS = 3             # 광고비 0원이 며칠 이어지면 '멈춰 있음' (주말만 쉬는 가게는 2일이라 안 걸림)
@@ -85,10 +86,13 @@ def find_alerts(daily: list[dict], *, has_conversion: bool, bizmoney: float | No
     run_cost = sum(d["cost"] for d in active_days) / len(active_days) if active_days else 0
 
     # 1) 광고비 급증
-    if avg_cost and y["cost"] >= SPIKE_MIN_COST and y["cost"] >= avg_cost * SPIKE_RATIO:
+    # '평소'는 광고가 나간 날끼리. 쉬던 광고가 다시 켜진 날은 급증이 아님 (12-25 실제 10주 재생: 급증 23번이 거의 다 이것)
+    # 요일 따라 오르내리는 계정을 위해, 지난 4주 가장 많이 쓴 날도 넘어야 함
+    peak = max((d["cost"] for d in daily[:-1]), default=0)
+    if run_cost and y["cost"] >= SPIKE_MIN_COST and y["cost"] >= run_cost * SPIKE_RATIO and y["cost"] >= peak * SPIKE_OVER_PEAK:
         alerts.append({
-            "level": "높음", "title": f"어제 광고비가 평소의 {y['cost'] / avg_cost:.1f}배",
-            "detail": f"어제 {won(y['cost'])} (직전 7일 평균 {won(avg_cost)}). 입찰가·예산 변경이나 경쟁사 변화가 있었는지 확인해보세요.",
+            "level": "높음", "title": f"어제 광고비가 평소의 {y['cost'] / run_cost:.1f}배",
+            "detail": f"어제 {won(y['cost'])} (직전 7일 중 광고가 나간 날 평균 {won(run_cost)}). 입찰가·예산 변경이나 경쟁사 변화가 있었는지 확인해보세요.",
         })
 
     # 2) 광고가 멈춤. 예전엔 직전 7일만 봐서 멈춘 지 4일째부터 경고가 사라졌음 (12-23: 14곳 중 6곳이 멈췄는데 5곳은 경고 없음)
