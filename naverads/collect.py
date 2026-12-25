@@ -76,7 +76,7 @@ def _active(obj: dict) -> bool:
 
 def text_of(a: dict) -> dict:
     """문구 광고의 제목 · 설명. 단일형(TEXT_45)은 ad 안에, 반응형(RSA_AD)은 assets 에 제목 3~15개 · 설명 2~4개로 들어 있음.
-    12-22 투모로우: 파워링크 광고 6개가 모두 반응형이라 문구 분석 · 새 문구 · 품질지수 원인이 하나도 돌지 않았음."""
+    12-22 한 고객: 파워링크 광고 6개가 모두 반응형이라 문구 분석 · 새 문구 · 품질지수 원인이 하나도 돌지 않았음."""
     ad = a.get("ad") if isinstance(a.get("ad"), dict) else {}
     heads, descs = [], []
     for s in a.get("assets") if isinstance(a.get("assets"), list) else []:

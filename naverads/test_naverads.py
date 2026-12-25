@@ -472,7 +472,7 @@ class AlertTest(unittest.TestCase):
         self.assertTrue(any("노출·클릭되지 않음" in t for t in titles))
 
     def test_empty_balance_says_already_stopped(self):
-        """충전금이 바닥나 하루 이틀 멈춘 계정에 '오늘 안에 멈출 수 있습니다'라고 하지 않음 (12-24 hueatt)."""
+        """충전금이 바닥나 하루 이틀 멈춘 계정에 '오늘 안에 멈출 수 있습니다'라고 하지 않음 (12-24 한 고객)."""
         from plan import build_plan
         z = self.day(0, conv=0, sales=0, clk=0)
         run = lambda gap, biz: find_alerts([self.day(8000)] * 12 + [z] * gap, has_conversion=False, bizmoney=biz)
@@ -538,7 +538,7 @@ class AlertTest(unittest.TestCase):
 
     def test_place_shops_get_only_their_own_region(self):
         from regions import local_only, own_regions
-        mine = ["신정호맛집", "아산맛집", "아산파스타", "아산스테이크", "신정호파스타", "가게이름"]
+        mine = ["온천맛집", "아산맛집", "아산파스타", "아산스테이크", "온천파스타", "가게이름"]
         sug = [{"keyword": k} for k in ("식당", "성수맛집", "해운대맛집", "서울역맛집", "아산레스토랑", "아산 데이트")]
         self.assertEqual([s["keyword"] for s in local_only(sug, mine)], ["아산레스토랑", "아산 데이트"])
         self.assertEqual(own_regions(["부평속눈썹", "부평역속눈썹", "부평 가게"]), {"부평"})
@@ -867,12 +867,12 @@ class InsightsTest(unittest.TestCase):
         import collect
         from tracking import check_page, place_only
         import io
-        html = "<html><title>::::부동산태인 경매가맹점 홈페이지::::</title><body>" + "경매 상담 " * 2000 + "</body></html>"
+        html = "<html><title>::::부동산가나 경매가맹점 홈페이지::::</title><body>" + "경매 상담 " * 2000 + "</body></html>"
         class R(io.BytesIO):
             status = 200
             headers = {"Content-Type": "text/html; charset=EUC-KR"}
         p = check_page("https://a.example.com/home/", lambda req, timeout=0: R(html.encode("euc-kr")), keywords=["경매 상담"])
-        self.assertEqual(p["title"], "부동산태인 경매가맹점 홈페이지"); self.assertTrue(p["keywordMatch"])
+        self.assertEqual(p["title"], "부동산가나 경매가맹점 홈페이지"); self.assertTrue(p["keywordMatch"])
         self.assertEqual(place_only()["status"], "platform")
         seen = {}
         def fake(terms, kws, brand="", site=""):
@@ -881,7 +881,7 @@ class InsightsTest(unittest.TestCase):
         page = {"status": "missing", "summary": "", "pages": [{"url": "https://a.example.com/", "title": p["title"]}]}
         with mock.patch.object(collect, "classify_search_terms", fake), mock.patch.object(collect, "assess", lambda *a, **k: page):
             rep = build_report(FakeAPI(), {"id": "1", "name": "샵"}, Settings(margin=25), dt.date(2026, 11, 30), use_ai=True)
-        self.assertEqual(seen["site"], "부동산태인 경매가맹점 홈페이지")      # AI 가 '태인'을 남의 회사로 보지 않게
+        self.assertEqual(seen["site"], "부동산가나 경매가맹점 홈페이지")      # AI 가 '가나'을 남의 회사로 보지 않게
         self.assertEqual(rep["tracking"]["status"], "missing")
 
     def test_low_ctr_ad(self):
@@ -3315,7 +3315,7 @@ class NoBaselineModeTest(unittest.TestCase):
 
 
 class SoldKeepTest(unittest.TestCase):
-    """효율 기준이어도 전환이 잡히면: 값을 하는 키워드는 안 내리고, '전환 추적 없음'이라고 말하지 않음 (12-22 투모로우)."""
+    """효율 기준이어도 전환이 잡히면: 값을 하는 키워드는 안 내리고, '전환 추적 없음'이라고 말하지 않음 (12-22 한 고객)."""
     def _items(self, sales, n=8):
         base = [Item(id=f"nkw-{i}", name=f"키워드{i}", level="keyword", campaign="c", adgroup="g", adgroup_id="grp-1",
                      cost=10000.0, clk=100.0, imp=2000.0) for i in range(n)]
@@ -3944,7 +3944,7 @@ class PlainTextTest(unittest.TestCase):
 
 class SetupPlanTest(unittest.TestCase):
     def test_scorecard_in_daily_report_with_local_items(self):
-        rep = build_report(FakeAPI(), {"id": "1", "name": "벌툰 이대점"}, Settings(), dt.date(2026, 11, 30))
+        rep = build_report(FakeAPI(), {"id": "1", "name": "나무만화 이대점"}, Settings(), dt.date(2026, 11, 30))
         p = rep["setupPlan"]
         self.assertTrue(p["local"])
         areas = {i["area"]: i for i in p["items"]}
@@ -3959,18 +3959,18 @@ class SetupPlanTest(unittest.TestCase):
         p = setup_plan({"mode": "efficiency", "client": {"name": "온라인몰"}, "insights": [], "breakdown": {}})
         self.assertEqual(p["items"][0]["area"], "전환 추적")
         self.assertFalse(p["local"])
-        self.assertTrue(is_local("한라원 제주신화월드점"))
-        self.assertTrue(is_local("법무법인 소예"))
+        self.assertTrue(is_local("가나원 제주중문점"))
+        self.assertTrue(is_local("법무법인 가나"))
 
 
 class ProbeShapeTest(unittest.TestCase):
     def test_shape_keeps_keys_and_codes_but_no_values(self):
         from probe import shape
-        sh = shape({"name": "벌툰 이대점", "phone": "01012345678", "adgroupType": "WEB_SITE", "status": "ELIGIBLE",
+        sh = shape({"name": "나무만화 이대점", "phone": "01012345678", "adgroupType": "WEB_SITE", "status": "ELIGIBLE",
                     "pcNetworkBidWeight": 100, "brand": "NIKE", "url": "https://shop.kr",
                     "targets": [{"targetTp": "TIME_WEEKLY_TARGET", "target": {"mon": [1, 0]}}]})
         txt = json.dumps(sh, ensure_ascii=False)
-        for secret in ("벌툰", "01012345678", "NIKE", "shop.kr"):
+        for secret in ("나무만화", "01012345678", "NIKE", "shop.kr"):
             self.assertNotIn(secret, txt)
         self.assertIn("CODE:WEB_SITE", txt)
         self.assertIn("CODE:TIME_WEEKLY_TARGET", txt)
@@ -4085,8 +4085,8 @@ class IntentScoreTest(unittest.TestCase):
 class IndustrySeedTest(unittest.TestCase):
     def test_new_client_starts_from_peer_median(self):
         from industry import category, industry_seeds
-        self.assertEqual(category("벌툰 이대점", "만화카페"), "카페·디저트")
-        self.assertEqual(category("법무법인 소예 경매"), "법률·전문")
+        self.assertEqual(category("나무만화 이대점", "만화카페"), "카페·디저트")
+        self.assertEqual(category("법무법인 가나 경매"), "법률·전문")
         sim = lambda u, d: {"upRatio": u, "downRatio": d, "step": 0.2, "basis": {"source": "sim"}}
         cfg = {"1": {"name": "A카페", "tuning": sim(1.4, 0.75), "enabled": True},
                "2": {"name": "B카페", "tuning": sim(1.2, 0.85), "enabled": True},
@@ -4533,17 +4533,17 @@ class ReviewFixes2Test(unittest.TestCase):
 class BrandNameTest(unittest.TestCase):
     def test_login_ids_are_not_brands(self):
         from optimize import brand_name, brand_audit
-        for n in ("ynw0512", "shop_1", "abc.def", "myshop", "a@b.kr"):
+        for n in ("abc0512", "shop_1", "abc.def", "myshop", "a@b.kr"):
             self.assertEqual(brand_name(n), "", n)
-        for n in ("벌툰 이대점", "IKEA", "유어팀", "Cafe Mori"):
+        for n in ("나무만화 이대점", "IKEA", "유어팀", "Cafe Mori"):
             self.assertEqual(brand_name(n), n)
         items = [Item(id="k", name="텀블러", level="keyword")]
-        self.assertEqual(brand_audit(items, brand_name("ynw0512")), [])
+        self.assertEqual(brand_audit(items, brand_name("abc0512")), [])
 
     def test_report_marks_unknown_brand_and_scorecard_says_so(self):
-        rep = build_report(FakeAPI(), {"id": "1", "name": "ynw0512"}, Settings(), dt.date(2026, 11, 30))
+        rep = build_report(FakeAPI(), {"id": "1", "name": "abc0512"}, Settings(), dt.date(2026, 11, 30))
         self.assertTrue(rep.get("brandUnknown"))
-        self.assertFalse(any("ynw0512" in str(i.get("detail", "")) for i in rep.get("insights", [])))
+        self.assertFalse(any("abc0512" in str(i.get("detail", "")) for i in rep.get("insights", [])))
         row = next(r for r in rep["setupPlan"]["items"] if r["area"] == "브랜드 키워드")
         self.assertEqual(row["status"], "info")
         self.assertIn("표시 이름", row["action"])
@@ -4835,8 +4835,8 @@ class ExpansionAuditTest(unittest.TestCase):
     def test_region_first_name_is_not_a_brand_keyword(self):
         from optimize import brand_audit
         kws = [Item(id=str(i), name="부평" + w, level="keyword") for i, w in enumerate(("속눈썹", "속눈썹펌", "역속눈썹", "눈썹", "네일"))]
-        self.assertTrue(brand_audit(kws, "부평 디어래쉬"))
-        self.assertEqual(brand_audit(kws + [Item(id="9", name="디어래쉬 부평", level="keyword"), Item(id="8", name="부평디어래쉬", level="keyword")], "부평 디어래쉬"), [])
+        self.assertTrue(brand_audit(kws, "부평 가나래쉬"))
+        self.assertEqual(brand_audit(kws + [Item(id="9", name="가나래쉬 부평", level="keyword"), Item(id="8", name="부평가나래쉬", level="keyword")], "부평 가나래쉬"), [])
 
     def test_silent_account_summary(self):
         from analyze import rule_summary
@@ -4855,13 +4855,13 @@ class ExpansionAuditTest(unittest.TestCase):
     def test_good_searches_are_not_called_waste(self):
         import plan
         from collect import expansion_audit
-        terms = [{"adgroup": "g1", "term": "모앤도트", "imp": 100, "clk": 7, "cost": 5572},
+        terms = [{"adgroup": "g1", "term": "가나헤어", "imp": 100, "clk": 7, "cost": 5572},
                  {"adgroup": "g1", "term": "가발 만드는 법", "imp": 100, "clk": 3, "cost": 3000}]
         run = lambda bad: expansion_audit(terms, [], {"g1"}, {"g1": ("c", "가발")}, Settings(vat=False), bad=bad)
         ex = run({"가발 만드는 법"})
         self.assertEqual(ex["wasteCost"], 3000)
         self.assertIn("막을 말 예) 가발 만드는 법.", ex["detail"])
-        self.assertIn("많이 들어온 말 예) 모앤도트.", ex["detail"])
+        self.assertIn("많이 들어온 말 예) 가나헤어.", ex["detail"])
         ok = run(set())
         self.assertNotIn("막을 말", ok["detail"])
         kinds = [[o["kind"] for o in plan.build_plan({"mode": "efficiency", "items": [], "expansion": x})] for x in (ex, ok)]
@@ -5163,7 +5163,7 @@ class MarginUnconfirmedTest(unittest.TestCase):
 
 
 class MarginProofTest(unittest.TestCase):
-    """마진율을 모르는 계정: 임시 25% 가 아니라 15~60% 어디서나 맞는 결론만 남김 (12-24 퍼펙트사인2: 광고비의 3.4배를 판 키워드를 낮추라고 함)."""
+    """마진율을 모르는 계정: 임시 25% 가 아니라 15~60% 어디서나 맞는 결론만 남김 (12-24 한 고객: 광고비의 3.4배를 판 키워드를 낮추라고 함)."""
 
     def _it(self, roas, verdict, clk=60, **kw):
         from analyze import Item
@@ -5274,26 +5274,26 @@ class FirstClientAuditTest(unittest.TestCase):
     def test_brand_terms_and_release(self):
         from analyze import Item
         from collect import mark_brand
-        a = Item(level="keyword", id="a", name="투모로우", campaign="C", cost=360000, clk=400, sales=0)
-        b = Item(level="keyword", id="b", name="투모로우 간판", campaign="C", cost=30000, clk=40, sales=0)
-        c = Item(level="keyword", id="c", name="투모로우 영화", campaign="C", cost=30000, clk=40, sales=0)
-        mark_brand([a, b, c], "투모로우")
+        a = Item(level="keyword", id="a", name="스타라이트", campaign="C", cost=360000, clk=400, sales=0)
+        b = Item(level="keyword", id="b", name="스타라이트 간판", campaign="C", cost=30000, clk=40, sales=0)
+        c = Item(level="keyword", id="c", name="스타라이트 영화", campaign="C", cost=30000, clk=40, sales=0)
+        mark_brand([a, b, c], "스타라이트")
         self.assertFalse(a.extra.get("brand"))       # 클릭 400번에 매출 0, 보호 풂
         self.assertTrue(b.extra.get("brand"))
         for it in (a, b, c):
             it.extra.pop("brand", None)
-        mark_brand([a, b, c], "투모로우", ["투모로우간판"])
+        mark_brand([a, b, c], "스타라이트", ["스타라이트간판"])
         self.assertTrue(b.extra.get("brand"))
         self.assertFalse(c.extra.get("brand"))       # 직접 지정했으면 그것만
         b.extra.pop("brand", None)
-        mark_brand([b], "투모로우", [])
+        mark_brand([b], "스타라이트", [])
         self.assertFalse(b.extra.get("brand"))       # '없음'
 
     def test_company_form_stripped_and_product_margin_order(self):
         from optimize import brand_name
         from analyze import Settings, Item
-        self.assertEqual(brand_name("(주)투모로우"), "투모로우")
-        self.assertEqual(brand_name("주식회사 투모로우"), "투모로우")
+        self.assertEqual(brand_name("(주)스타라이트"), "스타라이트")
+        self.assertEqual(brand_name("주식회사 스타라이트"), "스타라이트")
         s = Settings.from_dict({"productMargins": {"텀블러": 50, "텀블러 세트": 20}})
         it = Item(level="product", id="p", name="텀블러 세트 2개입", campaign="C")
         self.assertEqual(s.margin_for(it), 20)
@@ -5357,10 +5357,10 @@ class AmbiguousBrandTest(unittest.TestCase):
     def test_flag_any_client(self):
         from analyze import Item
         from collect import ambiguous_brand
-        kws = [Item(level="keyword", id="a", name="투모로우", campaign="C", cost=300000, clk=300, sales=0),
-               Item(level="keyword", id="b", name="투모로우 영화", campaign="C", cost=50000, clk=60, sales=0)]
-        self.assertIsNotNone(ambiguous_brand(kws, "투모로우", None))
-        self.assertIsNone(ambiguous_brand(kws, "투모로우", ["투모로우간판"]))        # 직접 지정했으면 안 띄움
+        kws = [Item(level="keyword", id="a", name="스타라이트", campaign="C", cost=300000, clk=300, sales=0),
+               Item(level="keyword", id="b", name="스타라이트 영화", campaign="C", cost=50000, clk=60, sales=0)]
+        self.assertIsNotNone(ambiguous_brand(kws, "스타라이트", None))
+        self.assertIsNone(ambiguous_brand(kws, "스타라이트", ["스타라이트간판"]))        # 직접 지정했으면 안 띄움
         ok = [Item(level="keyword", id="a", name="유어팀 간판", campaign="C", cost=300000, clk=300, sales=900000)]
         self.assertIsNone(ambiguous_brand(ok, "유어팀", None))                       # 상호 검색이 잘 팔리면 정상
 
@@ -5961,7 +5961,7 @@ class WeakGroupTest(unittest.TestCase):
 
 class LenientExpandTest(unittest.TestCase):
     def test_held_accounts_still_get_new_keyword_candidates(self):
-        # 전환 추적 없이 키워드가 모두 '판단 보류'인 계정(투모로우): 예전엔 '잘 되는 그룹'이 없어 새 키워드 후보가 0개였음
+        # 전환 추적 없이 키워드가 모두 '판단 보류'인 계정(스타라이트): 예전엔 '잘 되는 그룹'이 없어 새 키워드 후보가 0개였음
         from optimize import positive_candidates
         items = [{"name": f"k{i}", "level": "keyword", "adgroupId": "grp-a", "adgroup": "grp-a", "verdict": "판단 보류", "cost": 1000} for i in range(5)]
         items += [{"name": "bad", "level": "keyword", "adgroupId": "grp-b", "adgroup": "grp-b", "verdict": "감액", "cost": 9000}]
@@ -5974,7 +5974,7 @@ class LenientExpandTest(unittest.TestCase):
 
 class FewConvTest(unittest.TestCase):
     def test_few_sales_on_many_keywords_stay_efficiency(self):
-        # 투모로우 12-19: 키워드 264개에 전환 몇 건이 잡히자 이익 기준으로 바뀌어 '중단 검토'가 나오고 자동 운영이 통째로 멈췄음
+        # 스타라이트 12-19: 키워드 264개에 전환 몇 건이 잡히자 이익 기준으로 바뀌어 '중단 검토'가 나오고 자동 운영이 통째로 멈췄음
         from analyze import analyze
         s = Settings(margin=30)
 
