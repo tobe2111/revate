@@ -2922,6 +2922,40 @@ class RedoMonthTest(unittest.TestCase):
         self.assertGreaterEqual(rep["totals"]["cost"] + 1, sum(c["cost"] for c in rep["campaigns"]))
 
 
+class MonthLinesTest(unittest.TestCase):
+    def rep(self, **kw):
+        daily = [{"date": f"2026-12-{d:02d}", "cost": 10_000 if d <= 20 else 0} for d in range(1, 32)]
+        return {"month": "2026-12", "mode": "efficiency", "totals": {"cost": 200_000, "clk": 400, "conv": 0, "sales": 0}, "period": {"days": 31}, "daily": daily,
+                "campaigns": [{"id": "cmp-a001-06-000000000000001", "name": "가게", "cost": 200_000, "clk": 400, "profit": 0}],
+                "items": [{"level": "keyword", "name": "꽃집", "clk": 30, "cost": 9_000}], "prevMonth": {"month": "2026-11", "days": 30, "cost": 240_000, "clk": 600}, **kw}
+
+    def test_place_customer(self):
+        """플레이스 고객에게 붙일 수 없는 전환 추적을 권하지 않고, 멈춘 날과 전달 비교를 말함."""
+        from monthly import month_lines
+        s = "\n".join(month_lines(self.rep(), ["광고비 200,000원.", "이 계정은 네이버 전환 추적이 설정되어 있지 않아 ..."]))
+        for x in ("12월에 광고비 200,000원으로 손님이 400번", "31일 중 20일만", "12월 20일이 마지막", "35% 줄고", "400원에서 500원으로 25% 올랐습니다", "쉰 날의 몫", "꽃집(30번)", "스마트플레이스"):
+            self.assertIn(x, s)
+        self.assertNotIn("전환 추적", s)
+
+    def test_mail_has_no_zero_sales_row(self):
+        from mailer import build_monthly_html
+        r = self.rep(client={"name": "가게"}, settings={"margin": 25}, summary=["첫 줄", "둘째 줄입니다"])
+        r["period"].update(since="2026-12-01", until="2026-12-31"); h = build_monthly_html(r, "https://x.kr")
+        self.assertNotIn("전환매출", h); self.assertNotIn("마진", h); self.assertIn("둘째 줄입니다", h); self.assertIn("400회", h)
+
+    def test_website_customer_zero_month_and_profit(self):
+        from monthly import month_lines
+        web = self.rep(campaigns=[{"id": "cmp-a001-01-000000000000001", "cost": 200_000}])
+        self.assertIn("전환 추적을 붙이면", month_lines(web, [])[-1])
+        self.assertIn("스마트플레이스", month_lines(web, [], {"status": "platform"})[-1])
+        zero = month_lines(self.rep(totals={"cost": 0, "clk": 0}, mode="profit"), ["광고비 0원 (ROAS 0%)."])
+        self.assertEqual(zero[0], "12월에는 광고가 나가지 않았습니다. 전달에는 240,000원을 썼습니다."); self.assertNotIn("ROAS", "".join(zero))
+        prof = month_lines(self.rep(mode="profit"), ["첫 줄", "이익 줄"])
+        self.assertEqual((prof[0], prof[-1]), ("첫 줄", "이익 줄")); self.assertEqual(len(prof), 4)
+        few = month_lines(self.rep(prevMonth={"days": 30, "cost": 100, "clk": 2}), [])
+        self.assertNotIn("전달과", "".join(few))
+
+
 if __name__ == "__main__":
     unittest.main()
 

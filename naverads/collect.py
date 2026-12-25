@@ -304,7 +304,7 @@ def proof_lines(report: dict) -> list[str]:
     return out
 
 
-def build_monthly(api: NaverAds, client: dict, s: Settings, year: int, month: int, leads=None, started_at: str = "") -> dict:
+def build_monthly(api: NaverAds, client: dict, s: Settings, year: int, month: int, leads=None, started_at: str = "", tracking: dict | None = None) -> dict:
     """지난달 한 달 보고서 (월말 보고서용). 전달과 비교 숫자도 담습니다."""
     since, until = month_range(year, month)
     rep = build_report(api, client, s, until + dt.timedelta(days=1), since=since, until=until, kind="monthly", leads=leads)
@@ -326,6 +326,8 @@ def build_monthly(api: NaverAds, client: dict, s: Settings, year: int, month: in
         # 이번 달 매출 · 이익은 문의 추적 기준인데 지난달은 네이버 기준(0), 견주면 '0원 → X원'으로 오해. 그 두 줄은 비교하지 않음
         rep["prevMonth"]["sales"] = rep["prevMonth"]["profit"] = None
     rep["month"] = f"{year}-{month:02d}"
+    from monthly import month_lines
+    rep["summary"] = month_lines(rep, rep.get("summary") or [], tracking)
     if started_at and ids:              # 서비스 전 30일 vs 그 달, 월간 보고서 첫 줄의 증명
         rep["_campaign_ids"] = ids
         try:
