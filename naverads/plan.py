@@ -177,7 +177,7 @@ def build_plan(report: dict) -> list[dict]:
     if pos:
         real = [p for p in pos if p.get("source") != "ai"]
         ai = [p for p in pos if p.get("source") == "ai"]
-        # 실제 검색어는 이미 확장 검색 등으로 클릭되고 있음, 등록해도 그만큼 '더' 늘지 않음 (12-25 소예 경매: 28일 195번인 계정에 '360번 더'). 순서를 정할 때만 씀
+        # 실제 검색어는 이미 확장 검색 등으로 클릭되고 있음, 등록해도 그만큼 '더' 늘지 않음 (한 달 클릭보다 많은 '더'가 나온 적 있음). 순서를 정할 때만 씀
         now = sum((p.get("clk") or 0) / (p.get("costDays") or SEARCH_TERM_DAYS) for p in real)
         clicks = 0 if not ai else min(sum((p.get("monthly") or 0) / 30 * NEW_KW_CTR for p in ai), max(1, (tot.get("clk") or 0) / days * NEW_KW_MAX))
         parts = []
