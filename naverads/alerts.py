@@ -13,6 +13,7 @@ SPIKE_MIN_COST = 10_000   # 너무 작은 금액은 무시
 DRY_DAYS = 3              # 전환이 며칠 연속 0이면
 STOP_DAYS = 3             # 광고비 0원이 며칠 이어지면 '멈춰 있음' (주말만 쉬는 가게는 2일이라 안 걸림)
 STOP_URGENT_DAYS = 7      # 이만큼 지나면 매일 급한 메일로 보내지 않고 '주의'로만
+SURE_ZERO = 4.6           # 평소대로면 이만큼 나왔어야 하는데 0이면 우연이 아님 (포아송: e^-4.6 = 1%)
 LOW_BALANCE_DAYS = 3      # 잔액이 평소 며칠치 광고비보다 적으면
 
 
@@ -24,6 +25,30 @@ def stopped_days(daily: list[dict]) -> int:
             break
         n += 1
     return n
+
+
+def expected_clicks(daily: list[dict]) -> float:
+    """마지막 날에 평소대로면 났을 클릭 수. 직전 7일 평균과 지난 주들의 같은 요일 평균 중 적은 쪽.
+    주말에 쉬는 가게의 토요일 · 하루 몇 번 클릭되는 작은 계정의 0번은 사고가 아님."""
+    prev = daily[-8:-1]
+    same = daily[-8::-7][:4]
+    mean = lambda ds: sum(d.get("clk") or 0 for d in ds) / len(ds) if ds else 0
+    return min(mean(prev), mean(same)) if same else mean(prev)
+
+
+def dry_spell(settled: list[dict]) -> tuple[int, float]:
+    """(전환 0건이 이어진 날 수, 그동안 평소대로면 났을 전환 수). 끊기기 전의 클릭당 전환 × 끊긴 동안의 클릭."""
+    n = 0
+    for d in reversed(settled):
+        if d.get("conv") or d["sales"]:
+            break
+        n += 1
+    before, gap = settled[:len(settled) - n], settled[len(settled) - n:]
+    clk = sum(d.get("clk") or 0 for d in before)
+    if not clk:
+        return n, 0.0
+    conv = sum(d.get("conv") or (1 if d["sales"] else 0) for d in before)
+    return n, conv / clk * sum(d.get("clk") or 0 for d in gap)
 
 
 def stop_cause(bizmoney: float | None, day_cost: float, ad_kinds: dict[str, int] | None, cpc: float = 0) -> tuple[str, str]:
@@ -86,7 +111,7 @@ def find_alerts(daily: list[dict], *, has_conversion: bool, bizmoney: float | No
             "detail": f"비즈머니(광고 충전금)가 {won(bizmoney)} 남았습니다. 충전하면 다시 나갑니다. '자동 충전'을 켜 두면 다시 멈추지 않습니다.",
             "bizmoney": round(bizmoney), "daysLeft": 0, "avgCost": round(run_cost), "stoppedDays": gap,
         })
-    elif not stopped and len(active_days) >= 5 and y["cost"] == 0 and y.get("clk", 0) == 0:
+    elif not stopped and len(active_days) >= 5 and y["cost"] == 0 and y.get("clk", 0) == 0 and expected_clicks(daily) >= SURE_ZERO:
         alerts.append({
             "level": "높음", "title": "어제 광고가 한 번도 노출·클릭되지 않음",
             "detail": "비즈머니 소진, 광고 검수 보류, 캠페인 일시중지 중 하나일 가능성이 큽니다. 광고시스템을 확인해보세요.",
@@ -95,15 +120,12 @@ def find_alerts(daily: list[dict], *, has_conversion: bool, bizmoney: float | No
     # 3) 전환이 끊김 (전환 추적이 있는 계정만)
     if has_conversion and len([d for d in daily if not d.get("partial")]) >= DRY_DAYS + 3:
         settled = [d for d in daily if not d.get("partial")]   # 전환이 아직 덜 잡힌 최근 날은 빼고 봄
-        recent = settled[-DRY_DAYS:]
-        before = settled[:-DRY_DAYS]
-        if (all(d.get("conv", 0) == 0 and d["sales"] == 0 for d in recent)
-                and sum(d["cost"] for d in recent) > 0
-                and any(d.get("conv", 0) > 0 or d["sales"] > 0 for d in before)):
-            spent = sum(d["cost"] for d in recent)
+        gap_n, missing = dry_spell(settled)
+        if gap_n >= DRY_DAYS and missing >= SURE_ZERO:         # 일주일에 한두 건 팔리는 곳의 사흘 0건은 흔한 일
+            spent = sum(d["cost"] for d in settled[-gap_n:])
             alerts.append({
-                "level": "높음", "title": f"최근 {DRY_DAYS}일 전환 0건",
-                "detail": f"그동안 광고비 {won(spent)}이 나갔지만 구매가 없습니다. 홈페이지·결제 오류나 전환 추적 스크립트가 빠졌는지 확인해보세요.",
+                "level": "높음", "title": f"최근 {gap_n}일 전환 0건",
+                "detail": f"평소대로면 {missing:.0f}건쯤 났을 동안 광고비 {won(spent)}이 나갔지만 구매가 없습니다. 홈페이지·결제 오류나 전환 추적 스크립트가 빠졌는지 확인해보세요.",
             })
 
     # 4) 비즈머니 잔액 부족
