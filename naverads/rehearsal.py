@@ -73,6 +73,9 @@ def main() -> int:
         line = (f"{tag}: 판단 기준 {rep.get('mode')} · 항목 {len(items)}개 · "
                 + " · ".join(f"{k} {v}" for k, v in sorted(verdicts.items(), key=lambda kv: -kv[1]))
                 + f" · {int(time.time() - t0)}초")
+        hr = rep.get("hourlyRaw") or {}
+        if hr:
+            line += f" · 1시간 감시용 평소 값: 광고 나간 날 {hr.get('runDays')}/{hr.get('days')} · 늘 쉬는 요일 {len(hr.get('offWeekdays') or [])}개"
         if conf.get("autopilot"):
             line += f" · 성적표용 지난 {len(weekly_past(api, client['id'], conf.get('autopilotOnAt'), today))}주 읽음"
             g = dash.call("POST", "/ads/api/gate-preview", {"customerId": client["id"],

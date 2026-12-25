@@ -523,8 +523,21 @@ class AlertTest(unittest.TestCase):
         days = [{"date": (dt.date(2026, 12, 9) + dt.timedelta(days=i)).isoformat(), "cost": 1000 if i < 4 else 0} for i in range(14)]
         self.assertEqual(dark_weekdays(days), [])
 
+    def test_quiet_days_that_are_normal_do_not_alert(self):
+        on = {**self.day(20000), "clk": 30}; off = {**self.day(0, conv=0, sales=0), "clk": 0}
+        week = [on] * 5 + [off] * 2                                                              # 월~금만 켜는 가게
+        self.assertEqual(find_alerts(week * 3 + [on] * 5 + [off], has_conversion=False), [])      # 토요일
+        self.assertTrue(find_alerts([on] * 20 + [off], has_conversion=False))                     # 늘 켜는 가게의 하루 0
+        tiny = {**self.day(2000), "clk": 1}
+        self.assertEqual(find_alerts([tiny] * 20 + [off], has_conversion=False), [])              # 하루 한 번 클릭되는 곳
+        self.assertEqual(find_alerts([on] * 14 + [off] * 6 + [on, on], has_conversion=False), []) # 쉬다가 다시 켠 날은 급증이 아님
+        self.assertIn("배", find_alerts([on] * 20 + [{**on, "cost": 60000}], has_conversion=False)[0]["title"])
+        rare = [{**self.day(10000, conv=0, sales=0), "clk": 10}] * 6 + [{**self.day(10000), "conv": 1, "clk": 10}]
+        gap = [{**self.day(10000, conv=0, sales=0), "clk": 10}] * 4
+        self.assertEqual(find_alerts(rare * 3 + gap, has_conversion=True), [])                    # 일주일에 한 건 팔리는 곳의 나흘 0건
+
     def test_conversions_dried_up(self):
-        daily = [self.day(10000)] * 5 + [self.day(10000, conv=0, sales=0)] * 3
+        daily = [{**self.day(10000), "conv": 2, "clk": 20}] * 5 + [{**self.day(10000, conv=0, sales=0), "clk": 20}] * 3
         titles = [x["title"] for x in find_alerts(daily, has_conversion=True)]
         self.assertIn("최근 3일 전환 0건", titles)
         self.assertEqual(find_alerts(daily, has_conversion=False), [])   # 전환 추적 없는 계정은 안 봄
@@ -1681,6 +1694,21 @@ class WatchTest(unittest.TestCase):
         self.assertEqual(watch.check_client(api, "1", self.now(15), old), [])
         stopped = self.hourly_api({})
         self.assertEqual([x["type"] for x in watch.check_client(stopped, "1", self.now(22), prof)], ["stopped"])
+
+    def test_profile_run_days_and_off_weekday(self):
+        # 14일 중 5일만 광고가 나간 곳: 하루 평균은 5일로 (12-25, 예전엔 14 · 7로 나눠 급증 · 잔액이 거짓으로 울림)
+        import watch
+        prof = {"days": 14, "runDays": 5, "until": "2026-11-29", "hour": {str(h): {"salesAmt": 7000, "clkCnt": 14} for h in range(24)}}
+        api = self.hourly_api({})
+        api.stats = lambda cid, ids, since, until, fields=None, chunk=100: {"cmp-1": {"salesAmt": 25000, "clkCnt": 10}}
+        self.assertEqual(watch.check_client(api, "1", self.now(15), prof), [])                                     # 평소 15시까지 21,000원
+        self.assertEqual([x["type"] for x in watch.check_client(api, "1", self.now(15), {**prof, "runDays": 14})], ["spike"])
+        full = {**prof, "runDays": 14, "hour": {str(h): {"salesAmt": 14000, "clkCnt": 14} for h in range(24)}}     # 하루 24,000원
+        quiet = lambda biz: [x["type"] for x in watch.check_client(self.hourly_api({}, today_clk=5, biz=biz), "1", self.now(15), full)]
+        self.assertEqual(quiet(14000), [])                       # 절반(12,000원) 넘게 남음, 예전엔 14일 합을 7로 나눠 울렸음
+        self.assertEqual(quiet(11000), ["balance"])
+        off = {**full, "offWeekdays": [0]}                        # 2026-11-30 은 월요일
+        self.assertEqual(watch.check_client(self.hourly_api({}), "1", self.now(22), off), [])
 
     def test_profiles_file_roundtrip(self):
         import watch, run, tempfile
