@@ -10,14 +10,22 @@ web, _ = dashboard_accounts(); acc = load_accounts(make=NaverAds, extra=web); to
 c = next(c for c in acc.clients if configs.get(c["id"], {}).get("autopilot")); cid = c["id"]; api = acc.api_for(cid)
 r = dash.call("POST", "/ads/api/gate-preview", {"customerId": cid, "report": {}}) or {}
 print("한도", (r.get("expand") or {}))
-D = []; ids = [k["nccCampaignId"] for k in api.campaigns(cid)]
-for i in range(14, 0, -1):
-    day = (today - dt.timedelta(days=i)).isoformat(); st = api.stats(cid, ids, day, day).values(); f = lambda k: sum(to_num(v.get(k)) for v in st)
-    D.append({"date": day, "cost": round(f("salesAmt") * 1.1), "sales": f("convAmt"), "clk": f("clkCnt"), "conv": f("ccnt")})
-m = sum(x["cost"] for x in D) / 14 or 1
-print("날짜별 광고비(평균=1)", [f"{x['cost']/m:.2f}" for x in D])
-biz = api.bizmoney(cid); print("충전금 며칠치", None if biz is None else round(biz / m, 1), "자동충전 설정 여부는 모름")
-import re
-for a in find_alerts(D, has_conversion=False, bizmoney=biz): print("신호", a["level"], a.get("type"), re.sub(r"[\d,]+원", "○원", a["title"]))
-for a in dash.actions((today - dt.timedelta(days=20)).isoformat()):
-    if str(a.get("customerId")) == str(cid) and a.get("applied"): print("조치", a.get("doneAt", "")[:16], a.get("action"), a.get("op"), "되돌림" if a.get("undoneAt") else "", sorted(k for k in a if k not in ("itemName", "customerId"))[:0], "perDay%", round(100 * ((a.get("before") or {}).get("perDay") or {}).get("cost", 0) / m, 1), "바꿈", (lambda b, z: round(z / b, 2) if b and z else None)(to_num(a.get("beforeValue")), to_num(a.get("afterValue"))))
+acts = [a for a in dash.actions("2026-12-20") if str(a.get("customerId")) == str(cid) and a.get("applied") and a.get("action") == "add_keyword"]
+want = {}
+for a in acts:
+    g, _, t = str(a["itemId"]).removeprefix("pos:").partition("|"); want.setdefault(g, set()).add(t.replace(" ", "").lower())
+camps = [k["nccCampaignId"] for k in api.campaigns(cid)]
+def tot(ids, a, b):
+    st = api.stats(cid, ids, a, b).values(); return [sum(to_num(v.get(k)) for v in st) for k in ("impCnt", "clkCnt", "salesAmt", "ccnt", "convAmt")]
+yd = (today - dt.timedelta(days=1)).isoformat(); A = tot(camps, "2026-12-23", yd); B = tot(camps, "2026-12-01", "2026-12-22")
+print("계정 23일부터 / 1~22일: 하루 클릭", round(A[1] / 3, 1), round(B[1] / 22, 1), "단가비", round((A[2] / A[1]) / (B[2] / B[1]), 2), "클릭률", round(A[1] / A[0] * 100, 2), round(B[1] / B[0] * 100, 2), "전환", A[3], B[3])
+n = 0
+for g, ts in want.items():
+    ks = api.keywords(cid, g); st = api.stats(cid, [k["nccKeywordId"] for k in ks], "2026-12-23", yd); old = api.stats(cid, [k["nccKeywordId"] for k in ks], "2026-12-01", "2026-12-22")
+    for k in ks:
+        if k.get("keyword", "").replace(" ", "").lower() in ts:
+            n += 1; v = st.get(k["nccKeywordId"]) or {}; f = lambda x: to_num(v.get(x))
+            print("시험", n, "노출", f("impCnt"), "클릭", f("clkCnt"), "광고비몫%", round(100 * f("salesAmt") / A[2], 1), "단가비", round(f("salesAmt") / max(1, f("clkCnt")) / (B[2] / B[1]), 2), "전환", f("ccnt"), "순위", v.get("avgRnk"), "그룹입찰", k.get("useGroupBidAmt"))
+            print("   날마다 클릭", [to_num((api.stats(cid, [k["nccKeywordId"]], d, d).get(k["nccKeywordId"]) or {}).get("clkCnt")) for d in ("2026-12-23", "2026-12-24", "2026-12-25")])
+    x = [k["nccKeywordId"] for k in ks if k.get("keyword", "").replace(" ", "").lower() not in ts]
+    print("같은 그룹 다른 키워드 하루 클릭: 전", round(sum(to_num((old.get(i) or {}).get("clkCnt")) for i in x) / 22, 1), "뒤", round(sum(to_num((st.get(i) or {}).get("clkCnt")) for i in x) / 3, 1))
