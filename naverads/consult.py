@@ -399,7 +399,7 @@ def media_leak(raw: dict[str, dict], s: Settings) -> list[dict]:
         if to_num(v["convAmt"]) <= 0 and to_num(v["clkCnt"]) >= 30 and to_num(v["salesAmt"]) / total >= 0.03 \
                 and re.search(r"콘텐츠|파트너|블로그|카페|제휴|content", name, re.I):
             out.append({"type": "media", "title": f"매체: '{name}'에서 매출 0",
-                        "detail": f"클릭 {round(to_num(v['clkCnt'])):,}회, 광고비 {won(cost)}를 썼지만 전환이 없습니다. "
+                        "detail": f"클릭 {round(to_num(v['clkCnt'])):,}회, 광고비 {won(cost)}을 썼지만 전환이 없습니다. "
                                   "광고그룹 설정 → 매체에서 빼는 것을 검토하세요."})
     return out
 

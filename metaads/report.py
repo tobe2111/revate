@@ -78,7 +78,7 @@ def rule_comment(rep: dict) -> list[str]:
         else:
             lines.append(f"- 실제로 남은 돈: {won(t['profit'])}." if t["profit"] >= 0 else f"- 실제로는 {won(-t['profit'])} 손해입니다.")
         if t["viewSales"]:
-            lines.append(f"- 메타 화면 매출 {won(t['metaSales'])} 중 {won(t['viewSales'])}는 '보기만 하고 산' 구매라 빼고 계산했습니다.")
+            lines.append(f"- 메타 화면 매출 {won(t['metaSales'])} 중 {won(t['viewSales'])}은 '보기만 하고 산' 구매라 빼고 계산했습니다.")
     else:
         lines.append("- 구매 전환이 잡히지 않아 이익을 계산할 수 없습니다. 메타 픽셀·전환 API 설정을 먼저 권합니다.")
     ld = rep.get("leads")
