@@ -238,12 +238,17 @@ def apply_learning(configs: dict, learning: dict | None) -> str:
     return " · ".join([f"증액 문턱 {up:+.2f} · 감액 문턱 {down:+.2f}", *got])
 
 
+def drop_text(pulse: dict) -> str:
+    return ", ".join(f"{x.get('name')} {x.get('usual')}곳 → {x.get('left')}곳" for x in pulse.get("dropped") or [])
+
+
 def pulse_line(pulse: dict | None) -> str:
     """작동 점검(홈페이지 featurePulse): 기능마다 최근 리포트에서 결과가 나온 업체 수. 오류 없이 조용히 안 도는 기능을 찾음 (개수만)."""
     if not isinstance(pulse, dict) or not isinstance(pulse.get("list"), list):
         return f"작동 점검: 읽지 못함 {(pulse or {}).get('error', '') if isinstance(pulse, dict) else ''}".rstrip()
     dead = pulse.get("dead") or []
     return (f"작동 점검 (업체 {pulse.get('clients')}곳): " + (f"⚠ 한 곳도 안 나옴: {', '.join(dead)}" if dead else "조용히 멈춘 기능 없음")
+            + (" · ⚠ 일부 업체에서 사라짐: " + drop_text(pulse) if pulse.get("dropped") else "")
             + " · " + " ".join(f"{x.get('name')} {x.get('n')}/{x.get('of')}" + "," for x in pulse["list"]).rstrip(","))
 
 
@@ -739,6 +744,8 @@ def summarize(folder: str) -> None:
             log(pulse_line(pulse))
             if isinstance(pulse, dict) and pulse.get("dead"):
                 body += "\n\n⚠️ 오류는 없지만 한 곳에서도 결과가 안 나온 기능: " + ", ".join(map(str, pulse["dead"]))
+            if isinstance(pulse, dict) and pulse.get("dropped"):
+                body += "\n\n⚠️ 며칠 나오던 결과가 일부 업체에서 사라진 기능: " + drop_text(pulse)
         except Exception as e:  # noqa: BLE001
             log(f"작동 점검 실패 ({type(e).__name__})")
     if url:

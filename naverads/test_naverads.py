@@ -3487,6 +3487,10 @@ class PulseTest(unittest.TestCase):
         ok = self.run_summary([{"pulse": {"clients": 9, "dead": [], "list": []}}])
         self.assertIn("조용히 멈춘 기능 없음", ok)
         self.assertNotIn("결과가 안 나온 기능", ok)
+        self.assertNotIn("사라", ok)
+        part = self.run_summary([{"pulse": {"clients": 9, "dead": [], "list": [], "dropped": [{"name": "계절 흐름", "usual": 8, "left": 4}]}}])
+        self.assertIn("⚠ 일부 업체에서 사라짐: 계절 흐름 8곳 → 4곳", part)
+        self.assertIn("일부 업체에서 사라진 기능: 계절 흐름 8곳 → 4곳", part)
         bad = self.run_summary(OSError("x"))
         self.assertIn("작동 점검 실패 (OSError)", bad)
         self.assertIn("묶음 1/1", bad)            # 점검이 실패해도 결과는 그대로
