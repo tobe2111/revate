@@ -25,6 +25,23 @@ with ThreadPoolExecutor(6) as ex: res = list(ex.map(one, cl))
 print("못 읽음", collections.Counter(x for x in res if isinstance(x, str)))
 def kind(t): return "급증" if "배" in t else "멈춤" if "멈춰" in t else "어제 0" if "한 번도" in t else "전환 0" if "전환" in t else "기타"
 INJ = {}
+def V(w, how):
+    y = w[-1]["cost"]; run = [x["cost"] for x in w[-8:-1] if x["cost"]]
+    if not run or y < 10000: return False
+    m = sum(run) / len(run); pk = max(x["cost"] for x in w[:-1]); p14 = max(x["cost"] for x in w[-15:-1])
+    return {"나간날": y >= 2 * m, "+4주1.2": y >= 2 * m and y >= 1.2 * pk, "+2주1.2": y >= 2 * m and y >= 1.2 * p14, "+4주1.0": y >= 2 * m and y > pk, "+4주1.2또는3배": y >= 2 * m and (y >= 1.2 * pk or y >= 3 * m), "옛": y >= 2 * sum(x["cost"] for x in w[-8:-1]) / 7}[how]
+VS = ["옛", "나간날", "+4주1.2", "+2주1.2", "+4주1.0", "+4주1.2또는3배"]; T = {}
+def tally():
+    for n, r in enumerate(res, 1):
+        if not isinstance(r, tuple): continue
+        for e in range(29, H + 1):
+            w = r[0][e - 28:e]
+            for h in VS: T[(h, "헛")] = T.get((h, "헛"), 0) + V(w, h)
+            if not w[-1]["clk"] or sum(1 for x in w[-8:-1] if x["clk"]) < 5: continue
+            for k in (2.5, 4):
+                v = [*w[:-1], {**w[-1], "cost": w[-1]["cost"] * k}]
+                for h in VS: T[(h, k)] = T.get((h, k), 0) + V(v, h); T[(n, h, k)] = T.get((n, h, k), 0) + V(v, h)
+    for h in VS: print("변형", h, "헛", T[(h, "헛")], "2.5배", T[(h, 2.5)], "4배", T[(h, 4)], "6번째 4배", T.get((6, h, 4)))
 tot = {"옛": collections.Counter(), "새": collections.Counter()}
 for n, r in enumerate(res, 1):
     if not isinstance(r, tuple): continue
@@ -53,3 +70,4 @@ for n, r in enumerate(res, 1):
     print(f"{n}번째{' 자동' if auto else ''}: 하루 클릭 {sum(x['clk'] for x in D[28:]) / 42:.1f} · 0클릭 날 {zero}/42 · 옛 {dict(hit['옛'])} → 새 {dict(hit['새'])} · 다음날 저절로 돌아옴 {dict(back)}" + " · 가짜 급증 잡음 " + ", ".join(f"{k[0]}배 {k[1]} {a}/{b}" for k, (a, b) in inj.items()))
 print("합계 옛", dict(tot["옛"]), "→ 새", dict(tot["새"]))
 print("가짜 급증 합계", {f"{k[0]}배 {k[1]}": f"{a}/{b}" for k, (a, b) in INJ.items()})
+tally()
