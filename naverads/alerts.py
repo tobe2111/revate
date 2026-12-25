@@ -34,7 +34,7 @@ def stop_cause(bizmoney: float | None, day_cost: float, ad_kinds: dict[str, int]
     if ad_kinds and not any("[" not in k and "(" not in k for k in ad_kinds):
         return "off", ("켜져 있는 광고 소재가 하나도 없습니다 (꺼 두었거나 네이버 검수에서 막힘). 네이버 광고시스템에서 광고 상태를 확인해 주세요. "
                        "일부러 끄신 것이면 그대로 두셔도 됩니다.")
-    if bizmoney is not None and cpc > 0 and bizmoney < cpc * 3:      # 단정은 못 하지만 충전금부터 보는 게 맞음 (12-24 서초와이즈치과: 2,552원 · 클릭 1번 2,075원)
+    if bizmoney is not None and cpc > 0 and bizmoney < cpc * 3:      # 단정은 못 하지만 충전금부터 보는 게 맞음
         return "unknown", (f"비즈머니가 {won(bizmoney)} 남아 클릭 {max(1, int(bizmoney // cpc))}번 값 정도입니다 (클릭 1번 평균 {won(cpc)}). 먼저 충전해 보시고, "
                            "그래도 나가지 않으면 캠페인 · 광고그룹이 꺼져 있는지 확인해 주세요. 일부러 끄신 것이면 그대로 두셔도 됩니다.")
     return "unknown", ((f"비즈머니는 {won(bizmoney)} 남아 있습니다. " if bizmoney is not None else "")
@@ -78,7 +78,7 @@ def find_alerts(daily: list[dict], *, has_conversion: bool, bizmoney: float | No
             "title": f"광고가 {gap}일{' 넘게' if gap == len(daily) else '째'} 멈춰 있습니다", "detail": how,
             "days": gap, "cause": cause, **({"bizmoney": round(bizmoney)} if bizmoney is not None else {}),
         })
-    # 멈춘 지 하루 이틀이어도 충전금이 바닥이면 까닭이 분명함, '오늘 안에 멈출 수 있음'이 아니라 '이미 멈춤'으로 (12-24 hueatt: 611원 · 이틀째 0원)
+    # 멈춘 지 하루 이틀이어도 충전금이 바닥이면 까닭이 분명함, '오늘 안에 멈출 수 있음'이 아니라 '이미 멈춤'으로 (충전금 몇백 원 · 이틀째 0원)
     out_now = not stopped and gap >= 1 and avg_cost > 0 and balance_out(bizmoney, run_cost)
     if out_now:
         alerts.append({

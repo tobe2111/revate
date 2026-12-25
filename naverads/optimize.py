@@ -585,7 +585,7 @@ def positive_candidates(terms: list[dict], items: list[dict], group_names: dict[
             a[3] += 1 if ok else 0
     good_groups = {g for g, (t, okc, n, okn) in gc.items() if (okc / t > 0.5 if t > 0 else okn / n > 0.5)}
     if lenient:
-        # 전환 추적이 없고 클릭이 흩어진 계정(투모로우 12-17: 키워드 262개 중 260개 '판단 보류'): 증액 · 유지가 거의 없어
+        # 전환 추적이 없고 클릭이 흩어진 계정(한 고객 12-17: 키워드 262개 중 260개 '판단 보류'): 증액 · 유지가 거의 없어
         # '잘 되는 그룹'이 하나도 안 나와 새 키워드 후보가 영영 없었음. 줄이라고 판정된(감액 · 중단 검토) 광고비가 절반 미만인 그룹이면 됨
         bad: dict[str, float] = {}
         for i in items:
@@ -1100,13 +1100,13 @@ def extension_audit(api, cid: str, items: list[Item], info: dict | None = None, 
 
 
 def brand_name(name: str) -> str:
-    """고객 이름이 실제 상호인지. 표시 이름을 따로 정하지 않은 고객은 네이버 로그인 아이디(예: ynw0512)가 이름 자리에 들어와 있음,
+    """고객 이름이 실제 상호인지. 표시 이름을 따로 정하지 않은 고객은 네이버 로그인 아이디(예: abc0512)가 이름 자리에 들어와 있음,
     그걸 업체명으로 착각해 '업체명 키워드가 없다'고 하거나 AI 에 상호로 넘기지 않게, 아이디처럼 생긴 이름은 비움."""
     import re as _re
     n = str(name or "").strip()
     if not n:
         return ""
-    # 회사 형태 표기는 상호가 아님, '(주)투모로우' · '주식회사 투모로우' → '투모로우'
+    # 회사 형태 표기는 상호가 아님, '(주)가나' · '주식회사 가나' → '가나'
     n = _re.sub(r"\(주\)|㈜|주식회사|유한회사|\(유\)", " ", n).strip()
     if not n:
         return ""
@@ -1136,7 +1136,7 @@ def brand_audit(items: list[Item], brand: str) -> list[dict]:
     first = "".join(ch for ch in str(brand).split()[0].lower() if ch.isalnum()) if str(brand).split() else ""
     kws = [it for it in items if it.level == "keyword"]
     names = [it.name.replace(" ", "").lower() for it in kws]
-    # '부평 디어래쉬'처럼 첫 낱말이 지역 · 업종이면 '부평속눈썹'도 업체명으로 보여 놓침: 키워드 절반 이상이 그 말로 시작하면 상호로 보지 않음
+    # '부평 가나래쉬'처럼 첫 낱말이 지역 · 업종이면 '부평속눈썹'도 업체명으로 보여 놓침: 키워드 절반 이상이 그 말로 시작하면 상호로 보지 않음
     heads = sum(1 for n in names if first and n.startswith(first))
     own = len(first) >= 2 and not (first != b and heads >= 5 and heads * 2 >= len(names))
     if not kws or any(b in n or core in n or (own and n.startswith(first)) for n in names):

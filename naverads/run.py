@@ -111,7 +111,7 @@ class Dashboard:
         carry_plan(report, res.get("plan") if isinstance(res, dict) else None)
         mc = res.get("modeChanged") if isinstance(res, dict) else None
         if isinstance(mc, dict):
-            # 판단 기준이 바뀐 날 (12-19 투모로우처럼 전환이 잡히기 시작하면 효율 → 이익), 매일 점검이 이 줄을 봄
+            # 판단 기준이 바뀐 날 (12-19 한 고객처럼 전환이 잡히기 시작하면 효율 → 이익), 매일 점검이 이 줄을 봄
             log(f"  ⚠ 판단 기준 바뀜: {str(mc.get('fromName', ''))[:20]} → {str(mc.get('toName', ''))[:20]}")
 
     def notify(self, cid: str, payload: dict) -> dict:
@@ -1030,7 +1030,7 @@ def send_alimtalk(dash, cid: str, conf: dict, mode: str, kind: str, title: str, 
 
 def _quiet(fn):
     """실행 기록만 남기는 부분: 여기서 무슨 오류가 나도 고객 처리(리포트 올리기 · 자동 운영 · 메일)는 계속.
-    12-14: 기록 한 줄의 오류로 투모로우 리포트가 통째로 실패했음."""
+    12-14: 기록 한 줄의 오류로 한 고객 리포트가 통째로 실패했음."""
     def wrap(*a, **k):
         try:
             return fn(*a, **k)
@@ -1086,7 +1086,7 @@ def log_diagnostics(report: dict, shapes_logged: set) -> None:
 
 def verdict_counts(report: dict) -> str:
     """키워드 판정 분포 한 줄 (개수만). 기록용이라 어떤 모양이 와도 리포트를 멈추지 않음
-    (12-14: 객체를 dict 처럼 읽어 투모로우 리포트가 통째로 실패했던 것)."""
+    (12-14: 객체를 dict 처럼 읽어 한 고객 리포트가 통째로 실패했던 것)."""
     try:
         vc: dict[str, int] = {}
         for x in report.get("items") or []:
