@@ -19,6 +19,7 @@ from optimize import TOP_RANK  # noqa: E402
 from optimize import (quality_grade, score10, competition_alert, silent_audit, review_audit, unlinked_audit, review_block, extension_audit, brand_audit, structure_audit, ab_tests, assign_experiment, backtest, budget_exhaustion, fetch_periods, sim_tune, low_quality, optimize_bids,
                       positive_candidates, brand_name)
 from tracking import assess, place_only
+from regions import local_only
 from setup_plan import setup_plan
 
 PLACE_AD_TYPES = {"LOCAL_AD", "PLACE_AD", "ADVOOST_PLACE_AD"}      # 플레이스 광고 소재
@@ -1548,6 +1549,8 @@ def build_report(api: NaverAds, client: dict, s: Settings, today: dt.date, *,
                 suggestions.append({"keyword": kw, "monthly": round(vol), "comp": r.get("compIdx", "")})
         except Exception:     # 추천은 실패해도 보고서는 보냄
             suggestions = []
+        if any(c.get("campaignTp") == "PLACE" for c in campaigns):      # 찾아가는 가게: 다른 지역 · 전국 검색어는 권하지 않음
+            suggestions = local_only(suggestions, [*existing_kw, client.get("name", "")])
         suggestions.sort(key=lambda x: x["monthly"], reverse=True)
         suggestions = suggestions[:10]
 
