@@ -177,17 +177,18 @@ def build_plan(report: dict) -> list[dict]:
     if pos:
         real = [p for p in pos if p.get("source") != "ai"]
         ai = [p for p in pos if p.get("source") == "ai"]
-        clicks = sum((p.get("clk") or 0) / (p.get("costDays") or SEARCH_TERM_DAYS) for p in real) \
-            + min(sum((p.get("monthly") or 0) / 30 * NEW_KW_CTR for p in ai), max(1, (tot.get("clk") or 0) / days * NEW_KW_MAX))
+        # 실제 검색어는 이미 확장 검색 등으로 클릭되고 있음, 등록해도 그만큼 '더' 늘지 않음 (12-25 소예 경매: 28일 195번인 계정에 '360번 더'). 순서를 정할 때만 씀
+        now = sum((p.get("clk") or 0) / (p.get("costDays") or SEARCH_TERM_DAYS) for p in real)
+        clicks = 0 if not ai else min(sum((p.get("monthly") or 0) / 30 * NEW_KW_CTR for p in ai), max(1, (tot.get("clk") or 0) / days * NEW_KW_MAX))
         parts = []
         if real:
-            parts.append(f"손님이 실제로 검색해 클릭한 말 {len(real)}개")
+            parts.append(f"손님이 실제로 검색해 클릭한 말 {len(real)}개" + (f" (지금 하루 약 {round(now):,}번 클릭)" if now >= 1 else ""))
         if ai:
             parts.append(f"네이버 연관 검색어에서 고른 말 {len(ai)}개 (월 검색 합계 {sum(p.get('monthly') or 0 for p in ai):,}회)")
         add("add:" + _sig(p["term"] for p in pos), "add", f"새 키워드 {len(pos)}개 등록: " + ", ".join(p["term"] for p in pos[:5]) + (" 등" if len(pos) > 5 else ""),
             " · ".join(parts) + ", 키워드로 등록하면 입찰가를 따로 정하고 성과를 따로 봅니다",
             "auto", "보통" if real else "낮음", clicks=clicks,
-            extra={"terms": [p["term"] for p in pos[:20]]})
+            extra={"terms": [p["term"] for p in pos[:20]], "nowDay": now})
 
     ex = report.get("expansion")
     if ex:
@@ -246,9 +247,19 @@ def build_plan(report: dict) -> list[dict]:
         add(f"ab:{t.get('loserAdId')}", "copy", f"'{t.get('adgroup')}' 덜 눌리는 문구 끄기: '{t.get('loser')}'",
             f"클릭률 {round((t.get('loserCtr') or 0) * 100, 2)}% vs 이긴 문구 {round((t.get('winnerCtr') or 0) * 100, 2)}%"
             f" (확실도 {round((t.get('confidence') or 0) * 100)}%)", "auto", "높음")
-    for q in (report.get("lowQuality") or [])[:5]:      # 돈 많이 쓰는 것부터 다섯, 나머지는 리포트 표에
-        add(f"qi:{q.get('id')}", "quality", f"'{q.get('name')}' 네이버 품질 점수 올리기 (지금 10점 중 {q.get('qi')}점)",
-            f"{q.get('fix', '')} ({days}일 광고비 {_won(q.get('cost') or 0)})", "quality", "보통")
+    # 돈 많이 쓰는 것부터 다섯, 나머지는 리포트 표에. 고칠 방법이 같은 키워드는 한 줄로 묶고, 한 달 몇백 원 쓰는 키워드는 내지 않음 (12-25: 같은 문장 다섯 줄 · 77원짜리 할 일)
+    offs = {o["id"].split(":", 1)[1] for o in out if o["kind"] == "stop"}
+    low = [q for q in report.get("lowQuality") or [] if (q.get("cost") or 0) / days * 30 >= TINY_MONTH and str(q.get("id")) not in offs][:5]
+    by_fix: dict[str, list[dict]] = {}
+    for q in low:
+        by_fix.setdefault(q.get("fix") or "", []).append(q)
+    for fix, qs in by_fix.items():
+        spent = f"({days}일 광고비 {_won(sum(q.get('cost') or 0 for q in qs))})"
+        if len(qs) == 1:
+            add(f"qi:{qs[0].get('id')}", "quality", f"'{qs[0].get('name')}' 네이버 품질 점수 올리기 (지금 10점 중 {qs[0].get('qi')}점)", f"{fix} {spent}", "quality", "보통")
+        else:
+            add("qi:" + _sig(q.get("id") for q in qs), "quality", f"키워드 {len(qs)}개 네이버 품질 점수 올리기: " + ", ".join(f"{q.get('name')} {q.get('qi')}점" for q in qs),
+                f"{fix.replace('이 키워드가', '이 키워드들이').replace('이 키워드 내용', '각 키워드 내용')} {spent}", "quality", "보통")
     for x in report.get("structure") or report.get("insights") or []:
         if str(x.get("title", "")).startswith("뜻이 다른 키워드가 섞인"):
             add("split:" + _sig([x["title"]]), "quality", "광고그룹 나누기: " + x["title"], x.get("detail", ""),
@@ -291,6 +302,8 @@ def build_plan(report: dict) -> list[dict]:
             continue
         if r.get("status") != "todo" or SETUP_KIND.get(r.get("area")) in have:   # 위에서 이미 구체적인 할 일로 나온 영역은 빼기
             continue
+        if report.get("lowQuality") and not low and "품질 점수가 낮은 키워드" in str(r.get("title")):      # 한 달 몇백 원짜리뿐이면 점검표에만
+            continue
         if not any(o["title"] == r.get("title") for o in out):
             add(f"setup:{r.get('area')}:{r.get('title')}", "setup", _setup_title(r), "",
                 r.get("action") or "", "높음", extra={"impact": r.get("impact", 2)})
@@ -302,7 +315,7 @@ def build_plan(report: dict) -> list[dict]:
     out = [o for o in out if not ((o["id"].startswith("neg:") or o["kind"] == "segment") and 0 < o["saveDay"] * 30 < TINY_MONTH)]
 
     def score(o):
-        v = o["gainDay"] + o["saveDay"] + o["clicksDay"] * acct_cpc * 0.5
+        v = o["gainDay"] + o["saveDay"] + (o["clicksDay"] + o.pop("nowDay", 0)) * acct_cpc * 0.5
         if o.pop("urgent", False):
             return 1e12
         if o["kind"] == "setup":                # 돈으로 못 재는 세팅, 전환 추적처럼 영향이 아주 큰 것(5)만 맨 위로

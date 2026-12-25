@@ -471,7 +471,7 @@ def pacing_plan(hours: dict[str, dict], stop_hour: int) -> dict | None:
     more = freed / per_hour if per_hour else 0
     why = f"클릭 1번에 {won(c / k)} (평균 {won(avg)})으로 비싼" if pricey else "손님이 적은 새벽"
     return {"from": b, "to": b + 3, "weight": PACE_WEIGHT, "freed": round(freed), "moreHours": round(more, 1),
-            "text": f"시간대 배분안: {why} {b}~{b + 3}시에 {won(c)}를 씁니다. 이 시간 입찰 가중치를 {PACE_WEIGHT}%로 낮추면 "
+            "text": f"시간대 배분안: {why} {b}~{b + 3}시에 {won(c)}을 씁니다. 이 시간 입찰 가중치를 {PACE_WEIGHT}%로 낮추면 "
                     f"하루 약 {won(freed)}이 남아 저녁에 약 {more:.0f}시간 더 광고가 돕니다 (같은 예산)."}
 
 

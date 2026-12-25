@@ -4754,6 +4754,31 @@ class ExpansionAuditTest(unittest.TestCase):
         self.assertEqual(t("전환 추적", "전환 추적이 없어 이익을 못 잽니다"), "전환 추적이 없어 이익을 못 잽니다")
         self.assertEqual(t("시간대", "새벽 광고비가 11%입니다"), "시간대, 새벽 광고비가 11%입니다")
 
+    def test_plan_does_not_promise_clicks_already_coming(self):
+        import plan
+        rep = {"mode": "efficiency", "period": {"days": 28}, "totals": {"cost": 55763, "clk": 195}, "items": [],
+               "positiveKeywords": [{"term": "태인경매", "source": "terms", "clk": 84, "costDays": 7}]}
+        p = plan.build_plan(rep)[0]
+        self.assertEqual((p["clicksDay"], p["effect"]), (0, ""))
+        self.assertIn("지금 하루 약 12번 클릭", p["why"])
+        self.assertNotIn("nowDay", p)
+
+    def test_plan_groups_same_quality_fix(self):
+        import plan
+        q = lambda i, name, cost, fix="문구 어디에도 이 키워드가 없습니다": {"id": i, "name": name, "cost": cost, "qi": 2, "fix": fix}
+        rep = {"mode": "efficiency", "period": {"days": 28}, "totals": {"cost": 60000, "clk": 100}, "items": [],
+               "lowQuality": [q("a", "제본", 9000), q("b", "현수막", 6000), q("c", "명함", 5000, "페이지를 확인하세요"), q("d", "커피", 77)]}
+        p = [o for o in plan.build_plan(rep) if o["kind"] == "quality"]
+        self.assertEqual(len(p), 2)
+        self.assertEqual(p[0]["title"], "키워드 2개 네이버 품질 점수 올리기: 제본 2점, 현수막 2점")
+        self.assertIn("15,000원", p[0]["why"])
+        self.assertIn("이 키워드들이 없습니다", p[0]["why"])
+        rep["lowQuality"] = rep["lowQuality"][3:]
+        rep["setupPlan"] = {"items": [{"area": "키워드 구조", "status": "todo", "title": "네이버 품질 점수가 낮은 키워드 1개"}]}
+        self.assertEqual(plan.build_plan(rep), [])                 # 77원짜리는 점검표 이름으로도 올리지 않음
+        self.assertEqual(p[1]["id"], "qi:c")
+        self.assertNotIn("커피", str(p))
+
     def test_plan_estimates_stay_modest(self):
         import plan
         rep = {"mode": "efficiency", "period": {"days": 28}, "totals": {"cost": 595212, "clk": 669}, "items": [],
