@@ -17,15 +17,27 @@ for a in acts:
 camps = [k["nccCampaignId"] for k in api.campaigns(cid)]
 def tot(ids, a, b):
     st = api.stats(cid, ids, a, b).values(); return [sum(to_num(v.get(k)) for v in st) for k in ("impCnt", "clkCnt", "salesAmt", "ccnt", "convAmt")]
-yd = (today - dt.timedelta(days=1)).isoformat(); A = tot(camps, "2026-12-23", yd); B = tot(camps, "2026-12-01", "2026-12-22")
-print("계정 23일부터 / 1~22일: 하루 클릭", round(A[1] / 3, 1), round(B[1] / 22, 1), "단가비", round((A[2] / A[1]) / (B[2] / B[1]), 2), "클릭률", round(A[1] / A[0] * 100, 2), round(B[1] / B[0] * 100, 2), "전환", A[3], B[3])
-n = 0
-for g, ts in want.items():
-    ks = api.keywords(cid, g); st = api.stats(cid, [k["nccKeywordId"] for k in ks], "2026-12-23", yd); old = api.stats(cid, [k["nccKeywordId"] for k in ks], "2026-12-01", "2026-12-22")
-    for k in ks:
-        if k.get("keyword", "").replace(" ", "").lower() in ts:
-            n += 1; v = st.get(k["nccKeywordId"]) or {}; f = lambda x: to_num(v.get(x))
-            print("시험", n, "노출", f("impCnt"), "클릭", f("clkCnt"), "광고비몫%", round(100 * f("salesAmt") / A[2], 1), "단가비", round(f("salesAmt") / max(1, f("clkCnt")) / (B[2] / B[1]), 2), "전환", f("ccnt"), "순위", v.get("avgRnk"), "그룹입찰", k.get("useGroupBidAmt"))
-            print("   날마다 클릭", [to_num((api.stats(cid, [k["nccKeywordId"]], d, d).get(k["nccKeywordId"]) or {}).get("clkCnt")) for d in ("2026-12-23", "2026-12-24", "2026-12-25")])
-    x = [k["nccKeywordId"] for k in ks if k.get("keyword", "").replace(" ", "").lower() not in ts]
-    print("같은 그룹 다른 키워드 하루 클릭: 전", round(sum(to_num((old.get(i) or {}).get("clkCnt")) for i in x) / 22, 1), "뒤", round(sum(to_num((st.get(i) or {}).get("clkCnt")) for i in x) / 3, 1))
+from concurrent.futures import ThreadPoolExecutor
+F = ("impCnt", "clkCnt", "salesAmt", "ccnt")
+def row(v): return [to_num((v or {}).get(k)) for k in F]
+def day(i): return (today - dt.timedelta(days=i)).isoformat()
+groups = [g["nccAdgroupId"] for k in camps for g in api.adgroups(cid, k)]
+st = {}
+def rd(a):
+    try: return a, api.stats(cid, groups, day(a), day(a))
+    except Exception as e: return a, {}
+with ThreadPoolExecutor(4) as ex:
+    for a, r in ex.map(rd, range(1, 29)): st[a] = r
+top = sorted(groups, key=lambda g: -sum(row(st[a].get(g))[0] for a in st))[:6]
+wd = "월화수목금토일"
+for a in range(28, 0, -1):
+    T = [sum(row(st[a].get(g))[k] for g in groups) for k in range(4)]
+    d = today - dt.timedelta(days=a)
+    print(d.isoformat()[5:], wd[d.weekday()], "노출", int(T[0]), "클릭", int(T[1]), f"{T[1] / max(1, T[0]):.2%}", "전환", T[3], "| 그룹별 노출/클릭", " ".join(f"{int(row(st[a].get(g))[0])}/{int(row(st[a].get(g))[1])}" for g in top))
+new = {}
+for a in dash.actions("2026-12-20"):
+    if str(a.get("customerId")) == str(cid) and a.get("applied") and a["action"] in ("add_ad", "add_ext"): new.setdefault(a["action"], []).append((str(a["itemId"]), a["doneAt"][:10]))
+for n, g in enumerate(top, 1):
+    ads = api.ads(cid, g); A = api.stats(cid, [x["nccAdId"] for x in ads], day(3), day(1)); O = api.stats(cid, [x["nccAdId"] for x in ads], day(24), day(4))
+    mark = "홍보문구" if any(g in i for i, _ in new.get("add_ext", [])) else ""
+    print("그룹", n, mark, [("새" if str(x.get("regTm", ""))[:10] >= "2026-12-22" else "옛", "꺼짐" if x.get("userLock") else "켜짐", x.get("type"), "최근3일", row(A.get(x["nccAdId"]))[:2], "그전21일", row(O.get(x["nccAdId"]))[:2]) for x in ads])
