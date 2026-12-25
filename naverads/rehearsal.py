@@ -103,6 +103,10 @@ def main() -> int:
                 line += " | 자동 등록한 것의 네이버 상태: " + " · ".join(f"{k} " + ", ".join(f"{s} {n}개" for s, n in v.items()) for k, v in g["added"].items())
             x = g.get("expand") or {}
             if x:
+                q = x.get("quota") or {}
+                if q:
+                    line += (f" | 새 키워드 한도(하루 광고비 대비): 줄인 몫 {q.get('saved')}% · 쓴 몫 {q.get('used')}% "
+                             f"(시험 키워드 어림 {q.get('trialEst')}% → 지금 {q.get('trialNow')}%) · 가장 싼 후보 {q.get('cheapest')}%")
                 line += (f" | 오늘 아침 리포트로 새 키워드 등록을 돌리면: 후보 {x.get('candidates')}개 중 {x.get('fits')}개 등록"
                          f" (빈자리 {x.get('room')} · 시험 중 {x.get('live')}{' · 켠 직후' if x.get('warm') else ''})"
                          f" {x.get('stop') or ''} {x.get('why') or ''} {x.get('error') or ''}").rstrip()
