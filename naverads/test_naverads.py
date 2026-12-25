@@ -2925,7 +2925,7 @@ class RedoMonthTest(unittest.TestCase):
 class MonthLinesTest(unittest.TestCase):
     def rep(self, **kw):
         daily = [{"date": f"2026-12-{d:02d}", "cost": 10_000 if d <= 20 else 0} for d in range(1, 32)]
-        return {"month": "2026-12", "mode": "efficiency", "totals": {"cost": 200_000, "clk": 400, "conv": 0, "sales": 0}, "period": {"days": 31}, "daily": daily,
+        return {"month": "2026-12", "mode": "efficiency", "totals": {"cost": 200_000, "clk": 400, "conv": 0, "sales": 0, "profit": 0}, "period": {"days": 31}, "daily": daily,
                 "campaigns": [{"id": "cmp-a001-06-000000000000001", "name": "가게", "cost": 200_000, "clk": 400, "profit": 0}],
                 "items": [{"level": "keyword", "name": "꽃집", "clk": 30, "cost": 9_000}], "prevMonth": {"month": "2026-11", "days": 30, "cost": 240_000, "clk": 600}, **kw}
 
