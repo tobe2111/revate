@@ -94,14 +94,17 @@ def check_client(api: NaverAds, cid: str, now: dt.datetime, profile: dict | None
         hourly = api.stats_breakdown(cid, camps, week_since, week_until, "hh24")
     except NaverAdsError:
         hourly = {}
-    days = 7
+    days = run_days = 7
+    off_today = False
     # 네이버 /stats 시간대 나눔이 비거나 거절되면(12월 실측: 모든 계정) 아침 리포트가 상세 보고서로 만든 평소 값을 씀.
     # 예전엔 여기서 빈 값을 받아 '광고비 급증' · '클릭 0' 경보가 조용히 꺼져 있었음
     if hours_read(hourly) < MIN_HOURS_READ and profile and profile.get("hour") \
             and str(profile.get("until", "")) >= (today - dt.timedelta(days=4)).isoformat():
         hourly, days = profile["hour"], int(profile.get("days") or 14)
+        run_days = int(profile.get("runDays") or days)      # 광고비는 '광고가 나간 날'끼리 비교, 쉬던 광고가 다시 켜진 날은 급증이 아님
+        off_today = today.weekday() in (profile.get("offWeekdays") or [])      # 늘 쉬는 요일의 클릭 0 은 사고가 아님
     by_hour = hours_read(hourly) >= MIN_HOURS_READ
-    avg_cost, _ = typical_until(hourly, hour, days)
+    avg_cost, _ = typical_until(hourly, hour, run_days)
     # 클릭 0 은 성과가 늦게 쌓이는 것을 감안해 '한 시간 전까지'의 평소 클릭과 비교 (밤에 광고를 끄는 곳은 그 시간 평소 클릭이 0이라 자연히 빠짐)
     _, avg_clk = typical_until(hourly, hour - STATS_DELAY_HOURS, days)
     st = api.stats(cid, camps, today.isoformat(), today.isoformat())
@@ -111,12 +114,12 @@ def check_client(api: NaverAds, cid: str, now: dt.datetime, profile: dict | None
     if by_hour and avg_cost > 0 and cost >= SPIKE_MIN and cost >= avg_cost * SPIKE_RATIO:
         out.append({"type": "spike", "level": "높음", "title": f"오늘 {hour}시까지 광고비가 평소의 {cost / avg_cost:.1f}배",
                     "detail": f"오늘 지금까지 {won(cost)} (평소 이 시간까지 {won(avg_cost)}). 입찰가·예산 변경을 확인하세요."})
-    if by_hour and avg_clk >= STOP_MIN_CLICKS and clk == 0:
+    if by_hour and not off_today and avg_clk >= STOP_MIN_CLICKS and clk == 0:
         out.append({"type": "stopped", "level": "높음", "title": f"오늘 {hour}시까지 클릭 0",
                     "detail": f"평소 {hour - STATS_DELAY_HOURS}시까지 클릭이 {round(avg_clk)}번 나는데 오늘은 없습니다. "
                               "비즈머니 소진·검수 보류·캠페인 중지를 확인하세요."})
     biz = api.bizmoney(cid)
-    full_day = sum(to_num(v.get("salesAmt")) for v in hourly.values()) / 7
+    full_day = sum(to_num(v.get("salesAmt")) for v in hourly.values()) / run_days      # 예전엔 14일 합도 7로 나눠 잔액 경보가 두 배 일찍 울림
     if biz is not None and full_day > 0 and biz < full_day * 0.5:
         out.append({"type": "balance", "level": "높음", "title": f"비즈머니 {won(biz)}, 오늘 안에 바닥날 수 있음",
                     "detail": f"평소 하루 광고비 {won(full_day)}의 절반도 안 남았습니다. 바로 충전이 필요합니다."})
