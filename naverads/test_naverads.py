@@ -529,6 +529,22 @@ class AlertTest(unittest.TestCase):
         self.assertIn("최근 3일 전환 0건", titles)
         self.assertEqual(find_alerts(daily, has_conversion=False), [])   # 전환 추적 없는 계정은 안 봄
 
+    def test_low_balance_counts_only_running_days(self):
+        """주말에 쉬는 계정: 7일 평균이 아니라 광고가 나간 날 기준으로 며칠 남았는지."""
+        daily = [self.day(c) for c in (345000, 345000, 345000, 0, 0, 345000, 345000, 345000)]
+        a = [x for x in find_alerts(daily, has_conversion=True, bizmoney=207663) if x.get("type") == "balance"][0]
+        self.assertEqual((a["avgCost"], a["daysLeft"]), (345000, 0.6))
+        self.assertIn("0.6일치", a["title"])
+
+    def test_place_shops_get_only_their_own_region(self):
+        from regions import local_only, own_regions
+        mine = ["신정호맛집", "아산맛집", "아산파스타", "아산스테이크", "신정호파스타", "sm123012"]
+        sug = [{"keyword": k} for k in ("식당", "성수맛집", "해운대맛집", "서울역맛집", "아산레스토랑", "아산 데이트")]
+        self.assertEqual([s["keyword"] for s in local_only(sug, mine)], ["아산레스토랑", "아산 데이트"])
+        self.assertEqual(own_regions(["부평속눈썹", "부평역속눈썹", "부평 디어래쉬"]), {"부평"})
+        self.assertEqual(own_regions(["아산맛집"] * 10 + ["천안맛집"]), {"아산"})      # 어쩌다 하나 섞인 지역은 빼고
+        self.assertEqual(local_only(sug, ["속눈썹펌"]), [])                          # 지역을 모르면 권하지 않음
+
     def test_low_balance(self):
         daily = [self.day(10000)] * 8
         a = find_alerts(daily, has_conversion=True, bizmoney=5000)
