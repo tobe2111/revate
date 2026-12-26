@@ -687,7 +687,8 @@ def _extras(api, cid, s, result, daily, camp_name, group_names, product_items, t
                                        f"검색수를 확인한 것만 골랐습니다. 예) {', '.join(k['term'] + f'(월 {k['monthly']:,}회)' for k in ai_kw[:3])}"})
     if out.get("positiveKeywords"):
         soft("새 키워드 시작 입찰가", lambda: start_bids(api, cid, out["positiveKeywords"]))
-    p3 = soft("3위 예상 입찰가", lambda: pos3_bids(api, cid, result["items"]))
+    # 시험 키워드는 확장 운영 업체에만 있으므로 그 업체만 조회 (판정에는 안 쓰는 값)
+    p3 = soft("3위 예상 입찰가", lambda: pos3_bids(api, cid, result["items"])) if use_ai and creative_ai else None
     if p3:
         out["pos3Bids"] = p3
     if neg:
