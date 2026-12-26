@@ -59,6 +59,19 @@ def dry_spell(settled: list[dict]) -> tuple[int, float]:
     return n, conv / clk * sum(d.get("clk") or 0 for d in gap)
 
 
+def tracking_note(tracking: dict, daily: list[dict]) -> str:
+    """전환이 잡히던 계정에서 사흘 넘게 0건이면 '정상' 대신 마지막으로 잡힌 날과 코드가 페이지에 있는지를 말함.
+    예전엔 28일 안에 한 건만 있어도 '전환 추적이 동작하고 있습니다'라고만 나와, 끊긴 뒤에도 정상으로 보였음 (12-26 한 고객)."""
+    hit = next((i for i in range(len(daily) - 1, -1, -1) if daily[i].get("conv") or daily[i].get("sales")), None)
+    if tracking.get("status") != "ok" or hit is None or len(daily) - 1 - hit < DRY_DAYS:
+        return ""
+    pages = [p for p in tracking.get("pages") or [] if not p.get("platform") and 0 < (p.get("status") or (200 if p.get("smartstore") else 0)) < 400]
+    code = ("" if not pages else "추적 코드는 확인한 페이지에 그대로 있습니다. 실제 주문이 있었다면 주문 완료 페이지의 전환 스크립트를 확인해 주세요." if all(p.get("wcs") for p in pages)
+            else "추적 코드가 보이지 않는 페이지가 있습니다. 실제 주문이 있었다면 추적이 빠졌을 수 있습니다.")
+    y, m, d = daily[hit]["date"].split("-")
+    return f"마지막으로 전환이 잡힌 날은 {int(m)}월 {int(d)}일이고, 그 뒤 {len(daily) - 1 - hit}일은 0건입니다 (최근 이틀은 늦게 잡힐 수 있음). {code}".strip()
+
+
 def stop_cause(bizmoney: float | None, day_cost: float, ad_kinds: dict[str, int] | None, cpc: float = 0) -> tuple[str, str]:
     """(까닭 이름, 사장님이 할 일). 확실히 아는 것만 단정하고, 모르면 볼 곳을 순서대로 알려 줌."""
     if balance_out(bizmoney, day_cost):

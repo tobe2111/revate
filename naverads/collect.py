@@ -5,7 +5,7 @@ from __future__ import annotations
 import datetime as dt
 import json
 
-from alerts import find_alerts
+from alerts import find_alerts, tracking_note
 from ai import (classify_search_terms, explain_alert, extension_ideas, suggest_ad_copy,
                 suggest_keywords)
 from analyze import (TARGET_CPC_SHARE, Item, bid_in_range, Settings, analyze, evaluate, has_conversion_data, judge_efficiency, margin_guess, margin_proof, now_lines, rule_summary, set_verdict, shrink_and_judge,
@@ -1642,6 +1642,9 @@ def build_report(api: NaverAds, client: dict, s: Settings, today: dt.date, *,
             shown = {k for k in ad_kinds if "[" not in k}
             if not tracking.get("pages") and shown and shown <= PLACE_AD_TYPES:
                 tracking = place_only()
+            tn = tracking_note(tracking, daily)
+            if tn:
+                tracking["summary"] = tn + (" " + tracking["summary"].split("동작하고 있습니다.", 1)[-1].strip()).rstrip()
         except Exception as e:  # noqa: BLE001
             diagnostics.append(f"전환 추적 점검 실패: {type(e).__name__}")
         extra = _extras(api, cid, s, result, daily, camp_name, group_names, product_items, text_ads,

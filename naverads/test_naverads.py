@@ -536,6 +536,19 @@ class AlertTest(unittest.TestCase):
         gap = [{**self.day(10000, conv=0, sales=0), "clk": 10}] * 4
         self.assertEqual(find_alerts(rare * 3 + gap, has_conversion=True), [])                    # 일주일에 한 건 팔리는 곳의 나흘 0건
 
+    def test_tracking_note(self):
+        from alerts import tracking_note
+        day = lambda n, conv: {"date": f"2026-11-{n:02d}", "conv": conv, "sales": 0}
+        ok = {"status": "ok", "pages": [{"status": 200, "wcs": True}]}
+        d = [day(1, 1), day(2, 0), day(3, 0)]
+        self.assertEqual(tracking_note(ok, d), "")                                     # 이틀은 늦게 잡히는 것일 수 있음
+        got = tracking_note(ok, d + [day(4, 0)])
+        self.assertIn("11월 1일이고, 그 뒤 3일은 0건", got); self.assertIn("그대로 있습니다", got)
+        self.assertIn("보이지 않는 페이지", tracking_note({"status": "ok", "pages": [{"status": 200, "wcs": False}]}, d + [day(4, 0)]))
+        self.assertNotIn("코드", tracking_note({"status": "ok", "pages": [{"status": 0, "wcs": False}]}, d + [day(4, 0)]))      # 못 연 페이지로는 단정 안 함
+        self.assertEqual(tracking_note({"status": "missing"}, d + [day(4, 0)]), "")
+        self.assertEqual(tracking_note(ok, [day(n, 0) for n in range(1, 9)]), "")
+
     @staticmethod
     def detail(gid, imp, clk, media="111", dev="M", rank=2):
         return ["d", "1", "cmp", gid, "k", "ad", "bc", "10", "01", media, dev, str(imp), str(clk), "0", str(imp * rank)]
