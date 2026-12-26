@@ -536,6 +536,24 @@ class AlertTest(unittest.TestCase):
         gap = [{**self.day(10000, conv=0, sales=0), "clk": 10}] * 4
         self.assertEqual(find_alerts(rare * 3 + gap, has_conversion=True), [])                    # 일주일에 한 건 팔리는 곳의 나흘 0건
 
+    def test_pos3_bids(self):
+        from types import SimpleNamespace as N
+        from collect import pos3_bids
+
+        def it(i, **k):
+            return N(**{"id": i, "level": "keyword", "bid": 1000, "cost": 500, "rank": 1.3, "conv": 0, "sales": 0, **k})
+
+        class Api:
+            asked = None
+
+            def position_bids(self, cid, targets):
+                Api.asked = targets
+                return {"nkw-a": 400.0, "nkw-b": 1500.0}
+        items = [it("nkw-a"), it("nkw-b"), it("nkw-c", rank=3.0), it("nkw-d", conv=1), it("nkw-e", cost=0), it("grp-1", level="adgroup"), it("nkw-f", rank=0)]
+        self.assertEqual(pos3_bids(Api(), "1", items), {"nkw-a": 400})
+        self.assertEqual(Api.asked, {"nkw-a": 3, "nkw-b": 3})
+        self.assertEqual(pos3_bids(Api(), "1", []), {})
+
     def test_start_bids(self):
         from collect import start_bids
         asked = {}
