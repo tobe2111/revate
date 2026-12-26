@@ -5180,6 +5180,22 @@ class BrandGuardTest(unittest.TestCase):
 
 
 class BudgetWordingTest(unittest.TestCase):
+    def test_untracked_account_campaigns_are_never_stop(self):
+        """매출을 세지 못하는 계정: 매출 0원을 손해로 보고 캠페인을 '중단 검토'라 하지 않음 (자동 운영이 예산을 줄이는 근거가 됨)."""
+        class NoConv(FakeAPI):
+            def stats(self, *a, **k):
+                return {i: {**v, "ccnt": 0, "convAmt": 0} for i, v in super().stats(*a, **k).items()}
+        rep = build_report(NoConv(), {"id": "1", "name": "샵"}, Settings(), dt.date(2026, 11, 30))
+        self.assertEqual(rep["mode"], "efficiency")
+        self.assertTrue(rep["campaigns"])
+        self.assertEqual({c["verdict"] for c in rep["campaigns"]}, {"판단 보류"})
+
+    def test_month_first_line_in_plain_words(self):
+        from monthly import month_lines
+        rep = {"mode": "profit", "month": "2026-11", "totals": {"cost": 100000, "clk": 50, "sales": 270000}, "daily": []}
+        out = month_lines(rep, ["광고비 100,000원, 네이버 표시 전환매출 270,000원 (ROAS 270%).", "다음"])
+        self.assertEqual(out, ["11월에 광고비 100,000원으로 매출 270,000원이 잡혔습니다 (광고비의 2.7배).", "다음"])
+
     def test_efficiency_account_never_talks_about_profit(self):
         from optimize import budget_exhaustion
         camps = [{"nccCampaignId": "c1", "name": "캠", "useDailyBudget": True, "dailyBudget": 10000}]

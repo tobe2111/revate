@@ -419,8 +419,7 @@ def budget_exhaustion(campaigns: list[dict], hourly: dict[str, dict[str, dict]],
         if spent >= budget * 0.9 and last < BUDGET_STOP_HOUR:
             v = camp_verdict.get(cid, "")
             if mode == "efficiency":      # 이익을 모름, 이익 · 손해를 말하지 않고 클릭 효율로
-                rec = ("클릭 효율이 괜찮은 캠페인이라 예산을 조금 늘리거나 아래 시간대 배분으로 저녁까지 돌리세요." if v in ("증액", "유지")
-                       else "비싼 클릭이 많은 캠페인이라 예산을 늘리기보다 입찰가 · 제외 키워드부터 정리하세요.")
+                rec = "매출을 세지 않아 광고비를 더 써도 남는지 알 수 없습니다. 예산을 늘리기보다 입찰가를 조금 낮추고 엉뚱한 검색어를 빼면 같은 돈으로 더 늦게까지 나갑니다."
             elif mode == "leads":
                 rec = ("문의가 계정 평균 단가 안에서 나는 캠페인이라 하루 예산을 늘리는 것을 추천합니다." if v in ("증액", "유지")
                        else "문의에 비해 광고비가 많이 드는 캠페인이라 예산을 늘리기보다 키워드부터 정리하세요.")

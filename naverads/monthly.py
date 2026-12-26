@@ -54,7 +54,10 @@ def month_lines(rep: dict, lines: list[str], tracking: dict | None = None) -> li
     run, rested = _run_line(rep)
     mid = [x for x in (run, _compare_line(rep, rested)) if x]
     if rep.get("mode") != "efficiency" or eff_tracked(rep):
-        return [*lines[:1], *mid, *lines[1:]]
+        head = lines[:1]
+        if rep.get("mode") == "profit" and head and head[0].startswith("광고비 ") and "네이버 표시" in head[0] and t.get("sales") and t.get("cost"):
+            head = [f"{m}월에 광고비 {won(t['cost'])}으로 매출 {won(t['sales'])}이 잡혔습니다 (광고비의 {t['sales'] / t['cost']:.1f}배)."]
+        return [*head, *mid, *lines[1:]]
     clk = t.get("clk") or 0
     out = [f"{m}월에 광고비 {won(t['cost'])}으로 손님이 {clk:,}번 들어왔습니다" + (f" (클릭 1번에 {won(t['cost'] / clk)})." if clk else "."),
            *off_keyword_line(rep), *mid]
