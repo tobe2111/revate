@@ -8,7 +8,7 @@ id 는 날마다 같은 제안이면 같게 만들어, 홈페이지가 '며칠�
 """
 from __future__ import annotations
 
-from alerts import left_label
+from alerts import LOW_BALANCE_DAYS, left_label
 
 SEARCH_TERM_DAYS = 7      # 검색어 보고서 기간 (collect.SEARCH_TERM_DAYS 와 같게)
 NEW_KW_MAX = 0.3          # 새 키워드는 적은 돈으로 시험하므로, 지금 클릭의 30% 넘게 늘어난다고 말하지 않음 (한 고객: 월 670번인 계정에 '4,059번 더')
@@ -18,6 +18,7 @@ DOWN_KEEP = 0.6           # 입찰가를 낮추면 광고비가 그 비율만큼
 SEG_SHARE = 0.08          # 광고비의 8% 이상 쓰는 구간만
 SEG_CPC = 1.3             # 평균보다 클릭당 비용이 30% 이상 비싼 구간
 PLAN_MAX = 15
+EXP_WEIGHT = 1600        # 확장 검색 할 일의 무게: 광고비의 4분의 3쯤이면 세팅(영향 3 = 900점) 위로
 BRAND_TOP = 1.5           # optimize.BRAND_TOP 와 같게
 
 NAVER = "네이버 광고시스템 → "
@@ -197,7 +198,8 @@ def build_plan(report: dict) -> list[dict]:
         add("exp:" + _sig(t["term"] for t in ex.get("terms") or []), "neg" if ex.get("wasteCost") else "add", ex["title"], ex["detail"],
             NAVER + ("광고그룹 → 기본 설정 → '확장 검색' · 'AI 확장', 먼저 제외 키워드로 막아 보고, 그래도 새면 끕니다" if ex.get("wasteCost")
                      else "광고그룹 → 키워드 추가에서 우리 손님이 찾을 말만 골라 등록"),
-            "보통")      # 막을 말의 돈은 '제외 키워드' 할 일에서 이미 셈, 여기서 절약액을 또 말하지 않음
+            "보통",      # 막을 말의 돈은 '제외 키워드' 할 일에서 이미 셈, 여기서 절약액을 또 말하지 않음
+            extra={"weigh": min(1.0, (ex.get("cost") or 0) / SEARCH_TERM_DAYS / max(1, (tot.get("cost") or 0) / days))})
     for r in (report.get("reach") or [])[:5]:
         if any(o["id"] == f"up:{r['id']}" for o in out):
             continue                       # 이미 '올리기'로 나온 키워드는 겹치지 않게
@@ -278,11 +280,11 @@ def build_plan(report: dict) -> list[dict]:
 
     # 0) 비즈머니가 곧 바닥남, 광고가 멈추면 다른 할 일이 다 소용없으므로 맨 위
     bal = next((a for a in report.get("alerts") or [] if a.get("type") == "balance"), None)
-    if bal and (bal.get("daysLeft") or 0) < 2:
+    if bal and (bal.get("daysLeft") or 0) < LOW_BALANCE_DAYS:      # 경고는 뜨는데 할 일에는 없던 틈 (2~3일치)
         d, gone = bal.get("daysLeft") or 0, bal.get("stoppedDays") or 0
-        add("money:bizmoney", "money", f"비즈머니 충전, 잔액 {_won(bal.get('bizmoney') or 0)}" + ("" if gone else f", {left_label(d)}"),
+        add("money:bizmoney", "money", f"비즈머니 충전, 잔액 {_won(bal.get('bizmoney') or 0)}" + ("" if gone or d < 0.1 else f", {left_label(d)}"),
             f"충전금이 바닥나 광고가 {gone}일째 나가지 않고 있습니다 (평소 하루 광고비 {_won(bal.get('avgCost') or 0)})" if gone else
-            f"하루 평균 광고비 {_won(bal.get('avgCost') or 0)}, " + ("광고가 이미 멈췄거나 곧 멈춥니다" if d < 0.1 else "오늘 안에 광고가 멈출 수 있습니다" if d < 1 else "내일쯤 광고가 멈출 수 있습니다"),
+            f"하루 평균 광고비 {_won(bal.get('avgCost') or 0)}, " + ("광고가 이미 멈췄거나 곧 멈춥니다" if d < 0.1 else "오늘 안에 광고가 멈출 수 있습니다" if d < 1 else "내일쯤 광고가 멈출 수 있습니다" if d < 2 else f"{int(d)}~{int(d) + 1}일 안에 광고가 멈출 수 있습니다"),
             "manual", "높음", extra={"urgent": True, "where": "네이버 광고시스템 오른쪽 위 '비즈머니'",
                                      "steps": "비즈머니 → 충전하기. '자동 충전'을 켜 두면 잔액이 떨어질 때마다 알아서 채워져 다시 멈추지 않습니다."})
 
@@ -320,6 +322,7 @@ def build_plan(report: dict) -> list[dict]:
         v = o["gainDay"] + o["saveDay"] + (o["clicksDay"] + o.pop("nowDay", 0)) * acct_cpc * 0.5
         if o.pop("urgent", False):
             return 1e12
+        v += o.pop("weigh", 0) * EXP_WEIGHT      # 계정 광고비의 큰 몫이 등록 안 한 말로 나가면 작은 세팅보다 먼저 (예전엔 늘 0점이라 맨 아래)
         if o["kind"] == "setup":                # 돈으로 못 재는 세팅, 전환 추적처럼 영향이 아주 큰 것(5)만 맨 위로
             v += 1e6 if o.get("impact", 2) >= 5 else o.get("impact", 2) * 300
         return v * {"높음": 1.0, "보통": 0.8, "낮음": 0.5}[o["confidence"]]

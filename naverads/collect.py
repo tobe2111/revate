@@ -803,7 +803,8 @@ def _extras(api, cid, s, result, daily, camp_name, group_names, product_items, t
         out["extEffect"] = eff
     shapes = soft("설정 모양 확인", lambda: shape_probe(api, cid, result["items"])) or []
     diagnostics.extend(shapes)
-    struct += soft("업체명 키워드 점검", lambda: brand_audit(list(result["items"]) + list(silent or []), brand)) or []
+    struct += soft("업체명 키워드 점검", lambda: brand_audit(list(result["items"]) + list(silent or []), brand,
+                                                               " ".join([*camp_name.values(), *(a.get("adgroup") or "" for a in text_ads), *(str(a.get(k) or "") for a in text_ads for k in ("headline", "description"))]))) or []
     struct = review_audit(blocked or []) + unlinked_audit(unlinked or []) + struct      # 노출 자체가 안 되는 문제가 가장 급함
     struct += silent_audit(silent or [])
     struct += competition_alert(result["items"])
@@ -1018,7 +1019,7 @@ def expansion_audit(terms: list[dict], items, exp_groups: set[str], group_names:
         f"많이 들어온 말 예) {', '.join(good)}. 우리 손님이 찾을 말이면 키워드로 등록해 입찰가를 따로 정하세요. " if good else "")
     return {"share": round(share, 3), "cost": round(agg["out"][2]), "wasteCost": round(sum(v[0] for _, v in waste)), "groups": len(groups),
             "terms": [{"term": k, "cost": round(v[0]), "clk": round(v[1])} for k, v in top],
-            "title": f"확장 검색으로 등록 안 한 검색어에 광고비 {share:.0%}",
+            "title": f"확장 검색을 켠 광고그룹에서 광고비의 {share:.0%}가 등록 안 한 검색어로 나감",      # 계정 전체의 비율이 아님
             "detail": f"확장 검색 · AI 확장이 켜진 광고그룹({', '.join(names)}{' 등' if len(groups) > 3 else ''})에서 등록하지 않은 검색어로 "
                       f"{won(agg['out'][2])}이 나갔습니다" + (f", {', '.join(worse)}" if worse else "") + ". "
                       + todo + ("엉뚱한 말은 제외 키워드로 막고, 그래도 계속 들어오면 광고그룹 설정에서 확장 검색을 끄는 것을 검토하세요."

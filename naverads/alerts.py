@@ -154,7 +154,7 @@ def find_alerts(daily: list[dict], *, has_conversion: bool, bizmoney: float | No
 
     # 4) 비즈머니 잔액 부족
     if not stopped and not out_now and bizmoney is not None and run_cost > 0 and bizmoney < run_cost * LOW_BALANCE_DAYS:
-        days = bizmoney / run_cost
+        days = round(bizmoney / run_cost, 2)      # 경고와 할 일이 같은 숫자를 말하게
         alerts.append({
             "level": "높음" if days < 1 else "주의",
             "title": f"충전금(비즈머니)이 바닥남, 잔액 {won(bizmoney)}" if days < 0.1 else f"비즈머니 잔액 {won(bizmoney)} ({left_label(days)})",

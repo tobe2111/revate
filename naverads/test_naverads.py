@@ -3012,6 +3012,24 @@ class NaverAuditTest(unittest.TestCase):
         self.assertIn("한 종류뿐인 광고그룹 1개", titles)
         self.assertNotIn("g-tiny", api.calls)                       # 광고비 적은 그룹은 확인 안 함
 
+    def test_big_money_first(self):
+        """2~3일치 남은 충전금은 할 일 맨 위, 광고비 대부분이 새는 확장 검색은 작은 세팅보다 위 (12-26 실제 고객)."""
+        from plan import build_plan
+        from optimize import brand_audit
+        setup = {"items": [{"area": "광고 문구", "status": "todo", "title": "문구 하나뿐", "impact": 3}, {"area": "전환 추적", "status": "todo", "title": "추적 없음", "impact": 5}]}
+        def plan(cost, **kw):
+            return build_plan({"period": {"days": 28}, "totals": {"cost": 280000, "clk": 700}, "setupPlan": setup,
+                               "expansion": {"title": "확장 검색", "detail": "", "cost": cost, "terms": [{"term": "a"}]}, **kw})
+        order = lambda c: [o["id"].split(":")[0] + o["title"][-3:] for o in plan(c)]
+        self.assertLess(next(i for i, x in enumerate(order(56000)) if x.startswith("exp")), next(i for i, x in enumerate(order(56000)) if x.endswith("하나뿐")))
+        self.assertGreater(next(i for i, x in enumerate(order(5000)) if x.startswith("exp")), next(i for i, x in enumerate(order(5000)) if x.endswith("하나뿐")))
+        self.assertTrue(all("weigh" not in o for o in plan(56000)))
+        p = plan(56000, alerts=[{"type": "balance", "daysLeft": 2.6, "bizmoney": 57000, "avgCost": 22000}])
+        self.assertEqual(p[0]["id"], "money:bizmoney"); self.assertIn("2~3일 안에", p[0]["why"])
+        kws = [Item(id="1", name="책 인쇄", level="keyword")]
+        self.assertIn("상호가 다르면", brand_audit(kws, "가나상사", "다라인쇄 캠페인 명함 잘하는 곳")[0]["detail"])
+        self.assertNotIn("상호가 다르면", brand_audit(kws, "가나상사", "가나 상사 파워링크")[0]["detail"])
+
     def test_brand_audit(self):
         from optimize import brand_audit
         kws = [Item(id="1", name="원목 침대", level="keyword"), Item(id="2", name="매트리스", level="keyword")]
@@ -4930,7 +4948,7 @@ class ExpansionAuditTest(unittest.TestCase):
                  {"adgroup": "grp-2", "term": "엉뚱", "imp": 999, "clk": 9, "cost": 99999}]       # 확장 검색 꺼진 그룹은 안 셈
         ex = expansion_audit(terms, items, {"grp-1"}, {"grp-1": ("c", "피부")}, Settings(vat=False))
         self.assertEqual(ex["cost"], 29000)
-        self.assertIn("확장 검색으로 등록 안 한 검색어에 광고비 54%", ex["title"])
+        self.assertIn("광고비의 54%가 등록 안 한 검색어로 나감", ex["title"])
         self.assertIn("클릭률", ex["detail"])
         self.assertEqual(ex["terms"][0]["term"], "피부과 알바")
 
