@@ -1334,6 +1334,17 @@ class OptimizeTest(unittest.TestCase):
         self.assertIn("네이버 검수에서 막혀", titles)
         self.assertIn("상품 연결이 끊겨", titles)
         self.assertEqual(rep["setupPlan"]["items"][0]["area"], "광고 심사")
+        self.assertTrue(rep["offAds"]["review"]["items"] and rep["offAds"]["unlinked"]["items"])      # 고칠 수 있게 전체 목록도
+
+    def test_off_ads_full_list(self):
+        from optimize import off_ads, review_audit
+        goods = [{"kind": "product", "name": f"나무 의자  {i}번 아주 긴 이름의 거실용 상품", "adgroup": "g"} for i in range(23)]
+        out = off_ads(goods + [{"kind": "ad", "name": "nad-1", "adgroup": "소파"}] * 2, ["책상", "책상"])
+        self.assertEqual((out["review"]["total"], len(out["review"]["items"])), (25, 24))
+        self.assertEqual(out["review"]["items"][-1], {"kind": "ad", "name": "", "adgroup": "소파", "n": 2})      # 문구는 번호 대신 광고그룹
+        self.assertEqual(out["unlinked"], {"total": 2, "items": [{"kind": "product", "name": "책상", "n": 2}]})
+        self.assertEqual(off_ads([], []), {})
+        self.assertIn("나무 의자 0번 아주 긴 이름의 거실…", review_audit(goods)[0]["detail"])      # 잘린 이름은 잘렸다고 보이게
 
     def test_words_fit_the_customer(self):
         from analyze import rule_summary

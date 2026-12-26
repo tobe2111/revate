@@ -1156,6 +1156,32 @@ def review_block(obj: dict) -> str:
     return "검수 보류" if any(w in s for w in ("REJECT", "AD_DISAPPROVED", "KEYWORD_DISAPPROVED", "AD_EXTENSION_DISAPPROVED")) else ""
 
 
+OFF_LIST_MAX = 100        # 목록이 아주 긴 계정에서도 리포트가 무거워지지 않게
+
+
+def _short(names: list[str], n: int, size: int = 20) -> str:
+    """같은 이름은 한 번만, 긴 이름은 잘랐다는 표시(…)를 붙여 보기로."""
+    clean = dict.fromkeys(" ".join(str(x).split()) for x in names)
+    return ", ".join(x if len(x) <= size else x[:size].rstrip(" ,") + "…" for x in [c for c in clean if c][:n])
+
+
+def off_ads(blocked: list[dict], unlinked: list[str]) -> dict:
+    """나가지 않는 광고 전체 목록 (제안 글에는 보기 몇 개만 있어, 고객이 하나씩 찾아 고칠 수 없었음)."""
+    out: dict = {}
+    for key, rows in (("review", [{"kind": b["kind"], "name": "" if b["kind"] == "ad" else b["name"], "adgroup": b["adgroup"]} for b in blocked]),
+                      ("unlinked", [{"kind": "product", "name": n} for n in unlinked])):
+        seen: dict = {}
+        for r in rows:
+            k = (r["kind"], r["name"], r.get("adgroup", ""))
+            if k in seen:
+                seen[k]["n"] = seen[k].get("n", 1) + 1
+            else:
+                seen[k] = dict(r)
+        if rows:
+            out[key] = {"total": len(rows), "items": list(seen.values())[:OFF_LIST_MAX]}
+    return out
+
+
 def review_audit(blocked: list[dict]) -> list[dict]:
     """검수 보류로 광고가 안 나가는 키워드·소재. 광고비가 0이라 다른 점검에는 안 잡히는 사각지대."""
     if not blocked:
@@ -1165,7 +1191,7 @@ def review_audit(blocked: list[dict]) -> list[dict]:
     goods = [b for b in blocked if b["kind"] == "product"]
     parts = []
     if goods:
-        parts.append(f"쇼핑 상품 {len(goods)}개 (예: {', '.join(b['name'][:20] for b in goods[:3])})")
+        parts.append(f"쇼핑 상품 {len(goods)}개 (예: {_short([b['name'] for b in goods], 3)})")
     if kws:
         parts.append(f"키워드 {len(kws)}개 (예: {', '.join(b['name'] for b in kws[:5])})")
     if ads:
@@ -1180,7 +1206,7 @@ def unlinked_audit(goods: list[str]) -> list[dict]:
     if not goods:
         return []
     return [{"type": "structure", "title": f"품절이거나 상품 연결이 끊겨 쉬는 쇼핑 광고 {len(goods)}개",
-             "detail": f"예) {', '.join(g[:20] for g in goods[:3])}. 네이버 쇼핑에서 품절이거나 상품 정보 연결이 끊기면 광고가 나가지 않습니다. "
+             "detail": f"예) {_short(goods, 3)}. 네이버 쇼핑에서 품절이거나 상품 정보 연결이 끊기면 광고가 나가지 않습니다. "
                        "다시 팔 상품이면 재고와 상품 상태를 확인하고, 안 팔 상품이면 광고를 꺼서 정리하세요."}]
 
 

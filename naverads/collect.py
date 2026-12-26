@@ -16,7 +16,7 @@ from conversions import BASIS_NAMES, aggregate, parse_rows as parse_conv, trustw
 from conversions import apply as apply_conv
 from naver_api import NaverAds, NaverAdsError, to_num
 from optimize import TOP_RANK  # noqa: E402
-from optimize import (quality_grade, score10, competition_alert, silent_audit, review_audit, unlinked_audit, review_block, extension_audit, brand_audit, structure_audit, ab_tests, assign_experiment, backtest, budget_exhaustion, fetch_periods, sim_tune, low_quality, optimize_bids,
+from optimize import (quality_grade, score10, competition_alert, silent_audit, review_audit, unlinked_audit, off_ads, review_block, extension_audit, brand_audit, structure_audit, ab_tests, assign_experiment, backtest, budget_exhaustion, fetch_periods, sim_tune, low_quality, optimize_bids,
                       positive_candidates, brand_name)
 from tracking import assess, place_only
 from regions import local_only
@@ -1653,6 +1653,9 @@ def build_report(api: NaverAds, client: dict, s: Settings, today: dt.date, *,
                         brand=brand_name(client.get("name", "")), blocked=blocked, silent=silent, exp_groups=exp_groups,
                         creative_ai=creative_ai, place_groups=place_groups, unlinked=unlinked,
                         site=" / ".join(dict.fromkeys(p["title"] for p in tracking.get("pages") or [] if p.get("title")))[:200])
+        off = off_ads(blocked, unlinked)
+        if off:
+            extra["offAds"] = off
         extra["adKinds"] = " · ".join(f"{k} {n}개" for k, n in sorted(ad_kinds.items(), key=lambda x: -x[1])) or "없음"
         if ad_shape:       # 문구 분석이 못 읽는 소재가 있음 (칸 이름만)
             extra["adShape"] = " / ".join(f"{k}: {v}" for k, v in ad_shape.items())[:3000]
