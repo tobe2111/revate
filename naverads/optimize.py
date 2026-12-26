@@ -234,12 +234,13 @@ def efficiency_bids(api, cid: str, items: list[Item], s: Settings, diagnostics: 
         it.suggested_bid = best["bid"]
         it.extra["optimized"] = True
         pc = lambda a, b: round(abs(a - b) / b * 100) if b else 0
-        it.note = (f"가성비 지점: 더 높으면 클릭 1번 더 받는 데 평균({won(avg)})의 {KNEE:g}배 넘게 듦, "
-                   f"네이버 추정으로 광고비 약 {pc(best['cost'], cur['cost'])}% 줄고 클릭은 {pc(best['clicks'], cur['clicks'])}% 줄어듦"
+        it.note = (f"지금 입찰가에서는 클릭을 1번 더 받는 데 평균({won(avg)})의 {KNEE:g}배 넘게 듭니다. "
+                   f"낮추면 광고비는 약 {pc(best['cost'], cur['cost'])}% 줄고 클릭은 "
+                   + (f"약 {pc(best['clicks'], cur['clicks'])}% 줄어듭니다 (네이버 추정)" if pc(best['clicks'], cur['clicks']) >= 1 else "거의 그대로입니다 (네이버 추정)")
                    if not up else
-                   f"가성비 지점: 올려서 늘어나는 클릭이 평균({won(avg)})보다 싸게 들어옴, "
-                   f"네이버 추정으로 클릭 약 {pc(best['clicks'], cur['clicks'])}% 늘고 광고비 {pc(best['cost'], cur['cost'])}% 늘어남") \
-            + f" · {why} 효율로만 판단"
+                   f"올리면 늘어나는 클릭이 평균({won(avg)})보다 쌉니다. "
+                   f"클릭은 약 {pc(best['clicks'], cur['clicks'])}%, 광고비는 약 {pc(best['cost'], cur['cost'])}% 늘어납니다 (네이버 추정)") \
+            + f" · {why} 클릭 값과 클릭률로만 판단"
         n += 1
     if cands and not n:
         diagnostics.append("가성비 입찰가: 네이버 예상치로 바꿀 만한 키워드 없음")

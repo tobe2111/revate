@@ -210,7 +210,7 @@ def base_note(item: Item, s: Settings) -> str:
         if item.verdict == "감액" and item.rank <= 2:
             notes.append(f"평균 {item.rank:.1f}위 → 3~5위로 낮춰도 됨")
     if item.verdict not in ("판단 보류",) and item.clk < s.min_clicks:
-        notes.append("표본 적음")
+        notes.append("클릭이 아직 적어 참고만")
     return " · ".join(notes)
 
 
@@ -463,7 +463,7 @@ def judge_efficiency(items: list[Item], s: Settings) -> None:
                 pooled_down |= {id(x) for x in xs}
     fit = ctr_curve(items) if EFF_CTR_RANKADJ else None
     mark_sold(items, s)
-    why = eff_note(items) + " 효율로만 판단"
+    why = eff_note(items) + " 클릭 값과 클릭률로만 판단"
     for it in items:
         avg_cpc, avg_ctr = base.get(it.adgroup_id, (acct_cpc, acct_ctr))
         jc, ji, jk = J[id(it)]
@@ -482,7 +482,7 @@ def judge_efficiency(items: list[Item], s: Settings) -> None:
             notes.append(f"클릭 {jc:.0f}번뿐이지만 클릭당 {round(cpc):,}원 (평균 {round(avg_cpc):,}원)인데 클릭률은 평균보다 낮음")
         elif id(it) in pooled_down:
             it.verdict = "감액"
-            notes.append("클릭이 적은 같은 광고그룹 키워드들을 묶어 보면 비싸게 사는데 덜 눌림")
+            notes.append("하나씩은 클릭이 적어, 같은 광고그룹의 비슷한 키워드와 묶어 보니 클릭 값은 비싼데 덜 눌림")
         elif it.cost <= 0 or jc < min_clk:
             it.verdict = "판단 보류"
         elif avg_cpc and cpc > avg_cpc * EFF_DOWN_CPC and ctr < avg_ctr:
@@ -954,7 +954,7 @@ def apply_intent(items: list[Item], scores: dict[str, int], s: Settings) -> dict
     clk = sum(it.clk for it in kw)
     avg_cpc = total / clk if clk else 0
     low_cost = 0.0
-    why = eff_note(items) + " 효율 · 의도로 판단"
+    why = eff_note(items) + " 클릭 값과 검색 의도로 판단"
     for it in kw:
         sc = scores.get(it.name)
         if sc is None:
@@ -970,7 +970,7 @@ def apply_intent(items: list[Item], scores: dict[str, int], s: Settings) -> dict
         if INTENT_LOW_MIN_CLICKS and it.verdict == "판단 보류" and it.clk >= INTENT_LOW_MIN_CLICKS:
             low_ok = True
         if low_ok and sc < INTENT_LOW and it.cost > 0 and avg_cpc and cpc >= avg_cpc * 0.8:
-            set_verdict(it, "감액", s, f"검색 의도가 약함 (AI 점수 {sc}), 손님이 될 클릭이 적음", why)
+            set_verdict(it, "감액", s, "정보만 찾는 검색어로 보여 손님이 될 클릭이 적음 (AI 짐작)", why)
         elif it.verdict == "감액" and sc >= INTENT_HIGH:
             # 예전엔 '유지'로 되돌렸는데, 시뮬레이션(전환 추적 없는 계정 · 2개 시장 × 100개)에서 돈 새는 계정이 그대로 새서 나빠짐.
             # 줄이는 폭을 절반만 남기면 돈 새는 계정 · 잘 관리되던 계정 4곳 모두 지금보다 나음 (AI 점수가 많이 틀려도)
@@ -978,10 +978,10 @@ def apply_intent(items: list[Item], scores: dict[str, int], s: Settings) -> dict
                 tgt = it.suggested_bid if it.suggested_bid and it.suggested_bid < it.bid else it.bid * 0.8
                 nb = max(70, round((it.bid - (it.bid - tgt) * INTENT_HIGH_KEEP) / 10) * 10)
                 if nb < it.bid:
-                    set_verdict(it, "감액", s, f"구매 · 방문 의도가 강함 (AI 점수 {sc}), 줄이는 폭을 절반으로", why)
+                    set_verdict(it, "감액", s, "사거나 찾아올 마음이 큰 검색어라 조금만 낮춤 (AI 짐작)", why)
                     it.suggested_bid = nb
                     it.action = f"입찰가 {round(it.bid):,}원 → {nb:,}원"
                     continue
-            set_verdict(it, "유지", s, f"구매 · 방문 의도가 강함 (AI 점수 {sc}), 비싸도 지킴", why)
+            set_verdict(it, "유지", s, "사거나 찾아올 마음이 큰 검색어라 비싸도 그대로 둠 (AI 짐작)", why)
     return {"scored": sum(1 for it in kw if "intent" in it.extra), "lowShare": round(low_cost / total, 3) if total else 0,
             "lowCost": round(low_cost)}
