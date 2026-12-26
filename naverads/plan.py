@@ -12,7 +12,7 @@ from alerts import LOW_BALANCE_DAYS, left_label
 
 SEARCH_TERM_DAYS = 7      # 검색어 보고서 기간 (collect.SEARCH_TERM_DAYS 와 같게)
 NEW_KW_MAX = 0.3          # 새 키워드는 적은 돈으로 시험하므로, 지금 클릭의 30% 넘게 늘어난다고 말하지 않음 (한 고객: 월 670번인 계정에 '4,059번 더')
-TINY_MONTH = 1000         # 한 달 절약이 이보다 작은 제외 키워드 확인 · 시간대 조정은 할 일로 내지 않음 (65원짜리 할 일이 중요한 일을 가림)
+TINY_MONTH = 1000         # 한 달 절약이 이보다 작은 제외 키워드 확인 · 시간대 조정 · 입찰가 낮추기는 할 일로 내지 않음 (65원짜리 할 일이 중요한 일을 가림)
 NEW_KW_CTR = 0.02         # AI 새 키워드 클릭 어림에 쓰는 클릭률 (collect.AI_KW_EST_CTR 와 같게)
 DOWN_KEEP = 0.6           # 입찰가를 낮추면 광고비가 그 비율만큼 그대로 줄지 않음(순위가 조금 내려가며 클릭 단가가 덜 내려감), 보수적으로
 SEG_SHARE = 0.08          # 광고비의 8% 이상 쓰는 구간만
@@ -76,6 +76,12 @@ def _won(v: float) -> str:
     return f"{round(v):,}원"
 
 
+def _sells(it: dict, days: int) -> dict:
+    """낮추려는 광고가 지금 내는 하루 매출. 아끼는 돈만 말하지 않고 '매출도 줄 수 있다'고 함께 말하려고 실음."""
+    s = round((it.get("sales") or 0) / days)
+    return {"salesDay": s} if s > 0 else {}
+
+
 def build_plan(report: dict) -> list[dict]:
     mode = report.get("mode")
     days = max((report.get("period") or {}).get("days") or 14, 1)
@@ -119,7 +125,7 @@ def build_plan(report: dict) -> list[dict]:
                 f"{days}일 광고비 {_won(cost)} · 클릭 {clk:,}번" + (f" · 평균 {it['rank']}위" if it.get("rank") else "")
                 + (f", {it['note']}" if it.get("note") else ""),
                 "auto", conf, save=cost / days * frac * DOWN_KEEP,
-                extra={"where": where, "steps": NAVER + where + f" → 입찰가를{to.replace(' → ', '에서 ').rstrip()}{'으로' if '→' in to else ''} 바꾸기"})
+                extra={**_sells(it, days), "where": where, "steps": NAVER + where + f" → 입찰가를{to.replace(' → ', '에서 ').rstrip()}{'으로' if '→' in to else ''} 바꾸기"})
         elif v == "증액" and clk > 0:
             frac = (sb / bid - 1) if bid and sb > bid else step
             to = f" {bid:,}원 → {sb:,}원" if bid and sb > bid else f" {round(step * 100)}% 올리기"
@@ -153,7 +159,7 @@ def build_plan(report: dict) -> list[dict]:
             f"{days}일 광고비 {_won(cost)} → 매출 {_won(sales)}" + (f" (광고비의 {sales / cost:.1f}배)" if cost else ""),
             "auto", _conf(p.get("clk") or 0, min_clk),
             save=cost / days * 0.25 * DOWN_KEEP,
-            extra={"where": where, "apply": [{"op": "bid_down", "id": p.get("id"), "label": "입찰가 낮추기"}], "steps": NAVER + where + " → 입찰가를 지금보다 20~30% 낮게 (예: 500원 → 350~400원)",
+            extra={**_sells(p, days), "where": where, "apply": [{"op": "bid_down", "id": p.get("id"), "label": "입찰가 낮추기"}], "steps": NAVER + where + " → 입찰가를 지금보다 20~30% 낮게 (예: 500원 → 350~400원)",
                    **({"caution": f"끄지는 마세요, 쇼핑 매출의 {share:.0%}를 이 상품이 만듭니다. 2주 뒤 매출 · 광고비를 보고 다시 판단합니다."}
                       if share >= 0.15 else {})})
     for p in sorted((x for x in prods if x.get("verdict") == "증액"), key=lambda x: -(x.get("sales") or 0))[:2]:
@@ -316,7 +322,7 @@ def build_plan(report: dict) -> list[dict]:
     stopped = {o["id"].split(":", 1)[1] for o in out if o["kind"] == "stop"}
     out = [o for o in out if not (o["kind"] in ("quality", "down", "up") and ":" in o["id"] and o["id"].split(":", 1)[1] in stopped)]
 
-    out = [o for o in out if not ((o["id"].startswith("neg:") or o["kind"] == "segment") and 0 < o["saveDay"] * 30 < TINY_MONTH)]
+    out = [o for o in out if not ((o["id"].startswith("neg:") or o["kind"] in ("segment", "down")) and 0 < o["saveDay"] * 30 < TINY_MONTH)]
 
     def score(o):
         v = o["gainDay"] + o["saveDay"] + (o["clicksDay"] + o.pop("nowDay", 0)) * acct_cpc * 0.5
