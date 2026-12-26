@@ -73,6 +73,7 @@ def main() -> int:
         line = (f"{tag}: 판단 기준 {rep.get('mode')} · 항목 {len(items)}개 · "
                 + " · ".join(f"{k} {v}" for k, v in sorted(verdicts.items(), key=lambda kv: -kv[1]))
                 + f" · {int(time.time() - t0)}초")
+        line += f" · 클릭률 급락 신호 {sum(1 for a in rep.get('alerts') or [] if a.get('type') == 'ctrDrop')}개"
         hr = rep.get("hourlyRaw") or {}
         if hr:
             line += f" · 1시간 감시용 평소 값: 광고 나간 날 {hr.get('runDays')}/{hr.get('days')} · 늘 쉬는 요일 {len(hr.get('offWeekdays') or [])}개"

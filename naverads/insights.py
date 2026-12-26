@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import datetime as dt
+import math
 
 from analyze import Settings, pct, won
 from naver_api import to_num
@@ -365,3 +366,93 @@ def detail_index(ad_days: dict[str, list[list[str]]]) -> dict:
                 a = camp.setdefault(day, {}).setdefault(c_id, {}).setdefault(str(int(cols[h])), {"salesAmt": 0.0, "clkCnt": 0.0, "impCnt": 0.0})
                 a["salesAmt"] += cost; a["clkCnt"] += clk; a["impCnt"] += imp
     return {"kwdev": kw, "camphour": camp}
+
+
+CTR_DROP_DAYS = 3         # 최근 며칠을 그 앞과 비교하나
+CTR_DROP_Z = 2.7          # 날마다 원래 흔들리는 폭까지 감안해 이만큼 벗어나야
+                          # (흔들림이 며칠 이어지는 가짜 자료 3천 번: 그룹 하나가 하루에 헛울릴 확률 1% 안팎. 3.0 은 실제 사례를 놓침)
+CTR_DROP_RATIO = 0.6      # 그리고 평소의 60% 아래로 떨어져야
+CTR_DROP_MIN = 10         # 평소대로면 최근 사흘에 이만큼은 눌렸어야 (작은 그룹의 0번은 사고가 아님)
+
+
+def ctr_drops(ad_days: dict[str, list[list[str]]], names: dict[str, str] | None = None) -> list[dict]:
+    """갑자기 클릭률이 떨어진 광고그룹과 그 까닭 (상세 보고서만 씀, 네이버를 더 부르지 않음).
+    12-26 한 고객: 노출이 가장 많은 그룹의 클릭률이 사흘 새 3분의 1이 됐는데 아무 알림이 없어 사람이 손으로 찾음."""
+    days = sorted(ad_days or {})
+    if len(days) < CTR_DROP_DAYS + 7:
+        return []
+    recent = set(days[-CTR_DROP_DAYS:])
+    n1, n0 = len(recent), len(days) - len(recent)
+    g_day: dict[str, dict[str, list[float]]] = {}
+    seg: dict[str, dict[tuple[str, str], list[float]]] = {}       # {그룹: {(기기|매체, 값): [전노출, 전클릭, 뒤노출, 뒤클릭]}}
+    rank: dict[str, list[float]] = {}                              # {그룹: [전 순위합, 전 노출, 뒤 순위합, 뒤 노출]}
+    for day in days:
+        for cols in ad_days[day]:
+            pos = _detail_cols(cols)
+            if not pos or len(cols) < pos[1] + 4:
+                continue
+            d, gid = pos[1], cols[3].strip()
+            imp, clk = to_num(cols[d + 1]), to_num(cols[d + 2])
+            a = g_day.setdefault(gid, {}).setdefault(day, [0.0, 0.0])
+            a[0] += imp; a[1] += clk
+            k = 2 if day in recent else 0
+            for key in (("dev", cols[d].strip()), ("media", cols[d - 1].strip())):
+                s = seg.setdefault(gid, {}).setdefault(key, [0.0] * 4)
+                s[k] += imp; s[k + 1] += clk
+            rs = to_num(cols[d + 4]) if len(cols) > d + 4 else 0
+            if rs > 0 and imp:
+                r = rank.setdefault(gid, [0.0] * 4)
+                r[k] += rs; r[k + 1] += imp
+
+    def split(gid):
+        v = g_day[gid]
+        f = lambda ds, i: sum(v[x][i] for x in ds if x in v)
+        old = [x for x in days if x not in recent]
+        return f(old, 0), f(old, 1), f(recent, 0), f(recent, 1)
+
+    tot = {g: split(g) for g in g_day}
+    out = []
+    for gid, (i0, k0, i1, k1) in tot.items():
+        if not i0 or not i1 or k0 < 30:
+            continue
+        p = k0 / i0
+        if p * i1 < CTR_DROP_MIN or k1 / i1 > p * CTR_DROP_RATIO or p >= 1:
+            continue
+        # 날마다 원래 얼마나 흔들리나: 1이면 순수한 우연, 크면 원래 들쭉날쭉한 그룹이라 더 엄하게
+        old = [g_day[gid][x] for x in days if x not in recent and g_day[gid].get(x, [0])[0] > 0]
+        phi = max(1.0, sum((k - p * i) ** 2 / (p * (1 - p) * i) for i, k in old) / max(1, len(old) - 1))
+        z = math.log((max(k1, 0.5) / i1) / p) / math.sqrt(phi * (1 / max(k1, 0.5) + 1 / k0))
+        if z > -CTR_DROP_Z:
+            continue
+        why = []
+        r = rank.get(gid)
+        if r and r[1] and r[3] and r[2] / r[3] - r[0] / r[1] >= 0.7:
+            why.append(f"평균 순위가 {r[0] / r[1]:.1f}위에서 {r[2] / r[3]:.1f}위로 밀렸습니다")
+        vol, clicks = (i1 / n1) / (i0 / n0), (k1 / n1) / (k0 / n0)
+        if vol >= 1.4:
+            why.append(f"하루 노출이 {vol:.1f}배로 늘었는데 클릭은 " + ("그만큼 늘지 않았습니다" if clicks > 0.9 else "오히려 줄었습니다"))
+            # 늘어난 노출의 대부분이 한 곳에서 왔으면 그곳을 짚어 줌
+            grow = {k: s[2] / n1 - s[0] / n0 for k, s in seg[gid].items() if k[0] == "media"}
+            up = i1 / n1 - i0 / n0
+            m = max(grow, key=grow.get, default=None)
+            if m and grow[m] >= up * 0.7:
+                s = seg[gid][m]
+                why.append(f"늘어난 노출의 대부분이 매체 번호 {m[1]} 에서 나왔고, 그곳 클릭률은 {s[3] / s[2] * 100:.1f}%입니다")
+        devs = {k[1]: s for k, s in seg[gid].items() if k[0] == "dev" and s[0] and s[2] and s[1] >= 10}
+        lost = {k: s[1] / s[0] * s[2] - s[3] for k, s in devs.items()}
+        if len(devs) == 2 and sum(lost.values()) > 0:
+            w = max(lost, key=lost.get)
+            if lost[w] >= sum(lost.values()) * 0.85:
+                why.append(f"주로 {'휴대폰' if w == 'M' else 'PC'}에서 떨어졌습니다")
+        o0, c0, o1, c1 = (sum(t[j] for g, t in tot.items() if g != gid) for j in range(4))
+        if min(c0, c1) >= 15:
+            rest = (c1 / o1) / (c0 / o0)
+            why.append("다른 광고그룹은 그대로라 이 그룹에서만 생긴 일입니다" if rest > 0.85 else
+                       "다른 광고그룹도 함께 떨어져 연휴 · 수요 변화일 수 있습니다" if rest < 0.7 else "")
+        why = [x for x in why if x]
+        out.append({"type": "ctrDrop", "level": "주의", "adgroupId": gid,
+                    "title": f"'{(names or {}).get(gid) or '광고그룹'}' 클릭률이 갑자기 떨어짐 ({p * 100:.1f}% → {k1 / i1 * 100:.1f}%)",
+                    "detail": f"최근 {n1}일을 그 앞 {n0}일과 비교했습니다. " + "".join(x + ". " for x in why)
+                              + "네이버에서 그 광고가 어떻게 보이는지(사진 · 문구 · 영업 상태)와 최근 경쟁사 변화를 확인해 보세요.",
+                    "ctrBefore": round(p, 4), "ctrAfter": round(k1 / i1, 4), "missing": round(p * i1 - k1)})
+    return sorted(out, key=lambda x: -x["missing"])[:3]

@@ -536,6 +536,31 @@ class AlertTest(unittest.TestCase):
         gap = [{**self.day(10000, conv=0, sales=0), "clk": 10}] * 4
         self.assertEqual(find_alerts(rare * 3 + gap, has_conversion=True), [])                    # 일주일에 한 건 팔리는 곳의 나흘 0건
 
+    @staticmethod
+    def detail(gid, imp, clk, media="111", dev="M", rank=2):
+        return ["d", "1", "cmp", gid, "k", "ad", "bc", "10", "01", media, dev, str(imp), str(clk), "0", str(imp * rank)]
+
+    def test_ctr_drop(self):
+        from insights import ctr_drops
+        day = lambda n: f"2026-11-{n + 1:02d}"
+        base = lambda g="g1": self.detail(g, 500, 15 + 0)
+        calm = {day(n): [base(), base("g2")] for n in range(14)}
+        self.assertEqual(ctr_drops(calm), [])
+        bad = {day(n): [base(), base("g2")] if n < 11 else [self.detail("g1", 500, 5), self.detail("g1", 600, 1, media="222"), base("g2")] for n in range(14)}
+        got = ctr_drops(bad, {"g1": "가짜 그룹"})
+        self.assertEqual([(x["adgroupId"], x["level"], x["type"]) for x in got], [("g1", "주의", "ctrDrop")])    # '주의'라 자동 운영을 세우지 않음
+        self.assertIn("'가짜 그룹' 클릭률이 갑자기 떨어짐 (3.0% → 0.5%)", got[0]["title"])
+        for w in ("하루 노출이 2.2배로 늘었는데 클릭은 오히려 줄었습니다", "매체 번호 222", "이 그룹에서만"):
+            self.assertIn(w, got[0]["detail"])
+        self.assertNotIn("순위", got[0]["detail"])
+        low = {day(n): [self.detail("g1", 500, 15) if n < 11 else self.detail("g1", 500, 3, rank=5)] for n in range(14)}
+        self.assertIn("2.0위에서 5.0위로", ctr_drops(low)[0]["detail"])
+        wild = {day(n): [self.detail("g1", 500, (2, 40)[n % 2] if n < 11 else 6)] for n in range(14)}           # 원래 들쭉날쭉한 그룹
+        self.assertEqual(ctr_drops(wild), [])
+        tiny = {day(n): [self.detail("g1", 100, 3 if n < 11 else 0)] for n in range(14)}                          # 작은 그룹의 0번
+        self.assertEqual(ctr_drops(tiny), [])
+        self.assertEqual(ctr_drops({day(n): [base()] for n in range(8)}), [])
+
     def test_dry_spell_counts_from_first_conversion(self):
         no = {**self.day(10000, conv=0, sales=0), "clk": 24}; yes = {**self.day(10000), "conv": 3, "clk": 24}
         d = [no] * 18 + [yes] * 5                                                                # 추적을 단 지 닷새
