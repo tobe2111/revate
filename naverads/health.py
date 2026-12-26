@@ -30,7 +30,8 @@ REPORT_START = dt.time(7, 30)  # 아침 리포트는 8시 시작 (예비 9시), 
 
 
 def log(msg: str) -> None:
-    print(f"[{dt.datetime.now(KST):%H:%M:%S}] {msg}", flush=True)
+    from analyze import public_text
+    print(f"[{dt.datetime.now(KST):%H:%M:%S}] {public_text(msg)}", flush=True)
 
 
 def when(s: str) -> dt.datetime:
