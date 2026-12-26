@@ -484,7 +484,7 @@ class AlertTest(unittest.TestCase):
             self.assertIn(f"{gap}일째 나가지 않고", p["why"])
         self.assertNotIn("stoppedDays", str(run(1, 20000)))      # 돈이 남았으면 까닭을 단정하지 않음
         self.assertNotIn("stoppedDays", str(run(0, 611)))        # 어제까지 나갔으면 '곧 멈춤'
-        self.assertIn("오늘 안에", build_plan({"alerts": run(0, 611)})[0]["why"])
+        self.assertIn("곧 멈춥니다", build_plan({"alerts": run(0, 611)})[0]["why"])
 
     def test_unknown_stop_points_at_thin_balance(self):
         z = self.day(0, conv=0, sales=0, clk=0)
@@ -554,7 +554,7 @@ class AlertTest(unittest.TestCase):
         daily = [self.day(c) for c in (300000, 300000, 300000, 0, 0, 300000, 300000, 300000)]
         a = [x for x in find_alerts(daily, has_conversion=True, bizmoney=180000) if x.get("type") == "balance"][0]
         self.assertEqual((a["avgCost"], a["daysLeft"]), (300000, 0.6))
-        self.assertIn("0.6일치", a["title"])
+        self.assertAlmostEqual(a["daysLeft"], 0.6, places=1); self.assertIn("하루치도 안 남음", a["title"])
 
     def test_place_shops_get_only_their_own_region(self):
         from regions import local_only, own_regions
@@ -2991,6 +2991,18 @@ class MonthLinesTest(unittest.TestCase):
         self.assertNotIn("전달과", "".join(few))
 
 
+class LowBalanceWordsTest(unittest.TestCase):
+    def test_words(self):
+        """'약 0.0일치' 대신 말로, 요약 맨 앞에도 충전 이야기."""
+        from alerts import left_label
+        from analyze import now_lines
+        self.assertEqual([left_label(x) for x in (0, 0.4, 2.55)], ["거의 없음", "하루치도 안 남음", "약 2.5일치"])
+        w = {"this": {"cost": 1000, "clk": 40}, "prev": {"cost": 1000, "clk": 40}}
+        s = now_lines([{"type": "balance", "title": "충전금(비즈머니)이 바닥남, 잔액 0원", "detail": "충전하면 다시 나갑니다. 가장 많이 변한 캠페인: 'x'"}], w, ["광고비 5원."], 28)
+        self.assertEqual(s[0], "충전금(비즈머니)이 바닥남, 잔액 0원. 충전하면 다시 나갑니다.")
+        self.assertEqual(s[1], "최근 28일 광고비 5원."); self.assertIn("최근 7일", s[2])
+
+
 if __name__ == "__main__":
     unittest.main()
 
@@ -4308,7 +4320,7 @@ class LeadTrackingTest(unittest.TestCase):
         self.assertEqual(rep["totals"]["profit"], 0)
         self.assertEqual(rep["lossCost"], 0)
         self.assertTrue(rep["leads"]["used"])
-        self.assertIn("문의", rep["summary"][0])
+        self.assertIn("비즈머니", rep["summary"][0]); self.assertIn("문의", rep["summary"][1])      # 충전 이야기가 먼저, 그다음 문의
         good = next(i for i in rep["items"] if i["id"] == "kw-good")
         self.assertEqual(good["leads"], 12)
         self.assertEqual(good["verdict"], "증액")

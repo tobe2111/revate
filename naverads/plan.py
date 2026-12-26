@@ -8,6 +8,8 @@ id 는 날마다 같은 제안이면 같게 만들어, 홈페이지가 '며칠�
 """
 from __future__ import annotations
 
+from alerts import left_label
+
 SEARCH_TERM_DAYS = 7      # 검색어 보고서 기간 (collect.SEARCH_TERM_DAYS 와 같게)
 NEW_KW_MAX = 0.3          # 새 키워드는 적은 돈으로 시험하므로, 지금 클릭의 30% 넘게 늘어난다고 말하지 않음 (한 고객: 월 670번인 계정에 '4,059번 더')
 TINY_MONTH = 1000         # 한 달 절약이 이보다 작은 제외 키워드 확인 · 시간대 조정은 할 일로 내지 않음 (65원짜리 할 일이 중요한 일을 가림)
@@ -278,9 +280,9 @@ def build_plan(report: dict) -> list[dict]:
     bal = next((a for a in report.get("alerts") or [] if a.get("type") == "balance"), None)
     if bal and (bal.get("daysLeft") or 0) < 2:
         d, gone = bal.get("daysLeft") or 0, bal.get("stoppedDays") or 0
-        add("money:bizmoney", "money", f"비즈머니 충전, 잔액 {_won(bal.get('bizmoney') or 0)}" + ("" if gone else f", 약 {d:.1f}일치"),
+        add("money:bizmoney", "money", f"비즈머니 충전, 잔액 {_won(bal.get('bizmoney') or 0)}" + ("" if gone else f", {left_label(d)}"),
             f"충전금이 바닥나 광고가 {gone}일째 나가지 않고 있습니다 (평소 하루 광고비 {_won(bal.get('avgCost') or 0)})" if gone else
-            f"하루 평균 광고비 {_won(bal.get('avgCost') or 0)}, " + ("오늘 안에 광고가 멈출 수 있습니다" if d < 1 else "내일쯤 광고가 멈출 수 있습니다"),
+            f"하루 평균 광고비 {_won(bal.get('avgCost') or 0)}, " + ("광고가 이미 멈췄거나 곧 멈춥니다" if d < 0.1 else "오늘 안에 광고가 멈출 수 있습니다" if d < 1 else "내일쯤 광고가 멈출 수 있습니다"),
             "manual", "높음", extra={"urgent": True, "where": "네이버 광고시스템 오른쪽 위 '비즈머니'",
                                      "steps": "비즈머니 → 충전하기. '자동 충전'을 켜 두면 잔액이 떨어질 때마다 알아서 채워져 다시 멈추지 않습니다."})
 
