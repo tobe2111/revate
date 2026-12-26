@@ -1561,6 +1561,11 @@ def build_report(api: NaverAds, client: dict, s: Settings, today: dt.date, *,
             c.conv *= lag_info["factor"]
     camp_items = [evaluate(c, s) for c in camp_items]
     whole_account(result, camp_items, s, bool(lead_info and lead_info["used"]))
+    if result["mode"] == "efficiency":
+        # 매출을 세지 못하는 계정: 매출 0원을 '손해'로 보아 모든 캠페인이 '중단 검토'가 되고, 자동 운영이 예산까지 줄일 수 있었음
+        from analyze import eff_why, set_verdict
+        for c in camp_items:
+            set_verdict(c, "판단 보류", s, eff_why(result) + " 캠페인 전체의 이익은 판단하지 않음")
     if margin_guess(s, result["mode"]):
         margin_proof(camp_items, s)
     if lead_info and lead_info["used"]:
