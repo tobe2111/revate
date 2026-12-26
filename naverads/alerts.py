@@ -44,6 +44,9 @@ def dry_spell(settled: list[dict]) -> tuple[int, float]:
             break
         n += 1
     before, gap = settled[:len(settled) - n], settled[len(settled) - n:]
+    # 첫 전환이 잡힌 날의 다음 날부터 셈: 전환 추적을 이번 달에 단 계정은 그 전의 0건이 평소가 아님 (12-26 한 고객)
+    first = next((i for i, d in enumerate(before) if d.get("conv") or d["sales"]), len(before))
+    before = before[first + 1:]
     clk = sum(d.get("clk") or 0 for d in before)
     if not clk:
         return n, 0.0
@@ -73,7 +76,8 @@ def balance_out(bizmoney: float | None, day_cost: float) -> bool:
 
 
 def find_alerts(daily: list[dict], *, has_conversion: bool, bizmoney: float | None = None,
-                period_cost: float = 0, ad_kinds: dict[str, int] | None = None, period_clk: float = 0) -> list[dict]:
+                period_cost: float = 0, ad_kinds: dict[str, int] | None = None, period_clk: float = 0,
+                dry_level: str = "높음") -> list[dict]:
     alerts: list[dict] = []
     if len(daily) < 2:
         return alerts
@@ -126,7 +130,7 @@ def find_alerts(daily: list[dict], *, has_conversion: bool, bizmoney: float | No
         if gap_n >= DRY_DAYS and missing >= SURE_ZERO:         # 일주일에 한두 건 팔리는 곳의 사흘 0건은 흔한 일
             spent = sum(d["cost"] for d in settled[-gap_n:])
             alerts.append({
-                "level": "높음", "title": f"최근 {gap_n}일 전환 0건",
+                "level": dry_level, "title": f"최근 {gap_n}일 전환 0건",
                 "detail": f"평소대로면 {missing:.0f}건쯤 났을 동안 광고비 {won(spent)}이 나갔지만 구매가 없습니다. 홈페이지·결제 오류나 전환 추적 스크립트가 빠졌는지 확인해보세요.",
             })
 

@@ -536,6 +536,13 @@ class AlertTest(unittest.TestCase):
         gap = [{**self.day(10000, conv=0, sales=0), "clk": 10}] * 4
         self.assertEqual(find_alerts(rare * 3 + gap, has_conversion=True), [])                    # 일주일에 한 건 팔리는 곳의 나흘 0건
 
+    def test_dry_spell_counts_from_first_conversion(self):
+        no = {**self.day(10000, conv=0, sales=0), "clk": 24}; yes = {**self.day(10000), "conv": 3, "clk": 24}
+        d = [no] * 18 + [yes] * 5                                                                # 추적을 단 지 닷새
+        self.assertEqual(find_alerts(d + [no] * 1, has_conversion=True), [])
+        got = find_alerts(d + [no] * 3, has_conversion=True, dry_level="주의")
+        self.assertEqual([(x["level"], x["title"]) for x in got], [("주의", "최근 3일 전환 0건")])
+
     def test_conversions_dried_up(self):
         daily = [{**self.day(10000), "conv": 2, "clk": 20}] * 5 + [{**self.day(10000, conv=0, sales=0), "clk": 20}] * 3
         titles = [x["title"] for x in find_alerts(daily, has_conversion=True)]
@@ -6334,6 +6341,9 @@ class HeldProfileTest(unittest.TestCase):
         acts = [{"customerId": 1, "action": "add_keyword", "applied": True, "itemId": f"pos:g1|{n}", "doneAt": d}
                 for n, d in (("비밀하나", "2026-11-20T00:00:00Z"), ("비밀 둘", "2026-12-20T00:00:00Z"), ("비밀셋", "2026-12-20T00:00:00Z"))]
         r = trial_profile(acts, "1", items, "2026-12-22")
-        self.assertIn("등록 3개 (3주 지남 1개) · 노출됨 2개 · 클릭 남 1개 · 팔림 1개 · 광고비의 100%", r)
+        self.assertIn("등록 3개 (3주 지남 1개) · 노출됨 2개 · 클릭 남 1개 · 팔림 1개 · 켜져 있던 날 기준 하루 광고비의 ", r)
+        old = [{"level": "keyword", "name": "옛것", "adgroupId": "g9", "cost": 28_000}]      # 하루 1,000원 쓰는 계정에서 사흘에 300원 쓴 새 키워드
+        new = [{"level": "keyword", "name": "비밀둘", "adgroupId": "g1", "cost": 300, "clk": 1}]
+        self.assertIn("하루 광고비의 10%", trial_profile(acts[1:2], "1", old + new, "2026-12-24"))
         self.assertNotIn("비밀", t + r); self.assertNotIn("9000", t + r)
         self.assertEqual(trial_profile([], "1", items, "2026-12-22"), "시험 등록한 새 키워드 없음")

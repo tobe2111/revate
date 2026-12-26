@@ -1584,7 +1584,9 @@ def build_report(api: NaverAds, client: dict, s: Settings, today: dt.date, *,
         suggestions.sort(key=lambda x: x["monthly"], reverse=True)
         suggestions = suggestions[:10]
 
-    alerts = (find_alerts(daily, has_conversion=result["mode"] == "profit", bizmoney=api.bizmoney(cid),
+    alerts = (find_alerts(daily, has_conversion=result["mode"] == "profit" or any(x.get("conv") or x["sales"] for x in daily),
+                          # 클릭 효율로 판단하는 계정은 전환이 끊겨도 자동 운영을 세우지 않고 알리기만 (예전엔 알리지도 않았음)
+                          dry_level="높음" if result["mode"] == "profit" else "주의", bizmoney=api.bizmoney(cid),
                           period_cost=result["totals"]["cost"], ad_kinds=ad_kinds,
                           period_clk=result["totals"]["clk"])
               if kind == "daily" else [])
