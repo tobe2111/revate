@@ -536,6 +536,24 @@ class AlertTest(unittest.TestCase):
         gap = [{**self.day(10000, conv=0, sales=0), "clk": 10}] * 4
         self.assertEqual(find_alerts(rare * 3 + gap, has_conversion=True), [])                    # 일주일에 한 건 팔리는 곳의 나흘 0건
 
+    def test_public_text(self):
+        import contextlib, io
+        import run
+        from analyze import public_text
+        for t in ("전체 클릭률 1.64%", "광고비 12,300원", "평균 순위 8.0위", "잔액 약 2.3일치", "평소의 3.1배", "노출 1608 클릭 25 전환 3.0"):
+            self.assertNotRegex(public_text(t), "[0-9]")
+        for t in ("1번째: 분석 완료 (항목 45개, API 245회, AI X) · 걸린 시간 2분", "관리 중인 광고주 17곳", "AI 새 문구 4개 (대상 광고 2개)",
+                  "작동 점검 (업체 14곳): 키워드 판단 14/14", "⚠ 멈춤 의심 3일째", "시작, 모드 send, 기준일 2026-12-26", "켜기 전 30주 읽음"):
+            self.assertEqual(public_text(t), t)
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            run.log("클릭률 9.87%")
+            run.log_counts({"heldProfile": "클릭 30+ 2개(36%)", "adProfile": "전체 클릭률 1.64%", "diagnostics": ["성과 메모 클릭 분포: 36%"],
+                            "extEffect": [{"verdict": "up", "ctrBefore": .01, "ctrAfter": .02, "days": 14}]}, {"autopilot": True})
+        for w in ("9.87", "36", "1.64", "2.00"):
+            self.assertNotIn(w, out.getvalue())
+        self.assertIn("성과 메모: 1줄", out.getvalue())
+
     def test_tracking_note(self):
         from alerts import tracking_note
         day = lambda n, conv: {"date": f"2026-11-{n:02d}", "conv": conv, "sales": 0}

@@ -1735,6 +1735,9 @@ def build_report(api: NaverAds, client: dict, s: Settings, today: dt.date, *,
     if kind == "daily":
         summary = now_lines(alerts, weekly, summary, days)
     all_items: list[Item] = result.pop("items")
+    # 운영사 콘솔의 점검 메모에만 남김 (실행 기록은 누구나 볼 수 있어 성과 숫자를 찍지 않음). 콘솔은 앞 20줄만 보관하므로 맨 앞에
+    memo = [("클릭 분포", result.get("heldProfile")), ("문구 분포", extra.get("adProfile"))] if kind == "daily" else []
+    diagnostics[:0] = [f"성과 메모 {k}: {v}" for k, v in memo if v]
     rep = {
         **extra,
         "diagnostics": diagnostics,

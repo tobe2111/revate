@@ -643,6 +643,15 @@ def _mid(xs: list[float]) -> float:
     return xs[len(xs) // 2] if xs else 0.0
 
 
+def public_text(msg: str) -> str:
+    """누구나 볼 수 있는 실행 기록용: 고객의 성과를 알 수 있는 숫자(% · 원 · 배 · 순위 · 며칠치 · 클릭 · 노출 · 전환 수)를 # 로 가림.
+    개수(업체 · 키워드 · 문구 몇 개)와 걸린 시간은 그대로. 필요한 숫자는 운영사 콘솔에서 봄 (12-26, 사람이 조심하는 대신 코드가 막음)."""
+    import re
+    num = r"[-+]?[0-9][0-9,]*(?:\.[0-9]+)?"
+    msg = re.sub(num + r"(?=\s*(?:%|원|만\s*원|배(?![가-힣])|위(?![가-힣])|일치))", "#", str(msg))
+    return re.sub(r"((?:노출|클릭률?|전환|광고비|매출|ROAS|CPC)\s*)" + num + r"(?!\s*(?:개|곳|초|분|주))", r"\1#", msg)
+
+
 def exposure_profile(items: list[dict]) -> str:
     """노출은 되는데 클릭이 0번인 키워드가 왜 그런지 (순위가 낮아서인지, 노출 자체가 적어서인지). 개수 · 비율만."""
     kws = [x for x in items if isinstance(x, dict) and x.get("level") == "keyword"]

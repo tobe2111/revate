@@ -40,7 +40,7 @@ import dashhttp                                    # noqa: E402
 from ai import _payload, weekly_memo, write_comment   # noqa: E402
 from calibrate import tune                         # noqa: E402
 from channels import attach as attach_channels, fetch_store   # noqa: E402
-from analyze import Settings, eff_tracked, eff_why, rule_summary, won    # noqa: E402
+from analyze import Settings, eff_tracked, eff_why, public_text, rule_summary, won    # noqa: E402
 from collect import PERIOD_DAYS, add_baseline, build_monthly, build_report, weekly_past, previous_month   # noqa: E402
 from mailer import (Mailer, build_html, build_monthly_html, build_monthly_text,  # noqa: E402
                     build_text, message, monthly_subject, stop_url, subject_line)
@@ -53,7 +53,7 @@ PARTIAL_EXIT = 3          # 일부 고객만 실패, 예비 실행이 다시 돌
 
 
 def log(msg: str) -> None:
-    print(f"[{dt.datetime.now(KST):%H:%M:%S}] {msg}", flush=True)
+    print(f"[{dt.datetime.now(KST):%H:%M:%S}] {public_text(msg)}", flush=True)      # 누구나 볼 수 있는 기록
 
 
 def env(name: str, required: bool = True) -> str:
@@ -1060,11 +1060,12 @@ def log_counts(report: dict, conf: dict) -> None:
         log("  검색 의도: 실패" if fail else f"  검색 의도: {n_sc}개 점수")
     if conf.get("autopilot"):     # 자동 운영 업체: 판정 분포(개수만), '왜 바꿀 게 없나'를 숫자로 보려고
         log("  키워드 판정: " + verdict_counts(report))
-        log("  키워드 클릭 분포: " + str(report.get("heldProfile") or "모름"))
+        # 클릭 분포 · 문구 분포처럼 성과가 드러나는 숫자는 여기 찍지 않고 콘솔의 점검 메모로 (collect 의 '성과 메모')
+        log(f"  성과 메모: {sum(1 for d in report.get('diagnostics') or [] if str(d).startswith('성과 메모'))}줄 (콘솔에서 봄)")
         log("  확장소재: " + str(report.get("extProfile") or "모름") + f" · AI 초안 {len(report.get('extensionIdeas') or [])}개")
         if report.get("extEffect"):       # 공개 기록이라 이름 없이 결과만
-            log("  확장소재 효과: " + " · ".join(f"{x['verdict']} {x['ctrBefore']:.2%}→{x['ctrAfter']:.2%} ({x['days']}일)" for x in report["extEffect"]))
-        log("  광고 문구 분포: " + str(report.get("adProfile") or "모름") + " · 소재 종류 " + str(report.get("adKinds") or "모름"))
+            log("  확장소재 효과: " + " · ".join(str(x["verdict"]) for x in report["extEffect"]))
+        log("  소재 종류 " + str(report.get("adKinds") or "모름"))
         kws = [x for x in report.get("items") or [] if isinstance(x, dict) and str(x.get("id", "")).startswith("nkw-")]
         held = [x for x in kws if x.get("verdict") == "판단 보류"]
         grp = {x.get("adgroupId") for x in held if x.get("useGroupBid")}

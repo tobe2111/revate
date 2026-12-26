@@ -17,7 +17,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import naver_api  # noqa: E402
 from accounts import dashboard_accounts, load_accounts  # noqa: E402
-from analyze import Settings, exposure_profile, spend_profile, trial_profile  # noqa: E402
+from analyze import Settings, exposure_profile, spend_profile, public_text  # noqa: E402
 from collect import build_report, weekly_past  # noqa: E402
 from naver_api import NaverAds  # noqa: E402
 from run import KST, Dashboard, is_managed, pulse_line  # noqa: E402
@@ -83,17 +83,13 @@ def main() -> int:
                                                              "adIds": [a.get("adId") for a in (rep.get("adCopy") or [])[:3]],
                                                              "report": {"mode": rep.get("mode"), "settings": rep.get("settings") or {}}}) or {}
             blocked = [t for t, why in (g.get("tasks") or {}).items() if why]
-            line += f" · 클릭 분포 {rep.get('heldProfile')}"
-            line += f" | {exposure_profile(items)}"
-            line += f" | 광고비 나눔: {spend_profile(rep)}"
-            line += f" | 문구: {rep.get('adProfile') or '모름'} · 새 문구 대상 {len(rep.get('adCopy') or [])}개 · 소재 종류 {rep.get('adKinds')}"
+            # 성과가 드러나는 숫자(클릭률 · 광고비 몫 · 순위)는 공개 기록에 찍지 않음, 만들어졌는지만
+            made = {"클릭 분포": rep.get("heldProfile"), "노출 분포": exposure_profile(items), "광고비 나눔": spend_profile(rep), "문구 분포": rep.get("adProfile")}
+            line += " · 성과 메모 " + ", ".join(f"{k} {'있음' if v else '없음'}" for k, v in made.items())
+            line += f" | 새 문구 대상 {len(rep.get('adCopy') or [])}개 · 소재 종류 {rep.get('adKinds')}"
             line += f" | 확장소재: {rep.get('extProfile') or '모름'}"
             if rep.get("adShape"):
                 print(f"{tag}: 못 읽는 소재 모양 {rep['adShape']}")
-            try:
-                line += f" | 새 키워드 시험: {trial_profile(dash.actions('2026-11-01'), client['id'], items, today.isoformat())}"
-            except Exception as e:  # noqa: BLE001  (진단 한 줄 때문에 리허설이 실패하지 않게)
-                line += f" | 새 키워드 시험: 모름 ({type(e).__name__})"
             line += f" · 자동 운영이 쉴 일 {', '.join(blocked) if blocked else '없음'}"
             c = g.get("copy") or {}
             if c:
@@ -107,10 +103,6 @@ def main() -> int:
                 line += " | 자동 등록한 것의 네이버 상태: " + " · ".join(f"{k} " + ", ".join(f"{s} {n}개" for s, n in v.items()) for k, v in g["added"].items())
             x = g.get("expand") or {}
             if x:
-                q = x.get("quota") or {}
-                if q:
-                    line += (f" | 새 키워드 한도(하루 광고비 대비): 줄인 몫 {q.get('saved')}% · 쓴 몫 {q.get('used')}% "
-                             f"(시험 키워드 어림 {q.get('trialEst')}% → 지금 {q.get('trialNow')}%) · 가장 싼 후보 {q.get('cheapest')}%")
                 line += (f" | 오늘 아침 리포트로 새 키워드 등록을 돌리면: 후보 {x.get('candidates')}개 중 {x.get('fits')}개 등록"
                          f" (빈자리 {x.get('room')} · 시험 중 {x.get('live')}{' · 켠 직후' if x.get('warm') else ''})"
                          f" {x.get('stop') or ''} {x.get('why') or ''} {x.get('error') or ''}").rstrip()
@@ -118,13 +110,13 @@ def main() -> int:
                 problems.append(f"{tag}: 엔진과 홈페이지 조건이 어긋나 자동 운영이 멈춤 (판단 기준 {rep.get('mode')})")
         kws = [i for i in rep.get("items") or [] if i.get("level") == "keyword"]
         line += f" · 품질 점수 {sum(1 for i in kws if i.get('qi'))}/{len(kws)}개 읽음, 낮음 {len(rep.get('lowQuality') or [])}"
-        print(line)
+        print(public_text(line))
     summary = "\n".join(["## 리허설 (실제 계정 · 읽기만)", "", *(f"- ⚠ {p}" for p in problems)] or [])
     if os.environ.get("GITHUB_STEP_SUMMARY"):
         with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as f:
             f.write(summary + ("\n문제 없음\n" if not problems else "\n"))
     if problems:
-        print("문제: " + " / ".join(problems))
+        print(public_text("문제: " + " / ".join(problems)))
         return 1
     print("문제 없음")
     return 0
