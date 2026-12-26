@@ -595,6 +595,9 @@ class AlertTest(unittest.TestCase):
         self.assertEqual(tracking_note(ok, d), "")                                     # 이틀은 늦게 잡히는 것일 수 있음
         got = tracking_note(ok, d + [day(4, 0)])
         self.assertIn("11월 1일이고, 그 뒤 3일은 0건", got); self.assertIn("그대로 있습니다", got)
+        halt = lambda n: {**day(n, 0), "cost": 0}
+        self.assertEqual(tracking_note(ok, d + [halt(4), halt(5), halt(6)]), "")              # 광고가 멈춘 날은 안 셈
+        self.assertIn("광고가 나간 3일은 0건", tracking_note(ok, d + [halt(4), day(5, 0)]))
         self.assertIn("보이지 않는 페이지", tracking_note({"status": "ok", "pages": [{"status": 200, "wcs": False}]}, d + [day(4, 0)]))
         self.assertNotIn("코드", tracking_note({"status": "ok", "pages": [{"status": 0, "wcs": False}]}, d + [day(4, 0)]))      # 못 연 페이지로는 단정 안 함
         self.assertEqual(tracking_note({"status": "missing"}, d + [day(4, 0)]), "")

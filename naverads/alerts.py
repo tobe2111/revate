@@ -63,13 +63,15 @@ def tracking_note(tracking: dict, daily: list[dict]) -> str:
     """전환이 잡히던 계정에서 사흘 넘게 0건이면 '정상' 대신 마지막으로 잡힌 날과 코드가 페이지에 있는지를 말함.
     예전엔 28일 안에 한 건만 있어도 '전환 추적이 동작하고 있습니다'라고만 나와, 끊긴 뒤에도 정상으로 보였음 (12-26 한 고객)."""
     hit = next((i for i in range(len(daily) - 1, -1, -1) if daily[i].get("conv") or daily[i].get("sales")), None)
-    if tracking.get("status") != "ok" or hit is None or len(daily) - 1 - hit < DRY_DAYS:
+    after = daily[hit + 1:] if hit is not None else []
+    ran = sum(1 for d in after if d.get("cost", 1) > 0 or (d.get("clk") or 0) > 0)       # 광고가 멈춘 날의 0건은 이상한 일이 아님
+    if tracking.get("status") != "ok" or hit is None or ran < DRY_DAYS:
         return ""
     pages = [p for p in tracking.get("pages") or [] if not p.get("platform") and 0 < (p.get("status") or (200 if p.get("smartstore") else 0)) < 400]
     code = ("" if not pages else "추적 코드는 확인한 페이지에 그대로 있습니다. 실제 주문이 있었다면 주문 완료 페이지의 전환 스크립트를 확인해 주세요." if all(p.get("wcs") for p in pages)
             else "추적 코드가 보이지 않는 페이지가 있습니다. 실제 주문이 있었다면 추적이 빠졌을 수 있습니다.")
     y, m, d = daily[hit]["date"].split("-")
-    return f"마지막으로 전환이 잡힌 날은 {int(m)}월 {int(d)}일이고, 그 뒤 {len(daily) - 1 - hit}일은 0건입니다 (최근 이틀은 늦게 잡힐 수 있음). {code}".strip()
+    return f"마지막으로 전환이 잡힌 날은 {int(m)}월 {int(d)}일이고, 그 뒤 {'' if ran == len(after) else '광고가 나간 '}{ran}일은 0건입니다 (최근 이틀은 늦게 잡힐 수 있음). {code}".strip()
 
 
 def stop_cause(bizmoney: float | None, day_cost: float, ad_kinds: dict[str, int] | None, cpc: float = 0) -> tuple[str, str]:
