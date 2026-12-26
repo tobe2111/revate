@@ -18,7 +18,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import naver_api  # noqa: E402
 from accounts import dashboard_accounts, load_accounts  # noqa: E402
 from analyze import Settings, exposure_profile, spend_profile, public_text  # noqa: E402
-from collect import build_report, weekly_past  # noqa: E402
+from collect import build_report, start_bids, weekly_past  # noqa: E402
 from naver_api import NaverAds  # noqa: E402
 from run import KST, Dashboard, is_managed, pulse_line  # noqa: E402
 
@@ -103,6 +103,11 @@ def main() -> int:
                 line += " | 자동 등록한 것의 네이버 상태: " + " · ".join(f"{k} " + ", ".join(f"{s} {n}개" for s, n in v.items()) for k, v in g["added"].items())
             pk = rep.get("positiveKeywords") or []
             line += f" | 새 키워드 후보 중 시작 입찰가 받음 {sum(1 for k in pk if k.get('bid'))}/{len(pk)}개"
+            try:            # 리허설은 AI 를 안 써 후보가 거의 없음: 흔한 낱말로 네이버가 예상 입찰가를 주는지만 (개수만)
+                probe = [{"term": t, "adgroupId": "grp-probe"} for t in ("우산", "텀블러", "캠핑의자")]
+                line += f" · 흔한 낱말로 확인 {start_bids(api, client['id'], probe)}/{len(probe)}개"
+            except Exception as e:  # noqa: BLE001
+                problems.append(f"{tag}: 새 키워드 시작 입찰가를 못 받음 ({type(e).__name__})")
             x = g.get("expand") or {}
             if x:
                 line += (f" | 오늘 아침 리포트로 새 키워드 등록을 돌리면: 후보 {x.get('candidates')}개 중 {x.get('fits')}개 등록"
