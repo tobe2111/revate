@@ -39,6 +39,20 @@ def plan_month(report: dict) -> int:
     return round(sum(max(x.get("saveDay") or 0, x.get("gainDay") or 0) for x in (report.get("plan") or [])) * 30)
 
 
+HEAD_SHARE = 0.03      # 한 달 광고비의 이 몫보다 작은 효과는 제목 · 결론 줄에 내세우지 않음 (63만 원 쓰는 곳에 '한 달 +1만 원'). ads-report.js 의 BIG 과 같게
+
+
+def head_month(report: dict) -> int:
+    """결론 줄에 내세울 만한 한 달 효과, 작으면 0."""
+    m, days = plan_month(report), max((report.get("period") or {}).get("days") or 14, 1)
+    return m if m >= max(10_000, (report.get("totals") or {}).get("cost", 0) / days * 30 * HEAD_SHARE) else 0
+
+
+def only_cuts(report: dict) -> bool:
+    """효과가 모두 '광고비를 덜 쓰는 것'인지, 더 버는 것이 아니므로 '+' 로 말하지 않음."""
+    return _no_margin(report) or (report.get("mode") in ("efficiency", "leads") and not any(x.get("gainDay") for x in report.get("plan") or []))
+
+
 def headline(report: dict) -> str:
     """메일을 열기 전 받은편지함에서 보이는 결론 한 줄: 무엇을 썼고 무엇이 났고, 할 일을 하면 얼마가 달라지는지."""
     t = report.get("totals") or {}
@@ -52,9 +66,9 @@ def headline(report: dict) -> str:
         got = f"광고비 {_man(t.get('cost', 0))}으로 매출 {_man(t.get('sales', 0))}"
     plan = report.get("plan") or []
     n = min(5, sum(1 for x in plan if max(x.get("saveDay") or 0, x.get("gainDay") or 0) > 0))  # 대시보드 맨 위 줄과 같은 셈
-    m = plan_month(report)
-    if n and m >= 10_000:
-        if _no_margin(report):      # 광고비를 덜 쓰는 만큼 매출도 줄 수 있음, 마진율을 모르면 '이득'이라 하지 않음
+    m = head_month(report)
+    if n and m:
+        if only_cuts(report):      # 광고비를 덜 쓰는 만큼 매출도 줄 수 있음, 마진율을 모르면 '이득'이라 하지 않음
             return f"{got}. 할 일 {n}개만 하면 한 달 광고비를 약 {_man(m)} 줄일 수 있습니다."
         verb = "효과가 납니다" if mode in ("efficiency", "leads") else "더 남습니다"
         return f"{got}. 할 일 {n}개만 하면 한 달 약 {_man(m)} {verb}."
@@ -68,8 +82,8 @@ def subject_line(report: dict, name: str, day, weekly: bool = False) -> str:
     """메일 제목. 날짜만 있던 제목에 '얼마가 달라지는지'를 붙여, 열지 않아도 오늘 볼 이유가 보이게."""
     alerts = report.get("alerts") or []
     kind = "주간 광고 리포트" if weekly else "광고 리포트"
-    m = plan_month(report)
-    tail = "" if m < 10_000 else f" · 한 달 광고비 약 {_man(m)} 줄이기" if _no_margin(report) else f" · 할 일 하면 한 달 +{_man(m)}"
+    m = head_month(report)
+    tail = "" if not m else f" · 한 달 광고비 약 {_man(m)} 줄이기" if only_cuts(report) else f" · 할 일 하면 한 달 +{_man(m)}"
     return f"[{kind}{' ⚠️ 확인 필요' if alerts else ''}] {name} 님 · {day:%m월 %d일}{tail}"
 
 

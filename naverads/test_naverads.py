@@ -3030,6 +3030,19 @@ class NaverAuditTest(unittest.TestCase):
         self.assertIn("한 종류뿐인 광고그룹 1개", titles)
         self.assertNotIn("g-tiny", api.calls)                       # 광고비 적은 그룹은 확인 안 함
 
+    def test_small_effect_not_headlined(self):
+        """광고비의 3%도 안 되는 효과는 제목에 내세우지 않고, 아끼는 것뿐이면 '+' 로 말하지 않음. 몇백 원짜리 낮추기는 할 일로 내지 않음."""
+        import datetime as dt
+        from mailer import headline, subject_line
+        from plan import build_plan
+        rep = lambda save, **kw: {"mode": "efficiency", "period": {"days": 30}, "totals": {"cost": 600000, "clk": 900}, "plan": [{"saveDay": save, "title": "낮추기"}], **kw}
+        self.assertNotIn("한 달", headline(rep(500))); self.assertNotIn("한 달", subject_line(rep(500), "가게", dt.date(2026, 12, 1)))
+        self.assertIn("한 달 광고비를 약 3만 원 줄일", headline(rep(1000))); self.assertNotIn("+", subject_line(rep(1000), "가게", dt.date(2026, 12, 1)))
+        it = lambda i, cost, sales: {"id": i, "level": "keyword", "name": i, "adgroup": "g", "campaign": "c", "verdict": "감액", "cost": cost, "clk": 50, "sales": sales, "bid": 100, "suggestedBid": 80}
+        p = build_plan({"mode": "efficiency", "period": {"days": 28}, "totals": {"cost": 100000, "clk": 100}, "items": [it("k1", 90000, 56000), it("k2", 300, 0)]})
+        downs = {o["id"]: o for o in p if o["kind"] == "down"}
+        self.assertEqual(list(downs), ["down:k1"]); self.assertEqual(downs["down:k1"]["salesDay"], 2000)
+
     def test_big_money_first(self):
         """2~3일치 남은 충전금은 할 일 맨 위, 광고비 대부분이 새는 확장 검색은 작은 세팅보다 위 (12-26 실제 고객)."""
         from plan import build_plan
