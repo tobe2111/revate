@@ -687,6 +687,9 @@ def _extras(api, cid, s, result, daily, camp_name, group_names, product_items, t
                                        f"검색수를 확인한 것만 골랐습니다. 예) {', '.join(k['term'] + f'(월 {k['monthly']:,}회)' for k in ai_kw[:3])}"})
     if out.get("positiveKeywords"):
         soft("새 키워드 시작 입찰가", lambda: start_bids(api, cid, out["positiveKeywords"]))
+    p3 = soft("3위 예상 입찰가", lambda: pos3_bids(api, cid, result["items"]))
+    if p3:
+        out["pos3Bids"] = p3
     if neg:
         out["negativeKeywords"] = neg
         only_ai = all(n.get("kind") == "ai" for n in neg)
@@ -1257,6 +1260,15 @@ def start_bids(api, cid: str, cands: list[dict]) -> int:
         if b:
             p["bid"], n = int(round(b / 10) * 10), n + 1
     return n
+
+
+def pos3_bids(api, cid: str, items: list[Item]) -> dict[str, int]:
+    """1~2위에 있는데 아직 전환이 없는 키워드의 3위 예상 입찰가 {키워드 번호: 원}, 광고비 큰 50개까지.
+    홈페이지가 '시험 중인 새 키워드'가 비싼 자리에 있을 때만 이 값 쪽으로 낮춤 (판정에는 쓰지 않음)."""
+    top = sorted((i for i in items if i.level == "keyword" and i.bid > 0 and i.cost > 0 and 0 < i.rank <= 2 and not i.conv and not i.sales),
+                 key=lambda i: -i.cost)[:50]
+    got = api.position_bids(cid, {i.id: NEW_KW_POSITION for i in top}) if top else {}
+    return {i.id: round(got[i.id]) for i in top if 0 < got.get(i.id, 0) < i.bid}
 
 
 def buy_first(cands: list[dict], brand: str) -> list[dict]:

@@ -108,6 +108,7 @@ def main() -> int:
                 line += f" · 흔한 낱말로 확인 {start_bids(api, client['id'], probe)}/{len(probe)}개"
             except Exception as e:  # noqa: BLE001
                 problems.append(f"{tag}: 새 키워드 시작 입찰가를 못 받음 ({type(e).__name__})")
+            line += f" · 1~2위 무전환 키워드의 3위 입찰가 {len(rep.get('pos3Bids') or {})}개"
             x = g.get("expand") or {}
             if x:
                 line += (f" | 오늘 아침 리포트로 새 키워드 등록을 돌리면: 후보 {x.get('candidates')}개 중 {x.get('fits')}개 등록"
