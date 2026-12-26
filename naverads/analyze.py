@@ -842,6 +842,9 @@ def now_lines(alerts: list[dict], weekly: dict | None, lines: list[str], days: i
     if halt:
         keep = [x for x in lines if not x.startswith(("입찰가를 낮출", "끄기를 검토할", "광고비를 늘릴"))]      # 멈춘 광고의 입찰가는 지금 바꿔도 달라질 게 없음
         return [f"{halt['title']}. {halt['detail']}", *(["아래 숫자는 멈추기 전에 나간 광고 기준입니다."] if keep else []), *keep]
+    low = next((a for a in alerts or [] if a.get("type") == "balance"), None)
+    if low:                                     # 며칠 안에 멈출 광고면 숫자보다 충전이 먼저
+        return [f"{low['title']}. " + str(low["detail"]).split(" 가장 많이 변한")[0], *now_lines([], weekly, lines)]
     now, prev = (weekly or {}).get("this") or {}, (weekly or {}).get("prev") or {}
     c1, c0, k1, k0 = now.get("cost") or 0, prev.get("cost") or 0, now.get("clk") or 0, prev.get("clk") or 0
     if k0 < 20 or c0 <= 0:

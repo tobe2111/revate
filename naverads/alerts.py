@@ -17,6 +17,11 @@ SURE_ZERO = 4.6           # 평소대로면 이만큼 나왔어야 하는데 0�
 LOW_BALANCE_DAYS = 3      # 잔액이 평소 며칠치 광고비보다 적으면
 
 
+def left_label(days: float) -> str:
+    """충전금이 며칠치인지. '약 0.0일치' · '약 0.3일치'는 읽어도 뜻이 안 와서 하루가 안 되면 말로."""
+    return "거의 없음" if days < 0.1 else "하루치도 안 남음" if days < 1 else f"약 {days:.1f}일치"
+
+
 def stopped_days(daily: list[dict]) -> int:
     """마지막 날부터 거꾸로 광고비 · 클릭이 모두 0인 날 수."""
     n = 0
@@ -139,8 +144,9 @@ def find_alerts(daily: list[dict], *, has_conversion: bool, bizmoney: float | No
         days = bizmoney / run_cost
         alerts.append({
             "level": "높음" if days < 1 else "주의",
-            "title": f"비즈머니 잔액 {won(bizmoney)} (약 {days:.1f}일치)",
-            "detail": "잔액이 떨어지면 광고가 바로 멈춥니다. 충전이 필요합니다.",
+            "title": f"충전금(비즈머니)이 바닥남, 잔액 {won(bizmoney)}" if days < 0.1 else f"비즈머니 잔액 {won(bizmoney)} ({left_label(days)})",
+            "detail": "광고가 이미 멈췄거나 곧 멈춥니다. 네이버 광고시스템 오른쪽 위 '비즈머니'에서 충전하면 다시 나갑니다." if days < 0.1 else
+                      "잔액이 떨어지면 광고가 바로 멈춥니다. 충전이 필요합니다.",
             "type": "balance", "bizmoney": round(bizmoney), "daysLeft": round(days, 2), "avgCost": round(run_cost),
         })
     return alerts
