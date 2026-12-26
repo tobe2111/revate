@@ -101,6 +101,8 @@ def main() -> int:
                          f" {' / '.join(p.get('why') or [])} {p.get('error') or ''}").rstrip()
             if g.get("added"):
                 line += " | 자동 등록한 것의 네이버 상태: " + " · ".join(f"{k} " + ", ".join(f"{s} {n}개" for s, n in v.items()) for k, v in g["added"].items())
+            pk = rep.get("positiveKeywords") or []
+            line += f" | 새 키워드 후보 중 시작 입찰가 받음 {sum(1 for k in pk if k.get('bid'))}/{len(pk)}개"
             x = g.get("expand") or {}
             if x:
                 line += (f" | 오늘 아침 리포트로 새 키워드 등록을 돌리면: 후보 {x.get('candidates')}개 중 {x.get('fits')}개 등록"

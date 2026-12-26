@@ -63,6 +63,7 @@ AI_KW_MAX_MONTHLY = 50000 # 이보다 많이 검색되는 넓은 말은 시험 �
 AI_KW_MAX = 20            # 리포트에 올릴 새 키워드 후보 최대 수
 AI_KW_MIN_MONTHLY = 50    # 네이버 키워드 도구 월간 검색수(PC+모바일)가 이 이상인 제안만
 AI_KW_EST_CTR = 0.02      # 새 키워드 하루 광고비 어림에 쓰는 클릭률 (보수적으로 높게)
+NEW_KW_POSITION = 3        # 새 키워드 시험을 시작할 목표 순위 (1위 자리는 비싸 몇 번 눌리면 시험 돈이 끝남)
 AI_KW_FALLBACK_CPC = 500  # 그룹 클릭 단가를 모를 때
 BUDGET_WEEK = 7           # 예산이 '늘 모자란지' 볼 최근 일수
 DETAIL_DAYS = 14          # 시간대 · 기기를 상세 보고서로 볼 최근 일수 (/stats 나눔이 비어서, insights.detail_breakdown)
@@ -684,6 +685,8 @@ def _extras(api, cid, s, result, daily, camp_name, group_names, product_items, t
             insights.append({"type": "expand", "title": f"AI 가 찾은 새 키워드 {len(ai_kw)}개",
                              "detail": "잘 되는 광고그룹의 상품을 살 사람이 검색할 만한 말을 AI 가 제안하고, 네이버 키워드 도구로 "
                                        f"검색수를 확인한 것만 골랐습니다. 예) {', '.join(k['term'] + f'(월 {k['monthly']:,}회)' for k in ai_kw[:3])}"})
+    if out.get("positiveKeywords"):
+        soft("새 키워드 시작 입찰가", lambda: start_bids(api, cid, out["positiveKeywords"]))
     if neg:
         out["negativeKeywords"] = neg
         only_ai = all(n.get("kind") == "ai" for n in neg)
@@ -1240,6 +1243,20 @@ def ai_keywords(api, cid, items, text_ads, brand, ai_flag, lenient: bool = False
            for c in cands if AI_KW_MIN_MONTHLY <= vol.get(c["keyword"], 0) <= AI_KW_MAX_MONTHLY
            and not any(junk_hit(w, c["keyword"].lower()) for w in JUNK_WORDS)]
     return buy_first(out, brand)[:AI_KW_MAX]
+
+
+def start_bids(api, cid: str, cands: list[dict]) -> int:
+    """새 키워드 후보마다 네이버의 3위 예상 입찰가(모바일)를 'bid' 로 붙임. 붙인 개수를 돌려줌.
+    홈페이지는 이 값과 광고그룹 기본 입찰가 중 낮은 쪽으로 시작하므로 지금보다 비싸게 시작하는 일은 없음.
+    12-26: 그룹 기본 입찰가로 넣은 새 키워드가 1위에 붙어, 클릭 몇 번에 시험할 돈을 다 써 다른 후보가 기다렸음."""
+    terms = {p["term"]: NEW_KW_POSITION for p in cands if p.get("term") and p.get("adgroupId")}
+    got = {k.replace(" ", ""): v for k, v in (api.position_bids_kw(cid, terms) if terms else {}).items()}
+    n = 0
+    for p in cands:
+        b = got.get(str(p.get("term") or "").replace(" ", "")) if p.get("adgroupId") else None
+        if b:
+            p["bid"], n = int(round(b / 10) * 10), n + 1
+    return n
 
 
 def buy_first(cands: list[dict], brand: str) -> list[dict]:

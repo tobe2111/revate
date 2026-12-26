@@ -536,6 +536,21 @@ class AlertTest(unittest.TestCase):
         gap = [{**self.day(10000, conv=0, sales=0), "clk": 10}] * 4
         self.assertEqual(find_alerts(rare * 3 + gap, has_conversion=True), [])                    # 일주일에 한 건 팔리는 곳의 나흘 0건
 
+    def test_start_bids(self):
+        from collect import start_bids
+        asked = {}
+
+        class Api:
+            def position_bids_kw(self, cid, targets):
+                asked.update(targets)
+                return {"가짜말": 423.0}
+        c = [{"term": "가짜 말", "adgroupId": "grp-1"}, {"term": "모르는말", "adgroupId": "grp-1"}, {"term": "그룹없음"}]
+        self.assertEqual(start_bids(Api(), "1", c), 1)
+        self.assertEqual(asked, {"가짜 말": 3, "모르는말": 3})
+        self.assertEqual(c[0]["bid"], 420)
+        self.assertNotIn("bid", c[1])
+        self.assertNotIn("bid", c[2])
+
     def test_public_text(self):
         import contextlib, io
         import run
