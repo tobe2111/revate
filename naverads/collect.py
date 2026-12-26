@@ -11,7 +11,7 @@ from ai import (classify_search_terms, explain_alert, extension_ideas, suggest_a
 from analyze import (TARGET_CPC_SHARE, Item, bid_in_range, Settings, analyze, evaluate, has_conversion_data, judge_efficiency, margin_guess, margin_proof, now_lines, rule_summary, set_verdict, shrink_and_judge,
                      verdict_summary, won)
 from insights import (JUNK_WORDS, junk_hit, winning_ads, breakdown_rows, low_ctr_ads, ad_profile, negative_candidates, parse_search_terms,
-                      segment_insights, weekday_rows, hour_blocks, detail_breakdown, detail_index)
+                      segment_insights, weekday_rows, hour_blocks, detail_breakdown, detail_index, ctr_drops)
 from conversions import BASIS_NAMES, aggregate, parse_rows as parse_conv, trustworthy
 from conversions import apply as apply_conv
 from naver_api import NaverAds, NaverAdsError, to_num
@@ -1594,6 +1594,12 @@ def build_report(api: NaverAds, client: dict, s: Settings, today: dt.date, *,
         from leads import health
         kws = [it for it in result["items"] if it.level == "keyword"]
         alerts.extend(health(lead_info, sum(it.clk for it in kws), kw_cost=sum(it.cost for it in kws)))
+    if kind == "daily" and type(api).stat_reports is NaverAds.stat_reports:
+        try:                              # 미리 받아 둔 상세 보고서로만 (네이버를 더 부르지 않음)
+            days = [(last_day - dt.timedelta(days=i)).isoformat() for i in range(DETAIL_DAYS)]
+            alerts.extend(ctr_drops(api.stat_reports(cid, "AD_DETAIL", days), {g: n for g, (_, n) in group_names.items()}))
+        except Exception as e:  # noqa: BLE001
+            diagnostics.append(f"클릭률 급락 확인 실패: {type(e).__name__}")
     if any(a.get("level") == "높음" for a in alerts) and camp_name and daily:
         try:
             alert_causes(api, cid, alerts, camp_name, dt.date.fromisoformat(daily[-1]["date"]), s, use_ai)
