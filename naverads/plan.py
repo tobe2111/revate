@@ -217,7 +217,8 @@ def build_plan(report: dict) -> list[dict]:
         add(f"shift:{b.get('fromId')}:{b.get('toId')}", "budget", b["title"], b.get("detail", "") + " (총 광고비는 그대로)",
             "budget", "보통")
     for b in report.get("budgetLimited") or []:
-        add(f"budget:{b.get('campaignId')}", "budget", b.get("title", ""), b.get("detail", ""), "budget", "보통")
+        add(f"budget:{b.get('campaignId')}", "budget", b.get("title", ""), b.get("detail", ""),
+            "budget" if "늘리기보다" not in str(b.get("detail")) else NAVER + "이 캠페인의 비싼 키워드 입찰가를 낮추고, 엉뚱한 검색어를 제외 키워드로 등록 (하루 예산은 그대로)", "보통")      # 이유는 '늘리지 말라'인데 방법은 '예산 수정'이던 어긋남
 
     # 5) 시간대 · 기기, 이익 기준 제안은 리포트 인사이트에서, 전환이 없는 계정은 클릭 단가로
     for x in report.get("insights") or []:
@@ -255,7 +256,7 @@ def build_plan(report: dict) -> list[dict]:
     # 6) 광고 문구 · 품질 · 확장소재
     for t in report.get("adTests") or []:
         add(f"ab:{t.get('loserAdId')}", "copy", f"'{t.get('adgroup')}' 덜 눌리는 문구 끄기: '{t.get('loser')}'",
-            f"클릭률 {round((t.get('loserCtr') or 0) * 100, 2)}% vs 이긴 문구 {round((t.get('winnerCtr') or 0) * 100, 2)}%"
+            f"이 문구 클릭률 {round((t.get('loserCtr') or 0) * 100, 2)}%, 더 잘 눌리는 문구 {round((t.get('winnerCtr') or 0) * 100, 2)}%"
             f" (확실도 {round((t.get('confidence') or 0) * 100)}%)", "auto", "높음")
     # 돈 많이 쓰는 것부터 다섯, 나머지는 리포트 표에. 고칠 방법이 같은 키워드는 한 줄로 묶고, 한 달 몇백 원 쓰는 키워드는 내지 않음 (12-25: 같은 문장 다섯 줄 · 77원짜리 할 일)
     offs = {o["id"].split(":", 1)[1] for o in out if o["kind"] == "stop"}

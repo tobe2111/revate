@@ -3030,6 +3030,13 @@ class NaverAuditTest(unittest.TestCase):
         self.assertIn("한 종류뿐인 광고그룹 1개", titles)
         self.assertNotIn("g-tiny", api.calls)                       # 광고비 적은 그룹은 확인 안 함
 
+    def test_budget_how_matches_why(self):
+        """'예산을 늘리기보다 입찰가부터' 라고 하면서 방법에 '하루 예산 수정'을 적지 않음."""
+        from plan import build_plan
+        how = lambda d: next(o for o in build_plan({"period": {"days": 28}, "totals": {"cost": 280000, "clk": 700}, "budgetLimited": [{"campaignId": "c", "title": "예산이 일찍 바닥남", "detail": d}]}) if o["kind"] == "budget")["howText"]
+        self.assertIn("하루 예산은 그대로", how("예산을 늘리기보다 입찰가부터 정리하세요."))
+        self.assertIn("하루 예산 수정", how("하루 예산을 늘리는 것을 추천합니다."))
+
     def test_small_effect_not_headlined(self):
         """광고비의 3%도 안 되는 효과는 제목에 내세우지 않고, 아끼는 것뿐이면 '+' 로 말하지 않음. 몇백 원짜리 낮추기는 할 일로 내지 않음."""
         import datetime as dt
@@ -4863,8 +4870,8 @@ class EfficiencyBidTest(unittest.TestCase):
                1150: {"clicks": 103, "cost": 55000}, 1300: {"clicks": 104, "cost": 60000}}
         n, it = self._run(est)
         self.assertEqual((n, it.verdict, it.suggested_bid), (1, "감액", 850))
-        self.assertIn("가성비 지점", it.note)
-        self.assertIn("광고비 약 16% 줄고", it.note)
+        self.assertIn("낮추면 광고비는 약", it.note)
+        self.assertIn("광고비는 약 16% 줄고", it.note)
 
     def test_raises_when_extra_clicks_are_cheap(self):
         est = {700: {"clicks": 60, "cost": 25000}, 850: {"clicks": 80, "cost": 33000}, 1000: {"clicks": 100, "cost": 42000},
