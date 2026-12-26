@@ -41,7 +41,7 @@ from ai import _payload, weekly_memo, write_comment   # noqa: E402
 from calibrate import tune                         # noqa: E402
 from channels import attach as attach_channels, fetch_store   # noqa: E402
 from analyze import Settings, eff_tracked, eff_why, public_text, rule_summary, won    # noqa: E402
-from collect import PERIOD_DAYS, add_baseline, build_monthly, build_report, weekly_past, previous_month   # noqa: E402
+from collect import PERIOD_DAYS, add_baseline, build_monthly, build_report, code_faults, weekly_past, previous_month   # noqa: E402
 from mailer import (Mailer, build_html, build_monthly_html, build_monthly_text,  # noqa: E402
                     build_text, message, monthly_subject, stop_url, subject_line)
 from naver_api import NaverAds, NaverAdsError      # noqa: E402
@@ -1094,6 +1094,8 @@ def log_diagnostics(report: dict, shapes_logged: set) -> None:
                     if isinstance(d, str) and " 실패" in d and not d.startswith("모양 ")})
     if fails:
         log("  부가 분석 실패: " + " / ".join(fails[:5]))
+    if code_faults(report):
+        log("  ⚠ 코드 오류: 부가 분석이 자료 탓이 아니라 코드 탓에 빠짐, 고쳐야 함")
 
 
 def verdict_counts(report: dict) -> str:

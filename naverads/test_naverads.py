@@ -587,6 +587,20 @@ class AlertTest(unittest.TestCase):
             self.assertNotIn(w, out.getvalue())
         self.assertIn("성과 메모: 1줄", out.getvalue())
 
+    def test_period_days_stays_number(self):
+        """기간 일수가 다른 값으로 덮이지 않고, 부가 분석이 코드 오류로 빠지지 않음 (12-27)."""
+        from collect import add_baseline, code_faults
+        api = FakeAPI()
+        rep = build_report(api, {"id": "1", "name": "샵"}, Settings(), dt.date(2026, 11, 30))
+        p = rep["period"]
+        self.assertEqual(p["days"], (dt.date.fromisoformat(p["until"]) - dt.date.fromisoformat(p["since"])).days + 1)
+        self.assertEqual(code_faults(rep), [])
+        self.assertIn("plan", rep)
+        add_baseline(api, rep, "2026-10-01", Settings())
+        self.assertIn("baseline", rep)
+        bad = {"period": {"days": ["2026-11-01"]}, "diagnostics": ["실행 계획표 실패: TypeError", "지난 기간 성과 실패: NaverAdsError"]}
+        self.assertEqual(code_faults(bad), ["실행 계획표 실패: TypeError", "기간 일수가 숫자가 아님"])
+
     def test_tracking_note(self):
         from alerts import tracking_note
         day = lambda n, conv: {"date": f"2026-11-{n:02d}", "conv": conv, "sales": 0}

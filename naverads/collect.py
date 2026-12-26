@@ -251,6 +251,20 @@ def naver_profit(report: dict) -> bool:
     return report.get("mode") == "profit" and not (li.get("used") and not li.get("naverConv"))
 
 
+# 네이버가 늦거나 자료가 없어서가 아니라 우리 코드가 틀렸을 때 나는 오류들. 부가 분석은 실패해도 리포트가 나가게 감싸 두어 조용히 넘어가므로 따로 찾음
+CODE_ERRORS = ("TypeError", "NameError", "UnboundLocalError", "AttributeError", "KeyError", "IndexError")
+
+
+def code_faults(report: dict) -> list[str]:
+    """리포트가 만들어지긴 했지만 코드가 틀린 흔적. 합치기 전 리허설이 이것으로 막음
+    (12-27: 기간 일수가 날짜 목록으로 덮여 실행 계획표가 모두 빠지고 한 곳은 리포트가 통째로 실패했는데, 리허설은 '문제 없음'이었음)."""
+    out = [str(x)[:80] for x in report.get("diagnostics") or [] if "실패" in str(x) and any(e in str(x) for e in CODE_ERRORS)]
+    n = (report.get("period") or {}).get("days")
+    if type(n) is not int or n < 1:
+        out.append("기간 일수가 숫자가 아님")
+    return out
+
+
 def add_baseline(api: NaverAds, report: dict, started_at: str, s: Settings) -> None:
     """성과 증명: 서비스 시작 전 30일 하루 평균 vs 최근 기간 하루 평균."""
     try:
@@ -1632,8 +1646,8 @@ def build_report(api: NaverAds, client: dict, s: Settings, today: dt.date, *,
         alerts.extend(health(lead_info, sum(it.clk for it in kws), kw_cost=sum(it.cost for it in kws)))
     if kind == "daily" and type(api).stat_reports is NaverAds.stat_reports:
         try:                              # 미리 받아 둔 상세 보고서로만 (네이버를 더 부르지 않음)
-            days = [(last_day - dt.timedelta(days=i)).isoformat() for i in range(DETAIL_DAYS)]
-            alerts.extend(ctr_drops(api.stat_reports(cid, "AD_DETAIL", days), {g: n for g, (_, n) in group_names.items()}))
+            detail_days = [(last_day - dt.timedelta(days=i)).isoformat() for i in range(DETAIL_DAYS)]      # 'days'(판정 기간 일수)를 덮어쓰지 않게 (12-27)
+            alerts.extend(ctr_drops(api.stat_reports(cid, "AD_DETAIL", detail_days), {g: n for g, (_, n) in group_names.items()}))
         except Exception as e:  # noqa: BLE001
             diagnostics.append(f"클릭률 급락 확인 실패: {type(e).__name__}")
     if any(a.get("level") == "높음" for a in alerts) and camp_name and daily:

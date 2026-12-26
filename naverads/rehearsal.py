@@ -18,7 +18,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import naver_api  # noqa: E402
 from accounts import dashboard_accounts, load_accounts  # noqa: E402
 from analyze import Settings, exposure_profile, spend_profile, public_text  # noqa: E402
-from collect import build_report, start_bids, weekly_past  # noqa: E402
+from collect import add_baseline, build_report, code_faults, start_bids, weekly_past  # noqa: E402
 from naver_api import NaverAds  # noqa: E402
 from run import KST, Dashboard, is_managed, pulse_line  # noqa: E402
 
@@ -62,10 +62,13 @@ def main() -> int:
             api = accounts.api_for(client["id"])
             api.deadline = time.time() + CLIENT_S
             rep = build_report(api, client, Settings.from_dict(conf), today, use_ai=False, creative_ai=False)
+            if conf.get("startedAt"):              # 아침 실행이 이어서 하는 계산도 함께 (12-27: 여기서만 나는 오류를 못 봤음)
+                add_baseline(api, rep, conf["startedAt"], Settings.from_dict(conf))
         except Exception as e:  # noqa: BLE001
             problems.append(f"{tag}: 분석 오류 {type(e).__name__}")
             print(f"{tag}: 분석 오류 {type(e).__name__}")
             continue
+        problems.extend(f"{tag}: 코드 오류, {public_text(x)}" for x in code_faults(rep))
         items = rep.get("items") or []
         verdicts: dict[str, int] = {}
         for it in items:
