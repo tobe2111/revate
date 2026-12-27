@@ -53,6 +53,60 @@ def only_cuts(report: dict) -> bool:
     return _no_margin(report) or (report.get("mode") in ("efficiency", "leads") and not any(x.get("gainDay") for x in report.get("plan") or []))
 
 
+def halt_alert(report: dict) -> dict | None:
+    """광고가 지금 멈춰 있다는 경고. 이때는 할 일보다 다시 켜는 것이 먼저."""
+    return next((a for a in report.get("alerts") or [] if a.get("type") == "stopped" or a.get("stoppedDays")), None)
+
+
+def alert_tag(report: dict) -> str:
+    """제목에 붙일 짧은 말: 무엇을 확인해야 하는지 열지 않아도 보이게. 경고가 없으면 ''."""
+    alerts = report.get("alerts") or []
+    halt = halt_alert(report)
+    if halt:
+        n = int(halt.get("stoppedDays") or halt.get("days") or 0)
+        return f"광고 {n}일{' 넘게' if '넘게' in str(halt.get('title') or '') else '째'} 멈춤" if n else "광고 멈춤"
+    low = next((a for a in alerts if a.get("type") == "balance"), None)
+    if low:
+        d = float(low.get("daysLeft") or 0)
+        return "충전금 하루치도 안 남음" if d < 1 else f"충전금 약 {d:.1f}일치 남음".replace(".0일", "일")
+    t = str((alerts[0] if alerts else {}).get("title") or "")
+    return "" if not alerts else t if 0 < len(t) <= 22 else "확인 필요"
+
+
+def _basis(report: dict) -> str:
+    """무엇을 기준으로 본 리포트인지. 마진을 쓰지 않은 리포트에 '마진 25% 기준'이라 하지 않음."""
+    mode = report.get("mode")
+    if mode == "efficiency":
+        return "클릭 효율 기준"
+    if mode == "leads":
+        return "문의 기준"
+    return "마진율 입력 전" if _no_margin(report) else f"마진 {report['settings']['margin']:g}% 기준"
+
+
+def _track_kpi(report: dict) -> str:
+    """전환을 못 세는 고객의 칸. 네이버 플레이스 · 블로그로 바로 가는 광고는 설정을 해도 셀 수 없으므로 '설정 안 됨'이라 하지 않음."""
+    if (report.get("tracking") or {}).get("status") == "platform":
+        return _kpi("전화 · 예약", "셀 수 없음", "플레이스 · 블로그로 바로 가는 광고")
+    return _kpi("구매 · 문의", "아직 못 셈", "추적 코드를 넣으면 셀 수 있음", "#d97706")
+
+
+def _save_kpi(report: dict) -> str:
+    """아낄 돈이 없으면 '약 0원' 대신 최근 7일에 쓴 돈."""
+    if round(report.get("saving") or 0) > 0:
+        return _kpi("아낄 수 있는 돈", "약 " + won(report["saving"]), "비싼 클릭 입찰가를 낮추면")
+    w = (report.get("weekly") or {}).get("this") or {}
+    if w.get("cost"):
+        return _kpi("최근 7일 광고비", won(w["cost"]), f"클릭 {round(w.get('clk') or 0):,}회")
+    t = report["totals"]
+    return _kpi("광고를 누른 횟수", f"{round(t.get('clk') or 0):,}회", f"노출 {round(t.get('imp') or 0):,}회")
+
+
+def _fresh_lines(report: dict, lines: list[str]) -> list[str]:
+    """위 경고 상자에 이미 나온 말로 시작하는 코멘트는 빼고 (같은 글이 두 번 나오지 않게)."""
+    titles = [str(a.get("title") or "") for a in report.get("alerts") or []]
+    return [x for x in lines if not any(t and x.strip().startswith(t) for t in titles)]
+
+
 def headline(report: dict) -> str:
     """메일을 열기 전 받은편지함에서 보이는 결론 한 줄: 무엇을 썼고 무엇이 났고, 할 일을 하면 얼마가 달라지는지."""
     t = report.get("totals") or {}
@@ -64,6 +118,9 @@ def headline(report: dict) -> str:
         got = f"광고비 {_man(t.get('cost', 0))}으로 클릭 {t.get('clk', 0):,}번"
     else:
         got = f"광고비 {_man(t.get('cost', 0))}으로 매출 {_man(t.get('sales', 0))}"
+    halt = halt_alert(report)
+    if halt:      # 멈춘 광고에 '클릭 748번, 할 일 1개'로 시작하면 잘 나가는 줄 앎
+        return f"{str(halt.get('title') or '광고가 멈춰 있습니다').rstrip('.')}. 다시 켜는 것이 먼저입니다."
     plan = report.get("plan") or []
     n = min(5, sum(1 for x in plan if max(x.get("saveDay") or 0, x.get("gainDay") or 0) > 0))  # 대시보드 맨 위 줄과 같은 셈
     m = head_month(report)
@@ -80,11 +137,11 @@ def headline(report: dict) -> str:
 
 def subject_line(report: dict, name: str, day, weekly: bool = False) -> str:
     """메일 제목. 날짜만 있던 제목에 '얼마가 달라지는지'를 붙여, 열지 않아도 오늘 볼 이유가 보이게."""
-    alerts = report.get("alerts") or []
+    tag = alert_tag(report)
     kind = "주간 광고 리포트" if weekly else "광고 리포트"
-    m = head_month(report)
+    m = 0 if halt_alert(report) else head_month(report)      # 멈춘 고객에게는 다시 켜는 것이 먼저
     tail = "" if not m else f" · 한 달 광고비 약 {_man(m)} 줄이기" if only_cuts(report) else f" · 할 일 하면 한 달 +{_man(m)}"
-    return f"[{kind}{' ⚠️ 확인 필요' if alerts else ''}] {name} 님 · {day:%m월 %d일}{tail}"
+    return f"[{kind}{f' ⚠️ {tag}' if tag else ''}] {name} 님 · {day:%m월 %d일}{tail}"
 
 
 FROM_ADDR = "jiwon@ur-team.com"
@@ -190,7 +247,7 @@ def build_html(report: dict, link: str, comment_lines: list[str], variant: str =
             + "</div></td></tr>"
             for i, x in enumerate(plan, 1))
     from ai import plain_text      # 예전에 저장된 코멘트 · 다른 경로로 온 글도 기호 없이
-    comment = "".join(f'<p style="margin:0 0 8px">{_e(plain_text(l))}</p>' for l in comment_lines if l.strip())
+    comment = "".join(f'<p style="margin:0 0 8px">{_e(plain_text(l))}</p>' for l in _fresh_lines(report, comment_lines) if l.strip())
     alerts = "".join(
         f'<div style="background:#ffffff;border:1px solid #dfe3e8;border-left:3px solid {"#c0262d" if a["level"] == "높음" else "#d08a00"};border-radius:4px;padding:12px 14px;margin-top:8px">'
         f'<div style="font-weight:600;font-size:14px;color:{"#c0262d" if a["level"] == "높음" else "#9a5b00"}">⚠️ {_e(a["title"])}</div>'
@@ -206,14 +263,14 @@ def build_html(report: dict, link: str, comment_lines: list[str], variant: str =
  <div style="background:#ffffff;border:1px solid #dfe3e8;border-radius:4px;padding:28px 24px">
   <div style="font-size:13px;color:#1747e6;font-weight:600">유어팀 {'주간 ' if variant == 'weekly' else ''}광고 리포트</div>
   <h1 style="font-size:21px;font-weight:600;letter-spacing:-0.02em;margin:6px 0 4px">{_e(report['client']['name'])} 님 네이버 광고 현황</h1>
-  <div style="font-size:12px;color:#646b75">{p['since']} ~ {p['until']} ({p['days']}일) · {'마진율 입력 전' if nm else f"마진 {report['settings']['margin']:g}% 기준"}</div>
+  <div style="font-size:12px;color:#646b75">{p['since']} ~ {p['until']} ({p['days']}일) · {_basis(report)}</div>
   <p style="font-size:16px;font-weight:600;line-height:1.55;letter-spacing:-0.01em;margin:14px 0 0;color:#0f1216">{_e(headline(report))}</p>
   <table style="width:100%;border-spacing:8px;margin:16px -8px 0"><tr>
-   {_kpi('어제 광고비', won(y['cost']), f"클릭 {y['clk']:,}회 · 전환매출 {won(y['sales'])}")}
+   {_kpi('어제 광고비', won(y['cost']), f"클릭 {y['clk']:,}회" + (f" · 전환매출 {won(y['sales'])}" if not efficiency or y.get('sales') or eff_tracked(report) else ""))}
    {_kpi(f"{p['days']}일 광고비", won(t['cost']), f"클릭당 {won(t['cost'] / t['clk'] if t['clk'] else 0)}") if efficiency else _kpi(f"{p['days']}일 광고로 생긴 구매 매출", won(t['sales']), f"광고비 {won(t['cost'])} · 마진율을 넣으면 이익 계산") if nm else _kpi(f"{p['days']}일 실제 남은 돈", won(t['profit']), f"광고비 {won(t['cost'])}", prof_color)}
   </tr><tr>
-   {_kpi('광고로 온 문의', f"{li['matched']:,}건", f"문의 1건에 {won(li['cpl'])} (전화 · 카톡 · 신청)") if li else _kpi('광고로 생긴 매출', won(t['sales']), f"{eff_why(report)} 이익 대신 클릭 효율로 판단") if eff_tracked(report) else _kpi('전환 추적', '설정 안 됨', '이익 계산 불가 · 효율로만 판단', '#d97706') if efficiency else _kpi('네이버 표시 ROAS', pct((report.get('naverShown') or t)['roas']), f"전환매출 {won((report.get('naverShown') or t)['sales'])}")}
-   {_kpi('아낄 수 있는 돈', '약 ' + won(report['saving']), '비싼 클릭 입찰가를 낮추면') if efficiency or nm else _kpi('손해 중인 광고비', won(report['lossCost']), f"아낄 수 있는 돈 약 {won(report['saving'])}", '#dc2626' if report['lossCost'] else '#0f172a')}
+   {_kpi('광고로 온 문의', f"{li['matched']:,}건", f"문의 1건에 {won(li['cpl'])} (전화 · 카톡 · 신청)") if li else _kpi('광고로 생긴 매출', won(t['sales']), f"{eff_why(report)} 이익 대신 클릭 효율로 판단") if eff_tracked(report) else _track_kpi(report) if efficiency else _kpi('네이버 표시 ROAS', pct((report.get('naverShown') or t)['roas']), f"전환매출 {won((report.get('naverShown') or t)['sales'])}")}
+   {_save_kpi(report) if efficiency or nm else _kpi('손해 중인 광고비', won(report['lossCost']), f"아낄 수 있는 돈 약 {won(report['saving'])}", '#dc2626' if report['lossCost'] else '#0f172a')}
   </tr></table>
   {f'<div style="margin-top:16px">{alerts}</div>' if alerts else ''}
   {(f'<div style="margin-top:16px;padding:12px 14px;border-radius:4px;background:#fffbeb;border-left:3px solid #d08a00;font-size:13px;color:#78350f">'
@@ -224,8 +281,8 @@ def build_html(report: dict, link: str, comment_lines: list[str], variant: str =
     f'리포트의 "최근 문의"에서 <b>계약됨 / 아님</b>을 눌러 주시면, 계약이 나는 키워드에 광고비를 더 쓰도록 판단합니다.</div>')
    if (report.get("leads") or {}).get("askMark") else ''}
   {('<h2 style="font-size:15px;font-weight:600;margin:20px 0 0">📊 지난주와 비교</h2>' + compare_table(report["weekly"]["this"], report["weekly"]["prev"], "이번 주(최근 7일)", "지난주", efficiency or nm)) if variant == "weekly" and report.get("weekly") else ''}
-  <h2 style="font-size:15px;font-weight:600;margin:20px 0 8px">💡 오늘의 코멘트</h2>
-  <div style="font-size:14px;line-height:1.7;color:#334155">{comment}</div>
+  {f'''<h2 style="font-size:15px;font-weight:600;margin:20px 0 8px">💡 오늘의 코멘트</h2>
+  <div style="font-size:14px;line-height:1.7;color:#334155">{comment}</div>''' if comment else ''}
   {f'<h2 style="font-size:15px;font-weight:600;margin:20px 0 4px">{"이번에 할 일 (효과 큰 순)" if plan else "추천 조치"}</h2><table style="width:100%;border-collapse:collapse;font-size:13px">{rows}</table>' if rows else ''}
   {_auto_offer(plan, link) if not autopilot else ''}
   <div style="text-align:center;margin:24px 0 4px">
@@ -371,7 +428,7 @@ def build_text(report: dict, link: str, comment_lines: list[str]) -> str:
         f"기간 {report['period']['since']} ~ {report['period']['until']}",
         f"광고비 {won(t['cost'])}" + (f" / 광고로 온 문의 {report['leads']['matched']:,}건" if report.get("mode") == "leads" and report.get("leads")
                                      else "" if report.get("mode") == "efficiency" else f" / {_sales_line(report)}" if _no_margin(report) else f" / 실제 남은 돈 {won(t['profit'])}"),
-        "", *[plain_text(l) for l in comment_lines], "", f"전체 대시보드: <{link}>", "",
+        "", *[plain_text(l) for l in _fresh_lines(report, comment_lines)], "", f"전체 대시보드: <{link}>", "",
     ])
 
 
