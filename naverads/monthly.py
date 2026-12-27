@@ -1,6 +1,8 @@
 """월간 보고서의 '한 달 요약'. 매일 리포트의 요약은 '지금 무엇을 할까'이고, 여기서는 '한 달이 어땠나'를 말함."""
 from __future__ import annotations
 
+import datetime as dt
+
 from analyze import eff_tracked, off_keyword_line, won
 
 SAME = 0.05            # 이보다 작은 변화는 '비슷'
@@ -70,3 +72,14 @@ def month_lines(rep: dict, lines: list[str], tracking: dict | None = None) -> li
     else:
         out.append("아직 구매 · 문의가 광고 덕분인지 세지 않고 있습니다. 홈페이지에 전환 추적을 붙이면 다음 달부터는 어떤 키워드가 실제로 팔리는지도 알려드립니다.")
     return out
+
+
+NEXT_N = 4
+
+
+def next_todos(rep: dict | None, month: tuple[int, int], today: dt.date) -> list[dict]:
+    """월간 보고서의 '다음 달에 먼저 할 일': 오늘 리포트의 할 일 앞쪽 몇 개.
+    바로 지난달 보고서에만 붙임 (오래된 달을 다시 만들 때 지금 할 일이 섞이지 않게)."""
+    if not rep or tuple(month) != ((today.year - 1, 12) if today.month == 1 else (today.year, today.month - 1)):
+        return []
+    return [{k: p[k] for k in ("title", "why", "effect", "how") if p.get(k)} for p in (rep.get("plan") or []) if p.get("title")][:NEXT_N]

@@ -369,6 +369,17 @@ def monthly_subject(report: dict, name: str) -> str:
     return f"[월간 광고 보고서] {name} 님 · {int(y)}년 {int(m)}월{tail}"
 
 
+def next_html(report: dict) -> str:
+    """월간 메일의 '다음 달에 먼저 할 일'."""
+    rows = "".join(
+        f'<div style="font-size:14px;line-height:1.55;margin-top:10px"><b>{i}. {_e(x["title"])}</b>'
+        + (f'<div style="font-size:12px;color:#646b75">{_e(x["why"])}</div>' if x.get("why") else "")
+        + f'<div style="font-size:12px;color:#646b75">{_e(x["effect"]) + " · " if x.get("effect") else ""}'
+        + ("자동 운영이 알아서 합니다" if x.get("how") == "auto" and report.get("autopilot") else "담당자와 상의해 진행합니다") + "</div></div>"
+        for i, x in enumerate(report.get("next") or [], 1))
+    return f'<h2 style="font-size:15px;font-weight:600;margin:20px 0 0">다음 달에 먼저 할 일</h2>{rows}' if rows else ""
+
+
 def build_monthly_html(report: dict, link: str) -> str:
     t, pm = report["totals"], report.get("prevMonth") or {}
     nm = _no_margin(report)
@@ -400,6 +411,7 @@ def build_monthly_html(report: dict, link: str) -> str:
  {(f'<p style="font-size:14px;margin-top:12px">📞 광고로 온 문의 <b>{li["matched"]:,}건</b> · 문의 1건에 <b>{won(li["cpl"])}</b> (전화 · 카톡 · 상담 신청)</p>') if li.get("matched") else ''}
  {'<p style="font-size:13px;color:#d97706;margin-top:12px">' + eff_why(report) + ' 이익은 계산하지 않았습니다.</p>' if report.get("mode") == "efficiency" and eff_tracked(report) else ''}
  {f'<h2 style="font-size:15px;font-weight:600;margin:20px 0 0">{"캠페인별" if len(report.get("campaigns") or []) <= 5 else "캠페인 상위 5개"}</h2><table style="width:100%;border-collapse:collapse;font-size:13px"><tr style="color:#646b75;font-size:12px"><td></td><td style="text-align:right;padding:0 6px">광고비</td><td style="text-align:right;padding:0 6px">{"클릭" if efficiency else "실제 이익"}</td></tr>{camps}</table>' if camps else ''}
+ {next_html(report)}
  <div style="text-align:center;margin:24px 0 4px">
   <a href="{_e(link)}" style="display:inline-block;background:#1747e6;color:#ffffff;text-decoration:none;font-weight:600;padding:13px 26px;border-radius:4px">월간 보고서 보기 · PDF 저장</a>
  </div>
@@ -415,6 +427,7 @@ def build_monthly_text(report: dict, link: str) -> str:
             + (f" / 전환매출 {won(t['sales'])}" if t.get("sales") and not _no_margin(report) else "")
             + (f" / 클릭 {t.get('clk') or 0:,}번" if report.get("mode") in ("efficiency", "leads") else f" / {_sales_line(report)}" if _no_margin(report) else f" / 실제 남은 돈 {won(t['profit'])}")
             + (f" / 광고로 온 문의 {report['leads']['matched']:,}건" if report.get("leads") else "")
+            + ("\n\n다음 달에 먼저 할 일\n" + "\n".join(f"{i}. {x['title']}" for i, x in enumerate(report["next"], 1)) if report.get("next") else "")
             + f"\n\n월간 보고서(PDF 저장): <{link}>\n")
 
 
