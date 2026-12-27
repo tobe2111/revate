@@ -614,6 +614,14 @@ def dry_keywords(items: list[Item]) -> tuple[list[Item], float]:
     return dry, max((it.clk * cvr for it in dry), default=0.0)
 
 
+def _memo(fn, *a) -> str:
+    """점검 메모용 글. 판단에 쓰지 않으므로 틀려도 판정을 멈추지 않고, 틀렸다는 것만 적음."""
+    try:
+        return fn(*a)
+    except Exception as e:  # noqa: BLE001
+        return f"만들기 실패: {type(e).__name__}"
+
+
 def held_profile(items: list[Item]) -> str:
     """'판단 보류'가 왜 많은지 한 줄로 (공개 실행 기록용: 개수와 비율만, 이름 · 금액 없음).
     클릭 구간마다 키워드 수(광고비 비율), 앞 4주를 합치면 · 광고그룹으로 묶으면 판단할 수 있는 몫."""
@@ -807,7 +815,7 @@ def analyze(items: list[Item], s: Settings) -> dict:
     return {
         "mode": mode,
         **({"effReason": eff_reason(items)} if mode == "efficiency" else {}),
-        "heldProfile": held_profile(items),
+        "heldProfile": _memo(held_profile, items),
         "totals": tot.to_dict(),
         **verdict_summary(items, s, mode),
         "breakEvenRoas": round(1 / (s.margin / 100), 3),

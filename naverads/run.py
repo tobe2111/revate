@@ -477,7 +477,7 @@ def main() -> None:
                 except Exception as e:  # noqa: BLE001
                     log(f"API 모양 읽기 실패 ({type(e).__name__})")
             if not report.get("summary"):
-                report["summary"] = rule_summary({**report, "items": _items(report)}, s, "키워드")
+                report["summary"] = side(report, side_failed, "요약 글", lambda: rule_summary({**report, "items": _items(report)}, s, "키워드")) or []
             # 메일 발송이 꺼진 고객은 AI 글(코멘트 · 주간 우선순위)을 쓰지 않음, 읽을 사람이 없는 글에 매일 AI 비용을 쓰지 않게.
             # 판단 · 자동 운영 · 제외 키워드 같은 분석용 AI 는 그대로 (숫자 요약은 남김)
             writes = mode == "test" or (mode == "send" and bool(conf.get("enabled")))

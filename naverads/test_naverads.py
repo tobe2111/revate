@@ -956,6 +956,68 @@ class FullRunAutopilotTest(unittest.TestCase):
         self.assertEqual(sorted(map(str, parts)), sorted(map(str, c)))
 
 
+class FaultInjectionTest(unittest.TestCase):
+    """부품을 하나씩 일부러 고장 내, 보조 계산 하나가 리포트 전체를 멈추지 않는지 봄 (12-27: 곁가지 하나의 오류로 그날 자동 운영이 빠짐).
+    CORE = 틀린 채로 광고를 움직이면 안 되어 멈추는 것이 맞는 것. 새 기능이 여기서 걸리면 collect.soft_run 으로 감쌀 것
+    (판정 · 합계 · 이상 신호 · 업체명 보호일 때만 CORE 에 더함)."""
+    CORE = {"find_alerts", "left_label", "stopped_days", "dry_spell",                        # 이상 신호 (자동 운영을 세우는 근거)
+            "analyze", "evaluate", "judge", "base_note", "_memo", "longtail_settings", "margin_guess", "margin_proof",
+            "verdict_summary", "whole_account", "daily_profit", "period_sum", "judge_efficiency", "set_verdict", "eff_why", "eff_tracked",
+            "eff_reason", "eff_note", "mark_sold",
+            "aggregate", "parse_conv", "trustworthy", "apply_conv", "lag_correction",         # 매출 · 전환 기준
+            "mark_brand", "ambiguous_brand", "brand_name",                                    # 업체명 보호
+            "won", "to_num", "quality_grade", "score10", "review_block", "text_of", "_active", "_fill", "_has_activity",
+            "apply_leads", "health", "leads_campaigns", "shrink", "soft_run", "_extras", "build_report"}
+
+    def test_side_parts_never_stop_the_report(self):
+        import importlib
+        import types
+        import collect as C
+
+        class NoConv(FakeAPI):
+            def get(self, path, customer_id=None, **params):
+                res = super().get(path, customer_id, **params)
+                if path == "/stats":
+                    for row in res.get("data", []):
+                        for k in ("ccnt", "convAmt"):
+                            row.pop(k, None)
+                        for sub in row.get("breakdowns", []):
+                            sub["ccnt"] = sub["convAmt"] = 0
+                return res
+        leads = LeadTrackingTest().data([{"id": "kw-good", "name": "유어팀 텀블러", "visits": 190, "leads": 12, "value": 0},
+                                         {"id": "kw-bad", "name": "텀블러", "visits": 280, "leads": 1, "value": 0}])
+        cases = {"이익": (FakeAPI, None), "클릭 효율": (NoConv, None), "문의": (NoConv, lambda a, b: json.loads(json.dumps(leads)))}
+        mods = [C] + [importlib.import_module(m) for m in ("alerts", "analyze", "insights", "optimize", "leads", "calendar_kr", "plan")]
+        seen, targets = set(), []
+        for m in mods:
+            for n, f in vars(m).items():
+                if isinstance(f, types.FunctionType) and n not in self.CORE and (m is C or f.__module__ == m.__name__ and not hasattr(C, n)) and n not in seen:
+                    seen.add(n)
+                    targets.append((m, n))
+        dead = []
+        with mock.patch.dict("os.environ", {"ANTHROPIC_API_KEY": ""}):
+            for label, (api, ld) in cases.items():
+                def go():
+                    return C.build_report(api(), {"id": "1", "name": "샵"}, Settings(), dt.date(2026, 11, 30), backtest_today=True, leads=ld)
+                self.assertTrue(go()["items"])
+                for m, n in targets:
+                    def boom(*a, **k):
+                        raise TypeError("일부러")
+                    with mock.patch.object(m, n, boom):
+                        try:
+                            go()
+                        except TypeError:
+                            dead.append(f"{label}: {m.__name__}.{n}")
+        self.assertEqual(dead, [])
+
+    def test_broken_core_still_stops(self):
+        """이상 신호 확인이 고장 난 채로 자동 운영이 도는 일은 없어야 함."""
+        import collect as C
+        for n in ("find_alerts", "analyze", "mark_brand", "whole_account"):
+            with mock.patch.object(C, n, side_effect=TypeError("일부러")), self.assertRaises(TypeError):
+                C.build_report(FakeAPI(), {"id": "1", "name": "샵"}, Settings(), dt.date(2026, 11, 30))
+
+
 class InsightsTest(unittest.TestCase):
     def setUp(self):
         self.rep = build_report(FakeAPI(), {"id": "1", "name": "샵"}, Settings(), dt.date(2026, 11, 30))
