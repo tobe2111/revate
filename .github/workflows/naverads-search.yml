@@ -24,6 +24,11 @@ jobs:
     if: github.repository == 'tobe2111/revate'
     runs-on: ubuntu-latest
     timeout-minutes: 150
+    # 후보 18개를 6대가 3개씩 (한 대에 25분 안팎, 셋 다 다시 확인해도 1시간 안쪽으로 어림). 예전엔 한 대가 다 돌려 제한 시간에 끊겼음
+    strategy:
+      fail-fast: false
+      matrix:
+        part: ${{ fromJSON(github.event_name == 'push' && '[0]' || '[0,1,2,3,4,5]') }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -32,6 +37,8 @@ jobs:
       - run: pip install --quiet -r naverads/requirements.txt
       - name: 후보 찾기
         env:
+          SIM_SEARCH_PART: ${{ matrix.part }}
+          SIM_SEARCH_PARTS: "6"
           SIM_SEARCH_LIMIT: ${{ github.event_name == 'push' && '2' || '999' }}
           SIM_SEARCH_SEEDS: ${{ github.event_name == 'push' && '3' || '16' }}
           SMTP_USER: ${{ github.event_name == 'push' && '' || secrets.SMTP_USER }}

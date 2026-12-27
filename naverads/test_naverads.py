@@ -881,19 +881,42 @@ class FrequencyMonthlyTest(unittest.TestCase):
 
 
 class FullRunAutopilotTest(unittest.TestCase):
+    def test_side_calculation_errors_do_not_stop_autopilot(self):
+        """곁가지 계산이 모두 코드 오류로 깨져도 리포트가 올라가고 자동 운영이 불림, 무엇이 빠졌는지는 남음 (12-27 사고)."""
+        import run
+        names = ("save_hourly", "log_diagnostics", "attach_channels", "add_baseline", "weekly_past", "apply_sim_tune", "log_counts", "weekly_lines", "autopilot_stage")
+        boom = lambda *a, **k: (_ for _ in ()).throw(TypeError("x"))
+        ps = [mock.patch.object(run, n, boom) for n in names]
+        for q in ps:
+            q.start()
+        try:
+            rep, logs = self.full_run()
+        finally:
+            for q in ps:
+                q.stop()
+        self.assertEqual(sum("곁가지 계산 실패" in l for l in logs), len(names), "\n".join(logs[-20:]))
+        self.assertTrue(any("서비스 전 성과 비교 실패: TypeError" in d for d in rep["diagnostics"]))
+
     def test_autopilot_client_monday_full_run(self):
+        """실행 전체를 '자동 운영 + 확장 운영 고객 · 월요일'로 (12-14 사고: 이 조합만 지나는 기록 한 줄이 리포트를 통째로 멈춤)."""
+        rep, logs = self.full_run()
+        self.assertIn("baseline", rep)
+        self.assertFalse([l for l in logs if "곁가지" in l])
+        self.assertTrue(any("키워드 판정:" in l for l in logs))
+
+    def full_run(self):
         """실행 전체를 '자동 운영 + 확장 운영 고객 · 월요일'로 (12-14 사고: 이 조합만 지나는 기록 한 줄이 리포트를 통째로 멈춤).
         가짜 네이버 · 홈페이지 · 메일. 리포트가 올라가고, 자동 운영이 불리고, 실패한 고객이 없어야 함."""
         import run
-        puts, marks, calls, logs = [], [], [], []
+        puts, marks, calls, logs, reps = [], [], [], [], []
 
         class FakeDash:
             url = "https://site"
             def __init__(self, *a): pass
             def sync_clients(self, clients, *_a, **_k):
                 return {"added": 0, "clients": {"111": {"enabled": False, "managed": True, "token": "tok", "margin": 25,
-                                                         "autopilot": True, "autopilotPlus": True, "autopilotOnAt": "2026-12-01"}}}
-            def put_report(self, cid, rep): puts.append(cid)
+                                                         "autopilot": True, "autopilotPlus": True, "autopilotOnAt": "2026-12-01", "startedAt": "2026-10-01"}}}
+            def put_report(self, cid, rep): puts.append(cid); reps.append(rep)
             def put_monthly(self, cid, m, rep): pass
             def mark_sent(self, cid, day): marks.append(cid)
             def call(self, method, path, body=None):
@@ -924,7 +947,13 @@ class FullRunAutopilotTest(unittest.TestCase):
         self.assertEqual(puts, ["111"], "\n".join(logs[-15:]))
         self.assertTrue(any("/autopilot/111/" in c for c in calls))
         self.assertFalse([l for l in logs if "실패 (" in l or ": 실패 " in l], "\n".join(logs[-15:]))
-        self.assertTrue(any("키워드 판정:" in l for l in logs))
+        return reps[0], logs
+
+    def test_search_parts_cover_every_candidate_once(self):
+        import sim_search
+        c = sim_search.candidates()
+        parts = [x for i in range(6) for x in c[i::6]]
+        self.assertEqual(sorted(map(str, parts)), sorted(map(str, c)))
 
 
 class InsightsTest(unittest.TestCase):
