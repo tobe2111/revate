@@ -5204,6 +5204,22 @@ class BudgetWordingTest(unittest.TestCase):
         self.assertTrue(rep["campaigns"])
         self.assertEqual({c["verdict"] for c in rep["campaigns"]}, {"판단 보류"})
 
+    def test_month_headline_tells_cost_with_clicks(self):
+        """광고비를 더 써서 늘어난 클릭을 잘된 것처럼만 말하지 않음."""
+        from mailer import _man, build_monthly_text, month_headline, monthly_subject
+        def rep(cost, clk, pcost=100000, pclk=100):
+            return {"mode": "efficiency", "month": "2026-11", "client": {"name": "지어낸가게"}, "period": {"days": 30}, "totals": {"cost": cost, "clk": clk, "sales": 0},
+                    "prevMonth": {"month": "2026-10", "days": 30, "cost": pcost, "clk": pclk}}
+        up = rep(200000, 160)
+        self.assertTrue(month_headline(up).endswith("광고비는 100% 늘고 클릭은 60% 늘었습니다."), month_headline(up))
+        self.assertTrue(monthly_subject(up, "지어낸가게").endswith("광고비 +100% · 클릭 +60%"))
+        self.assertTrue(monthly_subject(rep(120000, 160), "지어낸가게").endswith("11월 · 클릭 +60%"))      # 클릭이 더 많이 늘었으면 제목은 짧게
+        self.assertTrue(monthly_subject(rep(130000, 80), "지어낸가게").endswith("광고비 +30% · 클릭 -20%"))
+        self.assertTrue(month_headline(rep(102000, 370)).endswith("지난달보다 클릭이 3.7배로 늘었습니다."))
+        self.assertNotIn("지난달", month_headline(rep(200000, 160, 5000, 3)))                             # 전달 클릭이 몇 번뿐
+        self.assertNotIn("전환매출", build_monthly_text(up, "https://x"))
+        self.assertEqual(_man(16_550_000), "1,655만 원")
+
     def test_month_first_line_in_plain_words(self):
         from monthly import month_lines
         rep = {"mode": "profit", "month": "2026-11", "totals": {"cost": 100000, "clk": 50, "sales": 270000}, "daily": []}
