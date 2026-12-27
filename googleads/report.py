@@ -28,7 +28,8 @@ GOOGLE_SYSTEM = """당신은 한국 온라인 광고 대행사의 시니어 퍼�
 - 목표 광고 수익률은 크게 바꾸면 구글이 학습을 다시 시작하므로 조금씩 바꾼다고 설명합니다.
 - 제안은 담당자가 확인한 뒤 반영합니다. "~를 반영할 예정입니다", "~를 추천드립니다" 처럼 씁니다.
 - 형식: 인사 없이 바로 본문. 4~6개의 짧은 문단 또는 글머리표. 마지막 줄은 이번 주 가장 중요한 할 일 1가지.
-- '이상신호'가 있으면 첫 문단과 마지막 할 일에 그것부터 씁니다. 광고가 멈췄으면 '운영 중'이라고 쓰지 않습니다.
+- '할일순서'가 있으면 그 순서를 따릅니다. 마지막 줄의 '가장 중요한 할 일'은 '할일순서'의 첫 번째입니다.
+- '이상신호'가 있으면 첫 문단에 그것부터 씁니다. 광고가 멈췄으면 '운영 중'이라고 쓰지 않습니다.
 - '판단방식'이 전환 추적 없음이면 이익·손해를 말하지 말고, 구글 태그(전환 추적) 설정을 권한 뒤 클릭 효율로만 씁니다."""
 
 
@@ -59,6 +60,7 @@ def payload(rep: dict) -> dict:
         "돈만쓰는검색어": rep["wasteTerms"][:10],
         "제안": [{"할일": p["label"], "대상": p["name"], "전": show(p["unit"], p["before"]) if p["before"] != "" else "없음",
                 "후": show(p["unit"], p["after"]), "이유": p["reason"]} for p in rep["proposals"][:12]],
+        "할일순서": [{"할일": x["title"], "이유": x["why"]} for x in rep.get("plan") or []],
         "알림": rep["insights"],
     }
 
@@ -180,6 +182,7 @@ th,td{{padding:9px 8px;border-bottom:1px solid #f1f5f9;text-align:left;vertical-
 <div class=sub>{_e(rep['period']['since'])} ~ {_e(rep['period']['until'])} ({rep['period']['days']}일) · 제안은 담당자가 확인한 뒤에만 광고에 반영됩니다</div>
 {demo}<div class=kpis>{kpi_html}</div>
 <h2>{'AI 코멘트' if ai_used else '요약'}</h2><div class=card>{comment}</div>
+{'<h2>지금 할 일</h2><ol>' + ''.join(f"<li><b>{_e(x['title'])}</b><br>{_e(x['why'])}<br><span class=sub>{_e(x['how'])}</span></li>" for x in rep['plan']) + '</ol>' if rep.get('plan') else ''}
 <h2>꼭 볼 것</h2><ul>{ins or '<li>특별한 알림이 없습니다.</li>'}</ul>
 {'<h2>처음 세팅안</h2>' + _setup(rep) if rep.get('setupPlan') else ''}
 {'<h2>구매 추적 점검</h2>' + _conv(rep) if rep.get('conversionSetup') else ''}

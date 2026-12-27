@@ -42,6 +42,7 @@ from analyze_google import analyze, conversion_check              # noqa: E402
 from google_api import GoogleAds, GoogleAdsError, dashed, digits  # noqa: E402
 import demo as demo_data                                        # noqa: E402
 import effects                                                  # noqa: E402
+from plan_google import build_plan
 from places import NO_KEYWORD, add_landing, add_places            # noqa: E402
 from report import ai_comment, build_html, rule_comment         # noqa: E402
 
@@ -244,7 +245,12 @@ def build(api: GoogleAds, cid: str, s: Settings, today: dt.date, brand_terms=Non
         except GoogleAdsError as e:     # 키워드 도구는 '기본 접근' 이상 개발자 토큰이 있어야 함
             rep.setdefault("diagnostics", []).append(f"세팅안 실패: {e.code}")
             summary(f"⚠️ 세팅안을 만들지 못했습니다 ({e.code}) → {e.hint}")
-    return finish(rep)
+    for key, what, read in (("ends", "캠페인 종료일", api.campaign_ends), ("policy", "광고 제한 이유", api.ad_policy)):
+        try:
+            rep[key] = read(cid)
+        except GoogleAdsError as e:
+            summary(f"⚠️ {what}을 읽지 못해 건너뜁니다 ({e.code})")
+    return finish(rep, today)
 
 
 COPY_GAP_DAYS = 14       # 새 문구를 넣은 광고그룹은 이만큼 쉼 (구글이 새 문구를 배우는 기간)
@@ -300,7 +306,8 @@ def add_effects(rep: dict, eff: list[dict] | None) -> None:
         rep["effectsSummary"] = effects.summarize(eff)
 
 
-def finish(rep: dict) -> dict:
+def finish(rep: dict, today: dt.date | None = None) -> dict:
+    rep["plan"] = build_plan(rep, today or dt.date.today())
     text = ai_comment(rep)
     rep["comment"] = text.splitlines() if text else rule_comment(rep)
     rep["aiComment"] = bool(text)
@@ -357,6 +364,8 @@ def probes(api: GoogleAds, cid: str, since: str, until: str) -> list[tuple[str, 
         ("키워드 성과", lambda: api.keywords(cid, since, until)),
         ("실제 검색어", lambda: api.search_terms(cid, since, until)),
         ("캠페인 상태", lambda: api.campaign_status(cid)),
+        ("캠페인 종료일", lambda: api.campaign_ends(cid)),
+        ("광고 제한 이유", lambda: api.ad_policy(cid)),
         ("날짜별 합계", lambda: api.daily(cid, since, until)),
         ("요일별 성과", lambda: api.weekdays(cid, since, until)),
         ("나간 곳별 성과", lambda: api.places(cid, since, until)),

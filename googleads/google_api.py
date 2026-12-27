@@ -389,6 +389,27 @@ class GoogleAds:
         return [{"id": str(c.get("id", "")), "name": c.get("name", ""), "status": c.get("primaryStatus", ""),
                  "reasons": c.get("primaryStatusReasons") or []} for c in ((r.get("campaign") or {}) for r in rows)]
 
+    def campaign_ends(self, cid: str) -> list[dict]:
+        """켜 둔 캠페인의 종료일 (v23 부터 end_date 대신 end_date_time)."""
+        rows = self.search(cid, "SELECT campaign.id, campaign.name, campaign.end_date_time FROM campaign WHERE campaign.status = 'ENABLED'")
+        return [{"id": str(c.get("id", "")), "name": c.get("name", ""), "end": c.get("endDateTime", "")} for c in ((r.get("campaign") or {}) for r in rows)]
+
+    def ad_policy(self, cid: str) -> list[dict]:
+        """켜 둔 광고 가운데 구글이 거절했거나 노출을 제한한 것과 그 이유(정책 이름)."""
+        rows = self.search(cid, """
+            SELECT campaign.name, ad_group.name, ad_group_ad.ad.id, ad_group_ad.policy_summary.approval_status,
+                   ad_group_ad.policy_summary.policy_topic_entries
+            FROM ad_group_ad
+            WHERE ad_group_ad.status = 'ENABLED' AND ad_group.status = 'ENABLED' AND campaign.status = 'ENABLED'""")
+        out = []
+        for r in rows:
+            p = (r.get("adGroupAd") or {}).get("policySummary") or {}
+            if p.get("approvalStatus") not in ("DISAPPROVED", "APPROVED_LIMITED", "AREA_OF_INTEREST_ONLY"):
+                continue
+            out.append({"campaign": (r.get("campaign") or {}).get("name", ""), "adgroup": (r.get("adGroup") or {}).get("name", ""),
+                        "status": p["approvalStatus"], "topics": [str(t["topic"]) for t in p.get("policyTopicEntries") or [] if t.get("topic")]})
+        return out
+
     def daily(self, cid: str, since: str, until: str) -> list[dict]:
         rows = self.search(cid, f"""
             SELECT segments.date, metrics.cost_micros, metrics.clicks, metrics.conversions, metrics.conversions_value
