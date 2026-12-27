@@ -411,6 +411,7 @@ def main() -> None:
             api.call_kinds = {}
             t0 = time.time()                                  # 고객 한 곳에 걸린 시간 (느린 날 어디서 늦는지 보이게)
             pre_diags: list[str] = []
+            side_failed: list[str] = []                       # 빠진 곁가지 계산 이름
             # 리포트 판정 기간(어제까지 PERIOD_DAYS 일)과 같은 기간으로, 기간이 다르면 실매출 비교가 틀어짐
             store = fetch_store(client["id"], today - dt.timedelta(days=PERIOD_DAYS), today - dt.timedelta(days=1),
                                 pre_diags)
@@ -423,24 +424,21 @@ def main() -> None:
                                   # AI 새 문구 · 홍보 문구 · 새 키워드 찾기는 확장 운영이 켜진 업체만 (시험 실행은 그대로 보여 줌)
                                   creative_ai=mode == "test" or bool(conf.get("autopilot") and conf.get("autopilotPlus")))
             report.setdefault("diagnostics", []).extend(pre_diags)
-            save_hourly(client["id"], report.pop("hourlyRaw", None))
-            log_diagnostics(report, shapes_logged)
+            hourly = report.pop("hourlyRaw", None)
+            side(report, side_failed, "시간대별 평소 값 저장", lambda: save_hourly(client["id"], hourly))
+            side(report, side_failed, "점검 메모 기록", lambda: log_diagnostics(report, shapes_logged))
             report["settings"]["refund"] = s.refund
-            attach_channels(report, conf, s, store=store, store_fetched=True)   # 메타·구글·스마트스토어
+            side(report, side_failed, "다른 채널 합치기", lambda: attach_channels(report, conf, s, store=store, store_fetched=True))   # 메타·구글·스마트스토어
             if conf.get("startedAt"):
-                try:
-                    add_baseline(api, report, conf["startedAt"], s)
-                except NaverAdsError:
-                    report.setdefault("diagnostics", []).append("서비스 전 기준값 조회 실패")
+                side(report, side_failed, "서비스 전 성과 비교", lambda: add_baseline(api, report, conf["startedAt"], s))
             report.pop("_campaign_ids", None)
             if conf.get("autopilot"):
-                try:
-                    report["weeklyPast"] = weekly_past(api, client["id"], conf.get("autopilotOnAt"), today, s.vat)
-                    log(f"  성적표: 켜기 전 {len(report['weeklyPast'])}주 읽음 (평소 흔들리는 폭)")
-                except NaverAdsError as e:
-                    log(f"  성적표: 켜기 전 자료를 못 읽음 {type(e).__name__}")
+                past = side(report, side_failed, "성적표용 지난 기록", lambda: weekly_past(api, client["id"], conf.get("autopilotOnAt"), today, s.vat))
+                if past is not None:
+                    report["weeklyPast"] = past
+                    log(f"  성적표: 켜기 전 {len(past)}주 읽음 (평소 흔들리는 폭)")
             if mode == "send":
-                apply_sim_tune(dash, client["id"], conf, report.get("simTune"))
+                side(report, side_failed, "학습한 기준 저장", lambda: apply_sim_tune(dash, client["id"], conf, report.get("simTune")))
             if os.environ.get("NAVER_DATALAB_ID") and (today.weekday() == 0 or mode == "test"):   # 수요 예측, 주 1회
                 try:
                     from demand import demand_for
@@ -483,11 +481,11 @@ def main() -> None:
             # 메일 발송이 꺼진 고객은 AI 글(코멘트 · 주간 우선순위)을 쓰지 않음, 읽을 사람이 없는 글에 매일 AI 비용을 쓰지 않게.
             # 판단 · 자동 운영 · 제외 키워드 같은 분석용 AI 는 그대로 (숫자 요약은 남김)
             writes = mode == "test" or (mode == "send" and bool(conf.get("enabled")))
-            comment = write_comment(report) if writes else None
+            comment = side(report, side_failed, "AI 코멘트", lambda: write_comment(report)) if writes else None
             report["aiComment"] = comment or ""
             lines = comment.splitlines() if comment else report["summary"]
             if today.weekday() == 0 and writes:                    # 월요일: AI 마케터의 '이번 주 우선순위 3가지'
-                memo = weekly_memo(_payload(report))
+                memo = side(report, side_failed, "주간 우선순위", lambda: weekly_memo(_payload(report)))
                 if memo:
                     report["weeklyMemo"] = memo
                     lines = ["📌 이번 주 우선순위 (AI 마케터)"] + memo.splitlines() + [""] + list(lines)
@@ -497,7 +495,7 @@ def main() -> None:
                 + (f" · 네이버 보고서 {api.report_jobs}개 기다림 {int(api.report_wait_s)}초" if api.report_jobs else "")
                 + (f" · 못 받은 보고서 {api.report_late}개" if api.report_late else "")
                 + (f" · 보관함에서 꺼낸 보고서 {api.report_hits}개" if getattr(api, "report_hits", 0) else ""))
-            log_counts(report, conf)
+            side(report, side_failed, "판정 개수 기록", lambda: log_counts(report, conf))
 
             if mode == "dry-run":
                 results.append(f"{n}번째: 미리보기 OK, 항목 {report['itemCount']}개")
@@ -508,7 +506,7 @@ def main() -> None:
             dash.put_report(client["id"], report)
             auto_line = ""
             # 자동 운영(마케터 모드), 실제 발송 때만(test 는 계정을 안 바꿈). '다시 보내기'(resend)는 메일만 다시, 계정은 또 바꾸지 않음
-            stage = autopilot_stage(conf, today, report.get("mode") or "") if conf.get("autopilot") else ""
+            stage = side(report, side_failed, "자동 운영 며칠째", lambda: autopilot_stage(conf, today, report.get("mode") or ""), "") if conf.get("autopilot") else ""
             if mode == "send" and conf.get("autopilot") and not force:
                 auto_line = run_autopilot(dash, client["id"])
                 if auto_line:
@@ -519,7 +517,7 @@ def main() -> None:
             elif stage.startswith("warm"):
                 lines = [f"자동 운영 첫 {warmup_days(report.get('mode') or '') // 7}주 ({stage[4:]}일째 / {warmup_days(report.get('mode') or '')}일), 이 기간엔 손해 나는 광고를 줄이는 일만 하고, 광고비를 늘리는 조치는 하지 않습니다."] + list(lines)
             if today.weekday() == 0:                               # 월요일: 주간 마케터 보고를 맨 위에
-                wk = weekly_lines(acts, client["id"], today, report.get("mode") or "profit")
+                wk = side(report, side_failed, "주간 보고 줄", lambda: weekly_lines(acts, client["id"], today, report.get("mode") or "profit"))
                 if wk:
                     lines = wk + list(lines)
             link = f"{link_base(dash)}/ads/r/{conf.get('token', '')}"
@@ -593,7 +591,7 @@ def main() -> None:
             if auto_line.startswith("자동 운영이 오늘 한 일"):
                 auto_n += 1
             # 운영사 요약 메일에 자동 운영이 한 일을 그대로 (개수 · 종류만, 고객 이름 · 키워드는 넣지 않음). 첫 고객부터 매일 아침 눈으로 확인
-            results.append(f"{n}번째: 대시보드 갱신 · {note}" + (" · 🚀 오늘부터 자동 운영 실제 적용 시작, 첫 주는 조치 기록을 같이 봐 주세요" if stage == "start" else "") + (f" · {auto_line.split(' 대시보드의')[0]}" if auto_line else "")
+            results.append(f"{n}번째: 대시보드 갱신 · {note}" + (f" · ⚠ 빠진 계산: {', '.join(side_failed)}" if side_failed else "") + (" · 🚀 오늘부터 자동 운영 실제 적용 시작, 첫 주는 조치 기록을 같이 봐 주세요" if stage == "start" else "") + (f" · {auto_line.split(' 대시보드의')[0]}" if auto_line else "")
                            + (f" · 이상 신호 {alert_n}건" if alert_n else "")
                            + (f" · 클릭 효율로 판단 ({eff_why(report)})" if eff_tracked(report) else " · 전환 추적 없음" if report.get("mode") == "efficiency" else " · 문의 기준" if report.get("mode") == "leads" else ""))
         except Exception as e:  # 한 고객 실패가 전체를 멈추지 않게
@@ -1081,6 +1079,18 @@ def log_counts(report: dict, conf: dict) -> None:
 
 
 @_quiet
+def side(report: dict, missed: list[str], name: str, fn, default=None):
+    """리포트 본문이 아닌 곁가지 계산. 틀려도 그것만 빼고 리포트 저장 · 자동 운영은 그대로 이어 감.
+    (12-27: '서비스 전 성과 비교' 하나가 오류 나 한 고객의 리포트와 자동 운영이 통째로 빠졌던 것). 빠진 것은 점검 메모와 실행 결과에 남김."""
+    try:
+        return fn()
+    except Exception as e:  # noqa: BLE001
+        report.setdefault("diagnostics", []).append(f"{name} 실패: {type(e).__name__}")
+        missed.append(name)
+        log(f"  ⚠ 곁가지 계산 실패, 이것만 빼고 이어 감: {name} ({type(e).__name__})")
+        return default
+
+
 def log_diagnostics(report: dict, shapes_logged: set) -> None:
     # 네이버 설정 '모양'(키 이름만, 값 없음)은 한 번만 실행 기록에, 시간대 가중치 · 확장소재 자동 적용을 만들 때 필요.
     # 고객 이름 · 번호 · 금액은 들어가지 않음 (collect.shape_probe 가 키 이름과 형식만 남김)

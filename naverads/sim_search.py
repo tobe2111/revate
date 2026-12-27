@@ -17,6 +17,14 @@ sys.path.insert(0, str(HERE))
 import sim_gate as G  # noqa: E402
 
 SEEDS = int(os.environ.get("SIM_SEARCH_SEEDS", "16"))
+# 후보를 여러 대가 나눠 돌림. 12-27: 후보 18개를 한 대가 다 돌리면 2시간 반 제한을 넘겨 결과 없이 끊겼음
+PART, PARTS = int(os.environ.get("SIM_SEARCH_PART", "0")), max(1, int(os.environ.get("SIM_SEARCH_PARTS", "1")))
+
+
+def note(notes: list[str], line: str) -> None:
+    """한 줄 나올 때마다 바로 찍음, 도중에 끊겨도 어디까지 했는지 남게."""
+    notes.append(line)
+    print(line, flush=True)
 
 
 def candidates() -> list[dict]:
@@ -54,20 +62,20 @@ def main() -> int:
     base1 = G.run_all(SEEDS, None, 101)
     found, notes = [], []
     base2 = None
-    for c in candidates()[: int(os.environ.get("SIM_SEARCH_LIMIT", "999"))]:
+    for c in candidates()[PART::PARTS][: int(os.environ.get("SIM_SEARCH_LIMIT", "999"))]:
         name = json.dumps(c, ensure_ascii=False)
         _, worse, better = judge(base1, G.run_all(SEEDS, c, 101))
         if worse or not better:
-            notes.append(f"- {name}: 1차 {'나빠짐 ' + str(len(worse)) + '곳' if worse else '차이 없음'}")
+            note(notes, f"- {name}: 1차 {'나빠짐 ' + str(len(worse)) + '곳' if worse else '차이 없음'}")
             continue
         base2 = base2 or G.run_all(SEEDS, None, first2)
         lines2, worse2, better2 = judge(base2, G.run_all(SEEDS, c, first2))
         if worse2 or not better2:
-            notes.append(f"- {name}: 1차 좋아짐 {len(better)}곳, 다시 확인에서 {'나빠짐' if worse2 else '차이 없음'} → 우연으로 봄")
+            note(notes, f"- {name}: 1차 좋아짐 {len(better)}곳, 다시 확인에서 {'나빠짐' if worse2 else '차이 없음'} → 우연으로 봄")
             continue
         found.append((name, better, better2, lines2))
-        notes.append(f"- **{name}: 채택 후보** (1차 {', '.join(better)} / 다시 확인 {', '.join(better2)})")
-    report = ["## 매주 판단 기준 찾기 (가상 계정, 고객 계정은 그대로)", "", *notes, ""]
+        note(notes, f"- **{name}: 채택 후보** (1차 {', '.join(better)} / 다시 확인 {', '.join(better2)})")
+    report = [f"## 매주 판단 기준 찾기 {PART + 1}/{PARTS} (가상 계정, 고객 계정은 그대로)", "", *notes, ""]
     for name, _, _, lines2 in found:
         report += [f"### {name} 다시 확인 결과", "", *lines2, ""]
     if not found:
