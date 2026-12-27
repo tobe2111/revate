@@ -34,7 +34,7 @@ def _compare_line(rep: dict, rested: bool) -> str:
     if not (d1 and d0 and k1 and c1) or k0 < 20 or c0 <= 0:       # 전달 클릭이 몇 번뿐이면 비율이 뜻이 없음
         return ""
     dk, dp = (k1 / d1) / (k0 / d0) - 1, (c1 / k1) / (c0 / k0) - 1
-    clk = "비슷하고" if abs(dk) < SAME else f"{abs(dk):.0%} {'늘고' if dk > 0 else '줄고'}"
+    clk = "비슷하고" if abs(dk) < SAME else f"{1 + dk:.1f}배로 늘고" if dk >= 1.2 else f"{abs(dk):.0%} {'늘고' if dk > 0 else '줄고'}"
     cpc = "비슷합니다" if abs(dp) < SAME else f"{abs(dp):.0%} {'올랐습니다' if dp > 0 else '내렸습니다'}"
     line = f"전달과 하루 평균으로 견주면 클릭은 {clk}, 클릭 1번 값은 {won(c0 / k0)}에서 {won(c1 / k1)}으로 {cpc}." if cpc != "비슷합니다" \
         else f"전달과 하루 평균으로 견주면 클릭은 {clk}, 클릭 1번 값은 {won(c1 / k1)}으로 비슷합니다."

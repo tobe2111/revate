@@ -30,7 +30,7 @@ def _man(v: float) -> str:
     if a < 10_000:
         return won(v)
     m = a / 10_000
-    s = f"{m:.0f}" if m >= 10 else f"{m:.1f}".rstrip("0").rstrip(".")
+    s = f"{m:,.0f}" if m >= 10 else f"{m:.1f}".rstrip("0").rstrip(".")
     return f"{'-' if v < 0 else ''}{s}만 원"
 
 
@@ -130,7 +130,7 @@ def compare_table(this: dict, prev: dict, this_label: str, prev_label: str, effi
         per = lambda d, n: {k: (v / n if isinstance(v, (int, float)) and v is not None else v) for k, v in d.items()}
         this, prev = per(this, days[0]), per(prev, days[1])
         this_label, prev_label = this_label + " 하루 평균", prev_label + " 하루 평균"
-    rows = [("광고비", "cost", False, won), ("클릭", "clk", True, lambda v: f"{round(v):,}회")]
+    rows = [("광고비", "cost", False, won), ("클릭", "clk", True, lambda v: f"{v:.1f}회" if 0 < v < 10 and v != round(v) else f"{round(v):,}회")]
     if not efficiency or this.get("sales") or prev.get("sales"):      # 추적이 없는 고객에게 '전환매출 0원'은 안 팔렸다는 말로 읽힘
         rows.append(("전환매출", "sales", True, won))
     if not efficiency:
@@ -250,9 +250,30 @@ def _month_change(report: dict) -> tuple[str, float] | None:
     else:
         key, name = "sales", "매출"
     now, before = (t.get(key) or 0) / d1, (pm.get(key) or 0) / d0
+    if key == "clk" and (pm.get("clk") or 0) < 20:      # 전달 클릭이 몇 번뿐이면 비율이 뜻이 없음
+        return None
     if before <= 0 or (key == "profit" and now <= 0):   # 손해 → 손해처럼 비율이 뜻이 없는 경우는 비율을 말하지 않음
         return None
     return name, (now - before) / before
+
+
+def _month_cost(report: dict) -> float:
+    """광고비가 전달보다 (하루 평균) 얼마나 늘고 줄었는지. 5% 안쪽이거나 견줄 수 없으면 0."""
+    t, pm = report.get("totals") or {}, report.get("prevMonth") or {}
+    d1, d0 = (report.get("period") or {}).get("days") or 0, pm.get("days") or 0
+    if not (d1 and d0) or (pm.get("cost") or 0) <= 0:
+        return 0.0
+    c = ((t.get("cost") or 0) / d1) / (pm["cost"] / d0) - 1
+    return c if abs(c) >= 0.05 else 0.0
+
+
+def _grew(x: float) -> str:
+    """0.31 → '31% 늘었습니다' · 2.72 → '3.7배로 늘었습니다' (두 배가 훌쩍 넘으면 %가 잘 안 읽힘)."""
+    return f"{1 + x:.1f}배로 늘었습니다" if x >= 1.2 else f"{abs(x):.0%} {'늘었습니다' if x > 0 else '줄었습니다'}"
+
+
+def _signed(x: float) -> str:
+    return f"{1 + x:.1f}배" if x >= 1.2 else f"{'+' if x > 0 else '-'}{abs(x):.0%}"
 
 
 def month_headline(report: dict) -> str:
@@ -272,13 +293,19 @@ def month_headline(report: dict) -> str:
     ch = _month_change(report)
     if not ch or round(abs(ch[1]) * 100) == 0:
         return got + "." if not ch else f"{got}, 하루 평균으로 지난달과 비슷합니다."
-    return f"{got}, 지난달보다 {ch[0]}이 {abs(ch[1]):.0%} {'늘었습니다' if ch[1] > 0 else '줄었습니다'}."
+    # 클릭 · 매출은 광고비를 더 쓰면 늘어남. 광고비가 함께 움직였으면 그것부터 말해야 잘된 것처럼 읽히지 않음 ('남은 돈'은 광고비를 이미 뺀 숫자)
+    c = 0.0 if ch[0] == "남은 돈" else _month_cost(report)
+    if c:
+        return f"{got}. 하루 평균으로 지난달보다 광고비는 {_grew(c)[:-4]}고 {ch[0]}은 {_grew(ch[1])}."
+    return f"{got}, 지난달보다 {ch[0]}이 {_grew(ch[1])}."
 
 
 def monthly_subject(report: dict, name: str) -> str:
     y, m = str(report.get("month", "0-0")).split("-")
     ch = _month_change(report)
-    tail = f" · {ch[0]} {'+' if ch[1] > 0 else '-'}{abs(ch[1]):.0%}" if ch and round(abs(ch[1]) * 100) else ""
+    tail = f" · {ch[0]} {_signed(ch[1])}" if ch and round(abs(ch[1]) * 100) else ""
+    if tail and ch[0] != "남은 돈" and _month_cost(report) > max(ch[1], 0):      # 광고비가 더 많이 늘었으면 제목에도 함께
+        tail = f" · 광고비 {_signed(_month_cost(report))}{tail}"
     pm, t = report.get("prevMonth") or {}, report.get("totals") or {}
     if report.get("mode") == "profit" and not _no_margin(report) and pm and (pm.get("profit") or 0) < 0 < (t.get("profit") or 0):
         tail = " · 흑자 전환"
@@ -305,7 +332,7 @@ def build_monthly_html(report: dict, link: str) -> str:
  <h1 style="font-size:21px;font-weight:600;letter-spacing:-0.02em;margin:6px 0 4px">{_e(report['client']['name'])} 님 {int(y)}년 {int(m)}월 네이버 광고 결산</h1>
  <div style="font-size:12px;color:#646b75">{report['period']['since']} ~ {report['period']['until']} {'' if report.get("mode") in ("efficiency", "leads") else '· 마진율 입력 전' if nm else f"· 마진 {report['settings']['margin']:g}% 기준"}</div>
  <p style="font-size:16px;font-weight:600;line-height:1.55;letter-spacing:-0.01em;margin:14px 0 0;color:#0f1216">{_e(month_headline(report))}</p>
- {"".join(f'<p style="font-size:14px;line-height:1.6;margin:8px 0 0;color:#333a44">{_e(x)}</p>' for x in (report.get("summary") or [])[1:6])}
+ {"".join(f'<p style="font-size:14px;line-height:1.6;margin:8px 0 0;color:#333a44">{_e(x)}</p>' for x in (report.get("summary") or [])[1:8])}
  {(f'<div style="margin-top:16px;padding:14px 16px;border-radius:4px;background:#eef2fd;color:#0f36b8">'
     f'<div style="font-weight:600;font-size:14px">유어팀 운영 전과 비교 (하루 평균)</div>'
     + "".join(f'<div style="font-size:14px;margin-top:4px">· {_e(l)}</div>' for l in report["proof"])
@@ -315,7 +342,7 @@ def build_monthly_html(report: dict, link: str) -> str:
                 (report["period"].get("days") or 0, pm.get("days") or 0))}
  {(f'<p style="font-size:14px;margin-top:12px">📞 광고로 온 문의 <b>{li["matched"]:,}건</b> · 문의 1건에 <b>{won(li["cpl"])}</b> (전화 · 카톡 · 상담 신청)</p>') if li.get("matched") else ''}
  {'<p style="font-size:13px;color:#d97706;margin-top:12px">' + eff_why(report) + ' 이익은 계산하지 않았습니다.</p>' if report.get("mode") == "efficiency" and eff_tracked(report) else ''}
- {f'<h2 style="font-size:15px;font-weight:600;margin:20px 0 0">캠페인 상위 5개</h2><table style="width:100%;border-collapse:collapse;font-size:13px"><tr style="color:#646b75;font-size:12px"><td></td><td style="text-align:right;padding:0 6px">광고비</td><td style="text-align:right;padding:0 6px">{"클릭" if efficiency else "실제 이익"}</td></tr>{camps}</table>' if camps else ''}
+ {f'<h2 style="font-size:15px;font-weight:600;margin:20px 0 0">{"캠페인별" if len(report.get("campaigns") or []) <= 5 else "캠페인 상위 5개"}</h2><table style="width:100%;border-collapse:collapse;font-size:13px"><tr style="color:#646b75;font-size:12px"><td></td><td style="text-align:right;padding:0 6px">광고비</td><td style="text-align:right;padding:0 6px">{"클릭" if efficiency else "실제 이익"}</td></tr>{camps}</table>' if camps else ''}
  <div style="text-align:center;margin:24px 0 4px">
   <a href="{_e(link)}" style="display:inline-block;background:#1747e6;color:#ffffff;text-decoration:none;font-weight:600;padding:13px 26px;border-radius:4px">월간 보고서 보기 · PDF 저장</a>
  </div>
@@ -326,8 +353,10 @@ def build_monthly_html(report: dict, link: str) -> str:
 def build_monthly_text(report: dict, link: str) -> str:
     t = report["totals"]
     return (f"[유어팀 월간 광고 보고서] {report['client']['name']} 님 {report['month']}\n{month_headline(report)}\n"
-            f"광고비 {won(t['cost'])} / 전환매출 {won(t['sales'])}"
-            + ("" if report.get("mode") in ("efficiency", "leads") else f" / {_sales_line(report)}" if _no_margin(report) else f" / 실제 남은 돈 {won(t['profit'])}")
+            f"광고비 {won(t['cost'])}"
+            # 추적이 없는 고객에게 '전환매출 0원'은 안 팔렸다는 말로 읽힘
+            + (f" / 전환매출 {won(t['sales'])}" if t.get("sales") and not _no_margin(report) else "")
+            + (f" / 클릭 {t.get('clk') or 0:,}번" if report.get("mode") in ("efficiency", "leads") else f" / {_sales_line(report)}" if _no_margin(report) else f" / 실제 남은 돈 {won(t['profit'])}")
             + (f" / 광고로 온 문의 {report['leads']['matched']:,}건" if report.get("leads") else "")
             + f"\n\n월간 보고서(PDF 저장): <{link}>\n")
 
