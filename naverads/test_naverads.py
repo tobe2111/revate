@@ -2911,6 +2911,33 @@ class AutopilotCallTest(unittest.TestCase):
         self.assertIn("4개는 다음 실행", line)
         self.assertNotIn("되돌림", line.split("(")[0].replace("되돌릴", ""))
 
+    def test_broken_task_is_retried_once_and_reported(self):
+        """도중에 끊긴 일은 한 번 더 하고, 그래도 안 되면 '바꿀 것 없음'이 아니라 못 한 일로 남김."""
+        import run
+        calls = []
+
+        class Dash:
+            def call(self, method, path, body=None):
+                t = path.rsplit("/", 1)[1]
+                calls.append(t)
+                if t == "copy" and calls.count("copy") == 1:
+                    return {"ok": False, "fault": True, "retry": True, "error": "코드 오류로 끊김 (TypeError)", "done": []}
+                if t == "copy":
+                    return {"ok": True, "done": [{"op": "add_ad"}]}
+                if t == "expand":
+                    return {"ok": False, "fault": True, "retry": False, "error": "코드 오류로 끊김 (TypeError)", "done": []}
+                if t == "budget":
+                    raise RuntimeError("HTTP 500")
+                return {"ok": True, "done": []}
+        faults, logs = [], []
+        with mock.patch.object(run, "log", lambda m: logs.append(m)), mock.patch.object(run.time, "sleep", lambda s: None):
+            line = run.run_autopilot(Dash(), "1", faults)
+        self.assertIn("AI 새 문구 추가 1개", line)
+        self.assertEqual((calls.count("copy"), calls.count("expand")), (2, 1))
+        self.assertEqual(len(faults), 2)
+        self.assertTrue(faults[0].startswith("새 키워드"))
+        self.assertTrue(any("⚠ 오류: 코드 오류로 끊김" in x for x in logs))
+
     def test_idle_bids_logs_why(self):
         # 아무것도 안 바꾼 날, 판정 개수 · 이유가 실행 기록에 남아 '왜 빈손인지'를 바로 앎
         import io, contextlib
