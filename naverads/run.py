@@ -1087,6 +1087,8 @@ def log_counts(report: dict, conf: dict) -> None:
         if conf.get("autopilotPlus"):   # 확장 운영: AI 가 새 문구 · 새 키워드를 실제로 만들었는지 (개수만, 안 보이면 조용히 실패한 것)
             copies = sum(len(a.get("suggestions") or []) for a in report.get("adCopy") or [] if isinstance(a, dict))
             log(f"  AI 새 문구 {copies}개 (대상 광고 {len(report.get('adCopy') or [])}개) · AI 새 키워드 {len(report.get('aiKeywords') or [])}개")
+            ps = report.get("pos3Stat")
+            log("  세 번째 자리 예상 입찰가: " + (f"윗자리 키워드 {ps['asked']}개 물어봄 · 답 {ps['got']}개 · 지금보다 싼 것 {ps['cheaper']}개" if ps else "조회 못 함"))
     eb = report.get("effBacktest")
     if eb:                        # 효율 모드 실제 계정 검증 (개수만): 최소 클릭 기준별 판정 수 · 다음 2주 적중
         log("  효율 판단 검증: " + " | ".join(
