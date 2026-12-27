@@ -8,6 +8,7 @@ id 는 날마다 같은 제안이면 같게 만들어, 홈페이지가 '며칠�
 """
 from __future__ import annotations
 
+import re
 from alerts import LOW_BALANCE_DAYS, left_label
 
 SEARCH_TERM_DAYS = 7      # 검색어 보고서 기간 (collect.SEARCH_TERM_DAYS 와 같게)
@@ -201,7 +202,8 @@ def build_plan(report: dict) -> list[dict]:
 
     ex = report.get("expansion")
     if ex:
-        add("exp:" + _sig(t["term"] for t in ex.get("terms") or []), "neg" if ex.get("wasteCost") else "add", ex["title"], ex["detail"],
+        add("exp:" + _sig(t["term"] for t in ex.get("terms") or []), "neg" if ex.get("wasteCost") else "add",
+            "확장 검색으로 들어오는 엉뚱한 검색어 막기" if ex.get("wasteCost") else "확장 검색으로 들어온 말 골라 키워드로 등록하기", re.sub("나감$", "나갑니다", ex["title"]) + ". " + ex["detail"],
             NAVER + ("광고그룹 → 기본 설정 → '확장 검색' · 'AI 확장', 먼저 제외 키워드로 막아 보고, 그래도 새면 끕니다" if ex.get("wasteCost")
                      else "광고그룹 → 키워드 추가에서 우리 손님이 찾을 말만 골라 등록"),
             "보통",      # 막을 말의 돈은 '제외 키워드' 할 일에서 이미 셈, 여기서 절약액을 또 말하지 않음
@@ -217,13 +219,16 @@ def build_plan(report: dict) -> list[dict]:
         add(f"shift:{b.get('fromId')}:{b.get('toId')}", "budget", b["title"], b.get("detail", "") + " (총 광고비는 그대로)",
             "budget", "보통")
     for b in report.get("budgetLimited") or []:
-        add(f"budget:{b.get('campaignId')}", "budget", b.get("title", ""), b.get("detail", ""),
-            "budget" if "늘리기보다" not in str(b.get("detail")) else NAVER + "이 캠페인의 비싼 키워드 입찰가를 낮추고, 엉뚱한 검색어를 제외 키워드로 등록 (하루 예산은 그대로)", "보통")      # 이유는 '늘리지 말라'인데 방법은 '예산 수정'이던 어긋남
+        more = "늘리기보다" not in str(b.get("detail"))
+        add(f"budget:{b.get('campaignId')}", "budget",
+            f"'{b['campaign']}' " + ("하루 예산 늘리기" if more else "입찰가 낮춰 하루 예산 오래 쓰기") if b.get("campaign") and b.get("stopHour") else b.get("title", ""),
+            (f"예산이 {b['stopHour']}시쯤 바닥납니다. " if b.get("campaign") and b.get("stopHour") else "") + b.get("detail", ""),
+            "budget" if more else NAVER + "이 캠페인의 비싼 키워드 입찰가를 낮추고, 엉뚱한 검색어를 제외 키워드로 등록 (하루 예산은 그대로)", "보통")      # 이유는 '늘리지 말라'인데 방법은 '예산 수정'이던 어긋남
 
     # 5) 시간대 · 기기, 이익 기준 제안은 리포트 인사이트에서, 전환이 없는 계정은 클릭 단가로
     for x in report.get("insights") or []:
         if x.get("type") in ("hour", "device", "weekday"):
-            add(f"seg:{x['type']}:{x['title']}", "segment", x["title"], x.get("detail", ""), "segment", "보통")
+            add(f"seg:{x['type']}:{x['title']}", "segment", _segment_title(x["title"]), x.get("detail", ""), "segment", "보통")
     if not profit_mode:
         bd = report.get("breakdown") or {}
         for kind, label in (("device", "기기"), ("hour", "시간대")):
@@ -316,7 +321,7 @@ def build_plan(report: dict) -> list[dict]:
         if report.get("lowQuality") and not low and "품질 점수가 낮은 키워드" in str(r.get("title")):      # 한 달 몇백 원짜리뿐이면 점검표에만
             continue
         if not any(o["title"] == r.get("title") for o in out):
-            add(f"setup:{r.get('area')}:{r.get('title')}", "setup", _setup_title(r), "",
+            add(f"setup:{r.get('area')}:{r.get('title')}", "setup", *_setup_task(r),
                 r.get("action") or "", "높음", extra={"impact": r.get("impact", 2)})
 
     # 끄라고 한 키워드에 '품질 올리기 · 입찰가 바꾸기 · 노출 늘리기'를 함께 말하지 않음 (서로 어긋나는 지시)
@@ -340,10 +345,50 @@ def build_plan(report: dict) -> list[dict]:
     return out[:PLAN_MAX]
 
 
-def _setup_title(r: dict) -> str:
-    """'전환 추적, 전환 추적이 없어 …' 처럼 같은 말을 두 번 하지 않게."""
+# 세팅 점검의 '상태'(무엇이 문제인지)를 할 일(무엇을 하면 되는지)로 바꾸는 표: 점검 제목 → (할 일 제목, 왜)
+SETUP_DO = [
+    (r"네이버 검수에서 막혀 노출되지 않는 항목 (\d+)개", r"검수에서 막힌 광고 \1개 고쳐서 다시 신청하기", "네이버 검수에서 막혀 지금 손님에게 보이지 않습니다"),
+    (r"전환 추적이 없어 .*", "구매 · 문의를 세는 추적 코드 달기", "지금은 구매 · 문의를 세지 못해 어떤 키워드가 돈이 되는지 알 수 없습니다. 클릭 효율로만 판단하고 있습니다"),
+    (r"광고 문구가 하나뿐인 광고그룹 (\d+)개", r"광고 문구 하나 더 넣기 (광고그룹 \1개)", "문구가 하나뿐이라 어떤 말이 더 잘 눌리는지 비교할 수 없습니다"),
+    (r"확장소재가 한 종류뿐인 광고그룹 (\d+)개", r"확장소재 종류 늘리기 (광고그룹 \1개)", "사진 · 링크 같은 확장소재가 한 종류뿐입니다. 2~3종류를 함께 쓰면 광고가 더 크게 보입니다"),
+    (r"확장소재가 하나도 없는 광고그룹 (\d+)개", r"확장소재 붙이기 (광고그룹 \1개)", "사진 · 링크 같은 확장소재가 없어 광고가 작게 보입니다"),
+    (r"하루 예산이 없는 캠페인 (\d+)개", r"하루 예산 정하기 (캠페인 \1개)", "하루 한도가 없어 광고비가 갑자기 많이 나갈 수 있습니다"),
+    (r"제외 키워드 후보 (\d+)개", r"막을 검색어 확인하기 (\1개)", "살 사람이 아닐 수 있는 검색어로 광고비가 나갔습니다"),
+    (r"확실히 덜 눌리는 문구 (\d+)개", r"덜 눌리는 광고 문구 바꾸기 (\1개)", "같은 광고그룹의 다른 문구보다 확실히 덜 눌립니다"),
+    (r"네이버 품질 점수가 낮은 키워드 (\d+)개", r"네이버 품질 점수 올리기 (키워드 \1개)", "점수가 낮으면 같은 자리에 나가는 데 돈이 더 듭니다"),
+    (r"같은 키워드가 여러 광고그룹에 (\d+)개", r"겹친 키워드 정리하기 (\1개)", "같은 키워드가 여러 광고그룹에 들어 있습니다"),
+    (r"뜻이 다른 키워드가 섞인 광고그룹 (\d+)개", r"광고그룹 나누기 (\1개)", "뜻이 다른 키워드가 한 광고그룹에 섞여 문구가 잘 맞지 않습니다"),
+    (r"업체명 키워드가 등록돼 있지 않음", "업체명 키워드 등록하기", "우리 이름을 검색한 손님을 다른 업체 광고에 뺏길 수 있습니다"),
+    (r"새벽\(0~5시\) 광고비가 (\S+)입니다", "새벽(0~5시) 광고 줄이기", r"새벽 광고비가 전체의 \1입니다"),
+    (r"(\S+) 클릭이 (\S+)보다 (\S+)배 비쌉니다", r"\1 입찰가 낮추기", r"\1 클릭이 \2보다 \3배 비쌉니다"),
+    (r"(\S+)요일에는 광고가 나가지 않습니다.*", r"\1요일 광고 설정 확인하기", r"최근 \1요일마다 광고비가 0원이었습니다. 일부러 끄신 것이면 그대로 두셔도 됩니다"),
+    (r"연락 버튼이 없는 페이지 (\d+)곳", r"광고 페이지에 연락 버튼 달기 (\1곳)", "광고를 누르고 들어온 손님이 연락할 버튼이 없습니다"),
+    (r"전화 걸기 버튼이 없는 페이지 (\d+)곳", r"광고 페이지에 전화 걸기 버튼 달기 (\1곳)", "휴대폰 손님이 눌러서 바로 전화할 버튼이 없습니다"),
+    (r"광고 키워드 내용이 안 보이는 페이지 (\d+)곳", r"광고 페이지에 키워드 내용 넣기 (\1곳)", "손님이 검색한 내용이 광고 페이지에 보이지 않습니다"),
+]
+
+
+def _setup_task(r: dict) -> tuple[str, str]:
+    """점검 줄 → (할 일 제목, 왜). '무엇이 문제'만 적힌 제목은 사장님이 무엇을 해야 할지 알기 어려움.
+    한 줄에 두 가지가 이어져 있으면 나눠서 바꾸고, 하나라도 모르는 말이면 예전처럼 그대로 보여 줌."""
     area, title = str(r.get("area") or ""), str(r.get("title") or "")
-    return title if area and area in title else f"{area}, {title}"
+    titles, whys = [], []
+    for part in title.split(" · ") if not re.match(r"[가-힣]( · [가-힣])*요일에는", title) else [title.replace(" · ", "·")]:
+        for pat, do, why in SETUP_DO:
+            m = re.fullmatch(pat, part)
+            if m:
+                titles.append(m.expand(do))
+                whys.append(m.expand(why))
+                break
+        else:
+            return (title if area and area in title else f"{area}, {title}"), ""      # '전환 추적, 전환 추적이 없어 …' 처럼 같은 말을 두 번 하지 않게
+    return " · ".join(titles), ". ".join(whys)
+
+
+def _segment_title(title: str) -> str:
+    """'요일: 화요일은 평균보다 효율이 낮음' → '화요일 입찰가 낮추기'."""
+    m = re.fullmatch(r"[^:]+: (.+)[은는] 평균보다 (효율이 낮음|잘 됨)", title)
+    return f"{m[1]} 입찰가 {'낮추기' if m[2] == '효율이 낮음' else '높이기'}" if m else title
 
 
 def effect_text(o: dict) -> str:

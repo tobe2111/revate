@@ -5128,8 +5128,25 @@ class ExpansionAuditTest(unittest.TestCase):
     def test_setup_title_does_not_repeat_the_area(self):
         import plan
         t = lambda area, title: plan.build_plan({"mode": "efficiency", "items": [], "setupPlan": {"items": [{"area": area, "status": "todo", "title": title}]}})[0]["title"]
-        self.assertEqual(t("전환 추적", "전환 추적이 없어 이익을 못 잽니다"), "전환 추적이 없어 이익을 못 잽니다")
+        self.assertEqual(t("전환 추적", "전환 추적 코드를 다시 확인"), "전환 추적 코드를 다시 확인")
         self.assertEqual(t("시간대", "새벽 광고비가 11%입니다"), "시간대, 새벽 광고비가 11%입니다")
+
+    def test_setup_todo_says_what_to_do(self):
+        """할 일 제목은 '무엇이 문제'가 아니라 '무엇을 하면 되는지', 문제는 이유 칸에. id 는 그대로(며칠째 안 했는지 세야 함)."""
+        import plan
+        def one(area, title):
+            r = plan.build_plan({"mode": "efficiency", "items": [], "setupPlan": {"items": [{"area": area, "status": "todo", "title": title, "action": "방법"}]}})[0]
+            self.assertEqual((r["id"], r["howText"]), (f"setup:{area}:{title}", "방법"))
+            return r["title"], r["why"]
+        self.assertEqual(one("기기별 입찰", "모바일 클릭이 PC보다 2.4배 비쌉니다"), ("모바일 입찰가 낮추기", "모바일 클릭이 PC보다 2.4배 비쌉니다"))
+        self.assertEqual(one("전환 추적", "전환 추적이 없어 이익을 못 잽니다 (클릭 효율로만 판단)")[0], "구매 · 문의를 세는 추적 코드 달기")
+        self.assertEqual(one("광고 페이지", "연락 버튼이 없는 페이지 2곳 · 전화 걸기 버튼이 없는 페이지 1곳")[0], "광고 페이지에 연락 버튼 달기 (2곳) · 광고 페이지에 전화 걸기 버튼 달기 (1곳)")
+        self.assertEqual(one("광고 요일", "토 · 일요일에는 광고가 나가지 않습니다 (기간 내 그 요일 모두 광고비 0원)")[0], "토·일요일 광고 설정 확인하기")
+        self.assertEqual(one("시간대", "처음 보는 말"), ("시간대, 처음 보는 말", ""))
+        self.assertEqual([plan._segment_title(x) for x in ("요일: 화요일은 평균보다 효율이 낮음", "기기: PC는 평균보다 잘 됨", "다른 말")], ["화요일 입찰가 낮추기", "PC 입찰가 높이기", "다른 말"])
+        b = lambda d: plan.build_plan({"mode": "efficiency", "items": [], "budgetLimited": [{"campaignId": "c", "campaign": "가", "stopHour": 21, "title": "x", "detail": d}]})[0]
+        self.assertEqual(b("예산을 늘리는 것을 추천합니다.")["title"], "'가' 하루 예산 늘리기")
+        self.assertEqual((b("예산을 늘리기보다 정리하세요.")["title"], b("늘리기보다")["why"][:15]), ("'가' 입찰가 낮춰 하루 예산 오래 쓰기", "예산이 21시쯤 바닥납니다."))
 
     def test_totals_cover_the_whole_account(self):
         """확장 검색 · 꺼진 키워드에서 나간 돈도 합계에."""
