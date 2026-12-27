@@ -423,6 +423,16 @@ def _detail_index(api, cid, until_date: dt.date) -> dict:
     return memo[(cid, until_date)]
 
 
+def soft_run(diagnostics: list[str], label: str, fn, default=None):
+    """보조 분석 하나. 틀려도 그것만 빼고 리포트는 나감. 판정 · 합계 · 이상 신호 · 업체명 보호처럼
+    틀린 채로 자동 운영이 움직이면 안 되는 것은 여기 넣지 않음 (멈추고 다시 도는 것이 맞음, 시험의 CORE 목록)."""
+    try:
+        return fn()
+    except Exception as e:  # noqa: BLE001
+        diagnostics.append(f"{label} 실패: {type(e).__name__}")
+        return default
+
+
 def _extras(api, cid, s, result, daily, camp_name, group_names, product_items, text_ads,
             since: str, until: str, until_date: dt.date, use_ai: bool, diagnostics: list[str],
             campaigns: list[dict] | None = None, conv=None, camp_items=None, do_backtest: bool = False,
@@ -436,14 +446,10 @@ def _extras(api, cid, s, result, daily, camp_name, group_names, product_items, t
     out: dict = {"insights": insights}
 
     def soft(label, fn):
-        try:
-            return fn()
-        except Exception as e:  # noqa: BLE001, 부가 분석은 실패해도 리포트는 나가야 함
-            diagnostics.append(f"{label} 실패: {type(e).__name__}")
-            return None
+        return soft_run(diagnostics, label, fn)
 
     # 요일(일별 추이로) · 시간대 · 기기
-    breakdown = {"weekday": weekday_rows(daily, s)}
+    breakdown = {"weekday": soft("요일 분석", lambda: weekday_rows(daily, s)) or []}
     # 시간대·기기 통계는 '모든 전환'·보정 전 값, 키워드 판단과 같은 기준이 되도록 계정 전체 비율로 맞춤
     seg_scale = 1.0
     if conv is not None and conv.basis != "all" and conv.window:
@@ -458,10 +464,10 @@ def _extras(api, cid, s, result, daily, camp_name, group_names, product_items, t
     if camp_name:
         hour = soft("시간대 분석", lambda: api.stats_breakdown(cid, list(camp_name), since, until, "hh24"))
         if hour:
-            breakdown["hour"] = breakdown_rows(scaled(hour), s, "hour")
+            breakdown["hour"] = soft("시간대 표", lambda: breakdown_rows(scaled(hour), s, "hour")) or []
         dev = soft("기기 분석", lambda: api.stats_breakdown(cid, list(camp_name), since, until, "pcMblTp"))
         if dev:
-            breakdown["device"] = breakdown_rows(scaled(dev), s, "device")
+            breakdown["device"] = soft("기기 표", lambda: breakdown_rows(scaled(dev), s, "device")) or []
     # /stats 나눔이 비면(지금은 모든 계정) 하루치 상세 보고서의 시간 · PC/모바일 칸으로 (진짜 네이버 연결에서만)
     if camp_name and (not breakdown.get("hour") or not breakdown.get("device")) \
             and type(api).stat_reports is NaverAds.stat_reports:
@@ -526,8 +532,8 @@ def _extras(api, cid, s, result, daily, camp_name, group_names, product_items, t
     if profit_mode:
         for k in ("device", "weekday", "hour"):
             if breakdown.get(k):
-                insights += (segment_insights(hour_blocks(breakdown[k], s), "hourblock", s) if k == "hour"
-                             else segment_insights(breakdown[k], k, s))
+                insights += soft("기기 · 요일 · 시간대 제안", lambda: segment_insights(hour_blocks(breakdown[k], s), "hourblock", s) if k == "hour"
+                                 else segment_insights(breakdown[k], k, s)) or []
         # 요일 · 시간대 입찰 가중치 배분안 (자동 적용은 네이버 요일·시간 설정 모양을 실제 계정에서 확인한 뒤, 지금은 추천)
         plan = {}
         for x in insights:
@@ -666,7 +672,7 @@ def _extras(api, cid, s, result, daily, camp_name, group_names, product_items, t
                             "reason": f"AI 판단: {'정보만 찾는 검색어' if f['intent'] == 'info' else '광고주 상품과 다른 뜻'}"
                                       f" ({f['why']}), 사람이 확인"})
     if terms:
-        pos = positive_candidates(terms, [it.to_dict() for it in result["items"]], group_names, lenient=result["mode"] == "efficiency")
+        pos = soft("새 키워드 후보", lambda: positive_candidates(terms, [it.to_dict() for it in result["items"]], group_names, lenient=result["mode"] == "efficiency")) or []
         blocked_terms = {n["term"] for n in neg}
         pos = [{**p, "costDays": SEARCH_TERM_DAYS} for p in pos if p["term"] not in ai_flag and p["term"] not in blocked_terms]   # 제외 후보와 겹치지 않게   # cost 는 최근 며칠치, 하루 광고비 어림에 씀
         if pos:
@@ -713,7 +719,7 @@ def _extras(api, cid, s, result, daily, camp_name, group_names, product_items, t
                                    f"예) {', '.join(n['term'] for n in neg[:3])}"})
     # 광고 문구 A/B (같은 그룹 문구끼리 클릭률 비교)
     if text_ads and all("imp" in a for a in text_ads):
-        tests = ab_tests(text_ads)
+        tests = soft("문구 승패", lambda: ab_tests(text_ads))
         if tests:
             out["adTests"] = tests
             insights.append({"type": "adcopy", "title": f"확실히 덜 눌리는 문구 {len(tests)}개",
@@ -745,7 +751,7 @@ def _extras(api, cid, s, result, daily, camp_name, group_names, product_items, t
                                        + ", ".join(x["name"] for x in cd["low"][:3])})
 
     # 품질지수
-    lq = low_quality(result["items"], text_ads)
+    lq = soft("품질 점수", lambda: low_quality(result["items"], text_ads))
     if lq:
         out["lowQuality"] = lq
         insights.append({"type": "quality", "title": f"네이버 품질 점수가 낮은 키워드 {len(lq)}개",
@@ -794,7 +800,7 @@ def _extras(api, cid, s, result, daily, camp_name, group_names, product_items, t
             insights += [{"type": "budget", "title": x["title"], "detail": x["detail"]} for x in b]
             from optimize import budget_shift
             days_n = (dt.date.fromisoformat(until) - dt.date.fromisoformat(since)).days + 1
-            sh = budget_shift(b, camp_items or [], campaigns, days_n, result["mode"])
+            sh = soft("예산 옮기기", lambda: budget_shift(b, camp_items or [], campaigns, days_n, result["mode"]))
             if sh:
                 out["budgetShift"] = sh
                 insights[:0] = [{"type": "budget", "title": x["title"], "detail": x["detail"]} for x in sh]
@@ -823,9 +829,9 @@ def _extras(api, cid, s, result, daily, camp_name, group_names, product_items, t
     diagnostics.extend(shapes)
     struct += soft("업체명 키워드 점검", lambda: brand_audit(list(result["items"]) + list(silent or []), brand,
                                                                " ".join([*camp_name.values(), *(a.get("adgroup") or "" for a in text_ads), *(str(a.get(k) or "") for a in text_ads for k in ("headline", "description"))]))) or []
-    struct = review_audit(blocked or []) + unlinked_audit(unlinked or []) + struct      # 노출 자체가 안 되는 문제가 가장 급함
-    struct += silent_audit(silent or [])
-    struct += competition_alert(result["items"])
+    struct = [*(soft("검수 안내", lambda: review_audit(blocked or [])) or []), *(soft("품절 안내", lambda: unlinked_audit(unlinked or [])) or []), *struct]      # 노출 자체가 안 되는 문제가 가장 급함
+    struct += soft("노출 0 점검", lambda: silent_audit(silent or [])) or []
+    struct += soft("경쟁 변화", lambda: competition_alert(result["items"])) or []
     # 홍보문구 · 추가제목 · 추가설명 중 하나라도 빠진 큰 그룹 모두. 예전엔 확장소재가 0 · 1종류인 그룹만 봐서, 이미지 + 서브링크만 있는 그룹은 영영 빠졌음.
     # 문구를 읽을 수 있는 그룹만 고른 뒤 자르기 (파워링크가 아닌 그룹이 자리를 차지하지 않게)
     readable = {a.get("adgroup") for a in text_ads}
@@ -1414,7 +1420,9 @@ def build_report(api: NaverAds, client: dict, s: Settings, today: dt.date, *,
             if c.get("campaignTp") == "PLACE":
                 place_groups.add(g["nccAdgroupId"])
             if keyword_type:
-                device_groups.append(device_setting(g, camp_name[c["nccCampaignId"]]))
+                dv = soft_run(diagnostics, "기기 설정 읽기", lambda: device_setting(g, camp_name[c["nccCampaignId"]]))
+                if dv:
+                    device_groups.append(dv)
             if g.get("useExpSearch") in (True, 1, "1") or g.get("aiAdsOptIn") in (True, 1, "1"):
                 exp_groups.add(g["nccAdgroupId"])     # 확장 검색 · AI 확장(등록 안 한 검색어에도 광고가 뜸)
             if kind == "daily":
@@ -1519,7 +1527,7 @@ def build_report(api: NaverAds, client: dict, s: Settings, today: dt.date, *,
                 it.sales *= lag_info["factor"]
                 it.conv *= lag_info["factor"]
     if kind == "daily" and HISTORY_DAYS and items:
-        soft_history(api, cid, items, since, conv, diagnostics)
+        soft_run(diagnostics, "지난 기간 성과", lambda: soft_history(api, cid, items, since, conv, diagnostics))
     # 우리 문의 추적 (홈페이지 코드), 네이버 전환 추적이 없으면 문의를 전환으로 씀 (leads.py)
     lead_info = None
     if leads:
@@ -1703,7 +1711,7 @@ def build_report(api: NaverAds, client: dict, s: Settings, today: dt.date, *,
                         brand=brand_name(client.get("name", "")), blocked=blocked, silent=silent, exp_groups=exp_groups,
                         creative_ai=creative_ai, place_groups=place_groups, unlinked=unlinked,
                         site=" / ".join(dict.fromkeys(p["title"] for p in tracking.get("pages") or [] if p.get("title")))[:200])
-        off = off_ads(blocked, unlinked)
+        off = soft_run(diagnostics, "안 나가는 광고 목록", lambda: off_ads(blocked, unlinked))
         if off:
             extra["offAds"] = off
         extra["adKinds"] = " · ".join(f"{k} {n}개" for k, n in sorted(ad_kinds.items(), key=lambda x: -x[1])) or "없음"
@@ -1730,7 +1738,7 @@ def build_report(api: NaverAds, client: dict, s: Settings, today: dt.date, *,
                     p["note"] = "문의 추적은 키워드 광고만 셉니다"
         if lead_info:
             from leads import segment_leads
-            seg = segment_leads(lead_info, extra.get("breakdown") or {})
+            seg = soft_run(diagnostics, "문의 시간대", lambda: segment_leads(lead_info, extra.get("breakdown") or {}))
             if seg:
                 extra.setdefault("insights", []).extend(seg)
             # 월요일 리포트에 '계약 표시 안 한 문의', 표시가 쌓여야 문의 가치를 실제 기록으로 계산할 수 있음
@@ -1738,7 +1746,7 @@ def build_report(api: NaverAds, client: dict, s: Settings, today: dt.date, *,
                 lead_info["askMark"] = True
             from leads import lead_positive_queries
             have_pos = {p["term"].replace(" ", "") for p in extra.get("positiveKeywords") or []}
-            lp = lead_positive_queries(lead_info, result["items"], group_names, have_pos)
+            lp = soft_run(diagnostics, "문의 난 검색어", lambda: lead_positive_queries(lead_info, result["items"], group_names, have_pos))
             if lp:
                 extra["positiveKeywords"] = lp + (extra.get("positiveKeywords") or [])
                 extra.setdefault("insights", []).insert(0, {
@@ -1747,7 +1755,7 @@ def build_report(api: NaverAds, client: dict, s: Settings, today: dt.date, *,
                               f"예) {', '.join(p['term'] + f'(문의 {p['leads']}건)' for p in lp[:3])}"})
             from leads import negative_queries
             have = {n["term"].replace(" ", "") for n in extra.get("negativeKeywords") or []}
-            nq = negative_queries(lead_info, result["items"], group_names, have)
+            nq = soft_run(diagnostics, "문의 없는 검색어", lambda: negative_queries(lead_info, result["items"], group_names, have))
             if nq:
                 extra["negativeKeywords"] = (extra.get("negativeKeywords") or []) + nq
                 extra.setdefault("insights", []).append({
@@ -1775,19 +1783,20 @@ def build_report(api: NaverAds, client: dict, s: Settings, today: dt.date, *,
                    "clk": round(sum(to_num(v.get("clkCnt")) for v in cst.values())),
                    # 네이버 광고시스템 화면의 ROAS 는 부가세 빼고 계산, 화면 숫자와 같게 (광고비 칸은 다른 표와 같은 기준 그대로)
                    "roas": round(raw_sales / (raw_cost / (1.1 if s.vat else 1)), 3) if raw_cost else 0}
-    summary = rule_summary({**result, "naverShown": naver_shown, "tracking": extra.get("tracking")}, s, "키워드")   # 잘리기 전 전체 키워드로
+    summary = soft_run(diagnostics, "요약 글", lambda: rule_summary({**result, "naverShown": naver_shown, "tracking": extra.get("tracking")}, s, "키워드"), [])   # 잘리기 전 전체 키워드로
     if lead_mode:
         from leads import summary_lines
         from analyze import won
-        summary = summary_lines(result, lead_info, won)
+        summary = soft_run(diagnostics, "문의 요약 글", lambda: summary_lines(result, lead_info, won), [])
         # 문의 1건 가치를 모를 때의 '이익'은 비교용 가상 숫자라 바깥에 내보내지 않음 (판정에만 씀)
         result["totals"].update({"profit": 0, "real": 0, "sales": 0, "realRoas": 0, "roas": 0})
     if kind == "daily":
-        summary = now_lines(alerts, weekly, summary, days)
+        summary = soft_run(diagnostics, "요약 첫 줄", lambda: now_lines(alerts, weekly, summary, days), summary)
     all_items: list[Item] = result.pop("items")
     # 운영사 콘솔의 점검 메모에만 남김 (실행 기록은 누구나 볼 수 있어 성과 숫자를 찍지 않음). 콘솔은 앞 20줄만 보관하므로 맨 앞에
     memo = [("클릭 분포", result.get("heldProfile")), ("문구 분포", extra.get("adProfile"))] if kind == "daily" else []
     diagnostics[:0] = [f"성과 메모 {k}: {v}" for k, v in memo if v]
+    dsum = soft_run(diagnostics, "기기 설정 요약", lambda: device_summary(device_groups)) if device_groups else None
     rep = {
         **extra,
         "diagnostics": diagnostics,
@@ -1805,7 +1814,7 @@ def build_report(api: NaverAds, client: dict, s: Settings, today: dt.date, *,
                      "upRatio": s.up_ratio, "downRatio": s.down_ratio, "step": s.step, "goal": s.goal, "targetRoas": s.target_roas},
         **result,
         "itemCount": len(all_items),
-        **({"deviceSetup": device_summary(device_groups)} if device_groups else {}),
+        **({"deviceSetup": dsum} if dsum else {}),
         "items": [it.to_dict() for it in all_items[:TABLE_LIMIT]],
         "campaigns": [c.to_dict() for c in camp_items],
         "daily": daily,
