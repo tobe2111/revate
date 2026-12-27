@@ -875,7 +875,7 @@ class FrequencyMonthlyTest(unittest.TestCase):
         self.assertEqual(puts, [("daily", "111"), ("monthly", "111", "2026-11")])
         # 12/1(화): 주간 고객은 평소엔 안 보내지만 가짜 계정 비즈머니 잔액 부족(높음)이라 바로 보냄 + 월간 보고서
         self.assertEqual(len(sent), 2)
-        self.assertIn("확인 필요", sent[0])
+        self.assertIn("⚠️ 충전금 하루치도 안 남음", sent[0])
         self.assertIn("2026년 11월", sent[1])
         self.assertEqual(marks, [("111", "2026-12-01", 0)])         # '오늘 보냄'은 메일을 보내기 전에 (보낸 메일 0통일 때)
 
@@ -5616,6 +5616,34 @@ class MarginProofTest(unittest.TestCase):
         self.assertEqual([p["kind"] for p in plan], ["up"])
         self.assertEqual(plan[0]["gainDay"], 0)
         self.assertNotIn("남은 돈", plan[0]["why"])
+
+    def test_mail_for_untracked_and_stopped(self):
+        from mailer import build_html, build_text, headline, subject_line
+        day = dt.date(2026, 12, 24)
+        rep = {"mode": "efficiency", "effReason": "noTracking", "client": {"name": "샵"}, "settings": {"margin": 25}, "items": [], "saving": 0, "lossCost": 0,
+               "period": {"since": "2026-11-26", "until": "2026-12-23", "days": 28}, "tracking": {"status": "platform"},
+               "totals": {"cost": 280000, "sales": 0, "profit": 0, "clk": 700, "imp": 9000}, "yesterday": {"cost": 0, "sales": 0, "clk": 0},
+               "weekly": {"this": {"cost": 70000, "clk": 170}, "prev": {}}, "alerts": [], "plan": []}
+        h = build_html(rep, "https://x", ["첫 줄"])
+        for bad in ("마진 25%", "전환매출", "설정 안 됨", "약 0원"):
+            self.assertNotIn(bad, h)
+        for good in ("클릭 효율 기준", "셀 수 없음", "최근 7일 광고비", "70,000원"):
+            self.assertIn(good, h)
+        self.assertIn("아직 못 셈", build_html({**rep, "tracking": {"status": "missing"}}, "https://x", []))
+        # 멈춘 고객: 제목 · 첫 줄이 멈췄다는 말, 같은 글이 두 번 나오지 않음, '몇만 원 줄이기'는 권하지 않음
+        off = {**rep, "plan": [{"title": "낮추기", "why": "", "confidence": "높음", "saveDay": 5000, "gainDay": 0}],
+               "alerts": [{"type": "stopped", "level": "주의", "days": 14, "title": "광고가 14일 넘게 멈춰 있습니다", "detail": "충전하면 다시 나갑니다."}]}
+        self.assertEqual(subject_line(off, "샵", day), "[광고 리포트 ⚠️ 광고 14일 넘게 멈춤] 샵 님 · 12월 24일")
+        self.assertEqual(headline(off), "광고가 14일 넘게 멈춰 있습니다. 다시 켜는 것이 먼저입니다.")
+        lines = ["광고가 14일 넘게 멈춰 있습니다. 충전하면 다시 나갑니다.", "다른 말"]
+        self.assertEqual(build_html(off, "https://x", lines).count("충전하면 다시 나갑니다."), 1)
+        self.assertEqual(build_text(off, "https://x", lines).count("충전하면 다시 나갑니다."), 1)
+        self.assertNotIn("오늘의 코멘트", build_html(off, "https://x", lines[:1]))
+        al = lambda **a: subject_line({**rep, "alerts": [{"level": "높음", "detail": "", **a}]}, "샵", day)
+        self.assertIn("⚠️ 충전금 약 2.8일치 남음]", al(type="balance", title="x", daysLeft=2.8))
+        self.assertIn("⚠️ 광고 1일째 멈춤]", al(type="balance", title="충전금이 바닥나", daysLeft=0, stoppedDays=1))
+        self.assertIn("⚠️ 어제 광고비가 평소의 2.5배]", al(title="어제 광고비가 평소의 2.5배"))
+        self.assertIn("⚠️ 확인 필요]", al(title="아주 긴 캠페인 이름이 들어간 경고라서 제목에 못 넣음"))
 
     def test_subject_says_ad_cost_not_gain(self):
         from mailer import subject_line
