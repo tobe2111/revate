@@ -550,7 +550,9 @@ class AlertTest(unittest.TestCase):
                 Api.asked = targets
                 return {"nkw-a": 400.0, "nkw-b": 1500.0}
         items = [it("nkw-a"), it("nkw-b"), it("nkw-c", rank=3.0), it("nkw-d", conv=1), it("nkw-e", cost=0), it("grp-1", level="adgroup"), it("nkw-f", rank=0)]
-        self.assertEqual(pos3_bids(Api(), "1", items), {"nkw-a": 400})
+        st = {}
+        self.assertEqual(pos3_bids(Api(), "1", items, st), {"nkw-a": 400})
+        self.assertEqual(st, {"asked": 2, "got": 2, "cheaper": 1})
         self.assertEqual(Api.asked, {"nkw-a": 3, "nkw-b": 3})
         self.assertEqual(pos3_bids(Api(), "1", []), {})
 
