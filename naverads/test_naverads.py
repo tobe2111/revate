@@ -3225,8 +3225,8 @@ class RedoMonthTest(unittest.TestCase):
 
         class Mail:
             def send(self, *a, **k): raise AssertionError("메일을 보내면 안 됨")
-        out = send_monthly(Dash(), Mail(), FakeAPI(), {"id": "1", "name": "샵"}, {"token": "t"}, Settings(), (2026, 11), [])
-        self.assertIn("저장", out); rep = saved["2026-11"]
+        out = send_monthly(Dash(), Mail(), FakeAPI(), {"id": "1", "name": "샵"}, {"token": "t"}, Settings(), (2026, 11), [], todos=[{"title": "할 일"}])
+        self.assertIn("저장", out); rep = saved["2026-11"]; self.assertEqual(rep["next"], [{"title": "할 일"}])
         self.assertGreaterEqual(rep["totals"]["cost"] + 1, sum(c["cost"] for c in rep["campaigns"]))
 
 
@@ -3244,6 +3244,19 @@ class MonthLinesTest(unittest.TestCase):
         for x in ("12월에 광고비 200,000원으로 손님이 400번", "31일 중 20일만", "12월 20일이 마지막", "35% 줄고", "400원에서 500원으로 25% 올랐습니다", "쉰 날의 몫", "꽃집(30번)", "스마트플레이스"):
             self.assertIn(x, s)
         self.assertNotIn("전환 추적", s)
+
+    def test_next_todos(self):
+        """월간 보고서 끝에 '다음 달에 먼저 할 일'. 바로 지난달 보고서에만 붙음."""
+        from mailer import build_monthly_html, build_monthly_text
+        from monthly import next_todos
+        daily = {"plan": [{"title": f"할 일 {i}", "why": "까닭", "how": "auto" if i == 2 else "manual", "apply": [1]} for i in range(1, 7)]}
+        got = next_todos(daily, (2026, 12), dt.date(2027, 1, 1))
+        self.assertEqual([x["title"] for x in got], ["할 일 1", "할 일 2", "할 일 3", "할 일 4"]); self.assertNotIn("apply", got[0])
+        self.assertEqual(next_todos(daily, (2026, 11), dt.date(2027, 1, 1)), []); self.assertEqual(next_todos(None, (2026, 12), dt.date(2027, 1, 1)), [])
+        r = self.rep(client={"name": "가게"}, settings={"margin": 25}, summary=["첫 줄"], next=got, autopilot=True)
+        r["period"].update(since="2026-12-01", until="2026-12-31"); h = build_monthly_html(r, "https://x.kr")
+        self.assertIn("다음 달에 먼저 할 일", h); self.assertEqual(h.count("자동 운영이 알아서"), 1); self.assertIn("4. 할 일 4", build_monthly_text(r, "https://x.kr"))
+        self.assertNotIn("다음 달에 먼저", build_monthly_html({**r, "next": []}, "https://x.kr"))
 
     def test_mail_has_no_zero_sales_row(self):
         from mailer import build_monthly_html
