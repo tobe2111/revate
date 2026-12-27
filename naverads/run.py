@@ -504,11 +504,11 @@ def main() -> None:
                 continue
 
             dash.put_report(client["id"], report)
-            auto_line = ""
+            auto_line, auto_faults = "", []
             # 자동 운영(마케터 모드), 실제 발송 때만(test 는 계정을 안 바꿈). '다시 보내기'(resend)는 메일만 다시, 계정은 또 바꾸지 않음
             stage = side(report, side_failed, "자동 운영 며칠째", lambda: autopilot_stage(conf, today, report.get("mode") or ""), "") if conf.get("autopilot") else ""
             if mode == "send" and conf.get("autopilot") and not force:
-                auto_line = run_autopilot(dash, client["id"])
+                auto_line = run_autopilot(dash, client["id"], auto_faults)
                 if auto_line:
                     lines = [auto_line] + list(lines)
             if stage == "start":
@@ -591,7 +591,8 @@ def main() -> None:
             if auto_line.startswith("자동 운영이 오늘 한 일"):
                 auto_n += 1
             # 운영사 요약 메일에 자동 운영이 한 일을 그대로 (개수 · 종류만, 고객 이름 · 키워드는 넣지 않음). 첫 고객부터 매일 아침 눈으로 확인
-            results.append(f"{n}번째: 대시보드 갱신 · {note}" + (f" · ⚠ 빠진 계산: {', '.join(side_failed)}" if side_failed else "") + (" · 🚀 오늘부터 자동 운영 실제 적용 시작, 첫 주는 조치 기록을 같이 봐 주세요" if stage == "start" else "") + (f" · {auto_line.split(' 대시보드의')[0]}" if auto_line else "")
+            results.append(f"{n}번째: 대시보드 갱신 · {note}" + (f" · ⚠ 빠진 계산: {', '.join(side_failed)}" if side_failed else "")
+                           + (f" · ⚠ 자동 운영 중 못 한 일: {', '.join(auto_faults)}" if auto_faults else "") + (" · 🚀 오늘부터 자동 운영 실제 적용 시작, 첫 주는 조치 기록을 같이 봐 주세요" if stage == "start" else "") + (f" · {auto_line.split(' 대시보드의')[0]}" if auto_line else "")
                            + (f" · 이상 신호 {alert_n}건" if alert_n else "")
                            + (f" · 클릭 효율로 판단 ({eff_why(report)})" if eff_tracked(report) else " · 전환 추적 없음" if report.get("mode") == "efficiency" else " · 문의 기준" if report.get("mode") == "leads" else ""))
         except Exception as e:  # 한 고객 실패가 전체를 멈추지 않게
@@ -941,7 +942,7 @@ def _public_reason(s: str, n: int = 90) -> str:
     return re.sub(r"[0-9][0-9,]*", "#", s)[:n]
 
 
-def run_autopilot(dash, cid: str) -> str:
+def run_autopilot(dash, cid: str, faults: list[str] | None = None) -> str:
     """홈페이지의 자동 운영을 일마다 한 번씩 부름 (네이버 호출 한도 때문에 나눔). 한 일을 한 줄로 돌려줌.
     무엇을 할지·안전장치(±30%·7일·대조군·이상 신호 날 쉼)는 홈페이지가 판단. 로그에는 개수만."""
     done, rest = [], []
@@ -956,9 +957,19 @@ def run_autopilot(dash, cid: str) -> str:
         for _ in range(rounds):
             try:
                 r = dash.call("POST", f"/ads/api/autopilot/{cid}/{task}") or {}
+                if r.get("fault") and r.get("retry"):       # 아무것도 바꾸기 전에 끊긴 것만 한 번 더
+                    time.sleep(3)
+                    r = dash.call("POST", f"/ads/api/autopilot/{cid}/{task}") or {}
             except Exception as e:  # noqa: BLE001, 한 가지가 실패해도 나머지는 계속
                 log(f"  자동 운영 {task} 실패 {type(e).__name__}")
+                if faults is not None:
+                    faults.append(label)
                 r = {}
+                break
+            if r.get("error"):                              # 예전엔 읽지 않아 '바꿀 것 없음'처럼 보였음
+                why[task] = "⚠ 오류: " + _public_reason(str(r["error"]))
+                if faults is not None:
+                    faults.append(label)
                 break
             if isinstance(r.get("skipped"), str) and r["skipped"]:
                 # 그 일을 통째로 쉰 이유 (마진 확인 전 · 기준선 · 2주 · 확장 운영 꺼짐 등), 숫자는 가려서 공개 로그에 남김
