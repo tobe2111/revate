@@ -57,6 +57,9 @@ class Settings:
     baseline_roas: float = 0.0
     # 운영사가 직접 적은 업체명 키워드 (None = 상호로 판단, [] = 업체명 보호 안 함)
     brand_terms: list | None = None
+    # 지금 새 문구 · 홍보문구를 넣을 수 없는 광고그룹 번호 (홈페이지가 알려 줌: 겨루는 중 · 최근 등록이 안 됨), AI 문구를 쓸 때 뒤로 보냄
+    rest_copy: frozenset = frozenset()
+    rest_ext: frozenset = frozenset()
 
     def margin_for(self, item: "Item") -> float:
         if item.level == "product" and self.product_margins:
@@ -119,6 +122,8 @@ class Settings:
         bt = d.get("brandTerms")
         if isinstance(bt, list):
             out.brand_terms = [str(x).replace(" ", "").lower() for x in bt if len(str(x).replace(" ", "")) >= 2][:20]
+        rg = d.get("restGroups") if isinstance(d.get("restGroups"), dict) else {}
+        out.rest_copy, out.rest_ext = (frozenset(str(x) for x in (rg.get(k) if isinstance(rg.get(k), list) else [])) for k in ("copy", "ext"))
         if base:
             out.baseline_roas = base
             out.margin = max(1.0, min(100.0, round(10000 / base, 2)))   # ROAS 300% → 손익분기처럼 볼 효율 = 마진 33.3%

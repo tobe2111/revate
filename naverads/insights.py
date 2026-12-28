@@ -253,7 +253,28 @@ def negative_candidates(terms: list[dict], items: list[dict], group_names: dict[
     return out[:30]
 
 
-def low_ctr_ads(ads: list[dict], min_imp: int = 1000, limit: int = 5) -> list[dict]:
+MAX_GROUP_ADS = 4      # 홈페이지 자동 운영과 같은 값: 문구가 이만큼 있는 그룹에는 더 넣지 않음
+
+
+def copy_targets(cands: list[dict], full, n_ads: dict[str, int], rest=frozenset(), limit: int = 6) -> list[dict]:
+    """새 문구를 쓸 광고 고르기: 지금 넣을 수 있는 그룹 먼저, 그다음 자리가 다 찬 그룹, 겨루는 중 · 문구가 이미 많은 그룹 · 같은 그룹의 둘째는 맨 뒤.
+    예전엔 노출 큰 순으로 5개를 자른 뒤 막힌 곳을 걸러, 큰 그룹들이 막혀 있으면 뒤의 그룹은 영영 새 문구를 못 받았음 (12-28)."""
+    seen: set[str] = set()
+    ranked = []
+    for c in cands:
+        g = c.get("adgroupId") or c.get("adgroup") or ""
+        ranked.append((2 if g in seen or g in rest or n_ads.get(c.get("adgroupId", ""), 0) >= MAX_GROUP_ADS else 1 if full(c) else 0, c))
+        seen.add(g)
+    return [c for _, c in sorted(ranked, key=lambda x: x[0])][:limit]
+
+
+def ext_targets(missing: dict, readable: set, ids: dict[str, set], rest=frozenset(), limit: int = 3) -> list[str]:
+    """홍보문구를 쓸 그룹(광고비 큰 순). 이름이 같은 그룹이 여럿이라 어디에 달지 모르는 곳 · 최근 등록이 안 된 곳은 맨 뒤로."""
+    stuck = lambda g: len(ids.get(g) or ()) != 1 or bool(ids[g] & set(rest))
+    return sorted((g for g in missing if g in readable), key=stuck)[:limit]
+
+
+def low_ctr_ads(ads: list[dict], min_imp: int = 1000, limit: int | None = 5) -> list[dict]:
     """같은 광고그룹(없으면 계정) 평균보다 클릭률이 30% 이상 낮은 문구 광고."""
     by_group: dict[str, list[dict]] = {}
     for a in ads:

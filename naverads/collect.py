@@ -10,7 +10,7 @@ from ai import (classify_search_terms, explain_alert, extension_ideas, suggest_a
                 suggest_keywords)
 from analyze import (TARGET_CPC_SHARE, Item, bid_in_range, Settings, analyze, evaluate, has_conversion_data, judge_efficiency, margin_guess, margin_proof, now_lines, rule_summary, set_verdict, shrink_and_judge,
                      verdict_summary, won)
-from insights import (JUNK_WORDS, junk_hit, winning_ads, breakdown_rows, low_ctr_ads, ad_profile, negative_candidates, parse_search_terms,
+from insights import (JUNK_WORDS, junk_hit, winning_ads, breakdown_rows, copy_targets, ext_targets, low_ctr_ads, ad_profile, negative_candidates, parse_search_terms,
                       segment_insights, weekday_rows, hour_blocks, detail_breakdown, detail_index, ctr_drops)
 from conversions import BASIS_NAMES, aggregate, parse_rows as parse_conv, trustworthy
 from conversions import apply as apply_conv
@@ -601,7 +601,7 @@ def _extras(api, cid, s, result, daily, camp_name, group_names, product_items, t
                 a["clk"] = to_num((ast.get(a["adId"]) or {}).get("clkCnt"))
                 a["conv"] = to_num((ast.get(a["adId"]) or {}).get("ccnt"))
                 a["sales"] = to_num((ast.get(a["adId"]) or {}).get("convAmt"))
-            cands = low_ctr_ads(text_ads)
+            cands = low_ctr_ads(text_ads, limit=None)      # 자르기는 막힌 그룹을 뒤로 보낸 다음에 (copy_targets)
             # 순위를 감안한 판단: 문구 하나뿐인 그룹은 계정 평균과 비교해 순위 낮은 그룹만 걸렸음 → 순위 탓이면 빼고,
             # 순위를 감안해도 덜 눌리는 그룹(문구가 검색어와 안 맞음)은 그 그룹의 대표 문구를 넣음 (optimize.weak_groups)
             from optimize import ctr_curve, weak_groups
@@ -616,11 +616,12 @@ def _extras(api, cid, s, result, daily, camp_name, group_names, product_items, t
                 have = {c.get("adgroupId") for c in cands}
                 for gid in sorted(weak, key=lambda g: -sum(to_num(a["imp"]) for a in text_ads if a.get("adgroupId") == g)):
                     grp = [a for a in text_ads if a.get("adgroupId") == gid and a.get("imp", 0) > 0]
-                    if gid in have or not grp or len(cands) >= 6:
+                    if gid in have or not grp:
                         continue
                     a = max(grp, key=lambda x: x["imp"])
                     ctr = a["clk"] / a["imp"] if a["imp"] else 0
                     cands.append({**a, "ctr": round(ctr, 4), "groupCtr": round(ctr, 4), "weak": True})
+            cands = copy_targets(cands, lambda c: slots_full(c.get("slots"), c.get("rsa")), n_ads, s.rest_copy)
             # 문구를 더 잘 쓰게: 그 광고그룹에서 클릭이 많은 키워드(제목에 넣으면 품질지수↑)와 이 계정에서 잘 눌린 문구.
             # 순위에 비해 덜 눌리는 키워드가 있으면 그 키워드를 먼저 (문구에 그 말이 없어 안 눌리는 경우가 많음)
             kws: dict[str, list] = {}
@@ -861,7 +862,12 @@ def _extras(api, cid, s, result, daily, camp_name, group_names, product_items, t
     # 홍보문구 · 추가제목 · 추가설명 중 하나라도 빠진 큰 그룹 모두. 예전엔 확장소재가 0 · 1종류인 그룹만 봐서, 이미지 + 서브링크만 있는 그룹은 영영 빠졌음.
     # 문구를 읽을 수 있는 그룹만 고른 뒤 자르기 (파워링크가 아닌 그룹이 자리를 차지하지 않게)
     readable = {a.get("adgroup") for a in text_ads}
-    ext_groups = [g for g in ext_info.get("missing", {}) if g in readable][:EXT_IDEA_GROUPS]
+    # 못 다는 곳은 맨 뒤로 (큰 그룹 3곳이 막혀 있으면 뒤의 그룹이 영영 차례를 못 받았음, 12-28)
+    gid: dict[str, set] = {}
+    for it in result["items"]:
+        if it.adgroup and getattr(it, "adgroup_id", ""):
+            gid.setdefault(it.adgroup, set()).add(it.adgroup_id)
+    ext_groups = soft("홍보문구 쓸 그룹", lambda: ext_targets(ext_info.get("missing", {}), readable, gid, s.rest_ext, EXT_IDEA_GROUPS)) or []
     if use_ai and creative_ai and ext_groups:   # 홍보 문구(확장소재)도 확장 운영이 켜진 업체만
         def ext():
             brief = []
@@ -874,10 +880,6 @@ def _extras(api, cid, s, result, daily, camp_name, group_names, product_items, t
             return extension_ideas(brief)
         ideas = soft("AI 확장소재 문구", ext) or []
         # 홈페이지가 홍보문구를 바로 등록할 수 있게 광고그룹 번호를 붙임 (이름이 같은 그룹이 여럿이면 붙이지 않음, 엉뚱한 그룹에 달지 않게)
-        gid: dict[str, set] = {}
-        for it in result["items"]:
-            if it.adgroup and getattr(it, "adgroup_id", ""):
-                gid.setdefault(it.adgroup, set()).add(it.adgroup_id)
         for x in ideas:
             ids = gid.get(x["adgroup"]) or set()
             if len(ids) == 1:

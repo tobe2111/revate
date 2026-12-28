@@ -1138,6 +1138,25 @@ class InsightsTest(unittest.TestCase):
         self.assertEqual(self.rep["adCopy"][0]["suggestions"], [])     # AI 키 없음 → 제안 없음
         self.assertGreaterEqual(self.rep["adCopy"][0]["groupAds"], 2)      # 같은 그룹 문구 수 (자동 운영이 문구를 쌓지 않게)
 
+    def test_blocked_groups_do_not_hold_copy_places(self):
+        """노출이 큰 그룹들이 막혀 있어도(겨루는 중 · 문구 많음 · 자리 참) 뒤의 그룹이 새 문구 차례를 받음."""
+        from insights import copy_targets
+        cands = [{"adId": f"a{i}", "adgroupId": f"g{i}", "full": i == 2} for i in range(9)] + [{"adId": "b8", "adgroupId": "g8", "full": False}]
+        pick = lambda rest: [c["adId"] for c in copy_targets(cands, lambda c: c["full"], {"g3": 4}, rest)]
+        self.assertEqual(pick({"g0", "g1"}), ["a4", "a5", "a6", "a7", "a8", "a2"])
+        self.assertEqual(pick({f"g{i}" for i in range(9)}), ["a0", "a1", "a2", "a3", "a4", "a5"])      # 모두 막혔으면 예전 순서 그대로
+        s = Settings.from_dict({"restGroups": {"copy": ["g1"], "ext": None}})
+        self.assertEqual((s.rest_copy, s.rest_ext), (frozenset({"g1"}), frozenset()))
+        self.assertEqual(Settings.from_dict({"restGroups": "x"}).rest_ext, frozenset())
+
+    def test_blocked_groups_do_not_hold_extension_places(self):
+        from insights import ext_targets
+        miss, ids = {k: ["promo"] for k in "가나다라마바"}, {"가": {"g1", "g9"}, "나": {"g2"}, "다": {"g3"}, "라": {"g4"}, "마": {"g5"}}
+        readable = set("가나다라마바") - {"다"}
+        self.assertEqual(ext_targets(miss, readable, ids, {"g2"}), ["라", "마", "가"])
+        self.assertEqual(ext_targets(miss, readable, ids), ["나", "라", "마"])
+        self.assertEqual(ext_targets({}, readable, ids), [])
+
     def test_paused_ads_do_not_win_ab_test(self):
         # 꺼 둔 문구(nad-a1)가 '이긴 문구'가 되어 켜져 있는 하나뿐인 문구를 끄라고 하면 그 광고그룹 광고가 멈춤
         def rep(off, extra=0, tp="TEXT_45"):
