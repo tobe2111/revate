@@ -791,6 +791,8 @@ def _extras(api, cid, s, result, daily, camp_name, group_names, product_items, t
 
     # 예산 소진
     if campaigns:
+        week = None
+
         def budget():
             ids = [c["nccCampaignId"] for c in campaigns if c.get("useDailyBudget")]
             if not ids:
@@ -803,6 +805,7 @@ def _extras(api, cid, s, result, daily, camp_name, group_names, product_items, t
             ycost = {k: to_num(v.get("salesAmt"))        # 하루 예산과 같은 기준(부가세 빼고)으로 비교
                      for k, v in api.stats(cid, ids, day, day).items()}
             wk = (until_date - dt.timedelta(days=BUDGET_WEEK - 1)).isoformat()
+            nonlocal week
             week = {k: to_num(v.get("salesAmt")) / BUDGET_WEEK for k, v in api.stats(cid, ids, wk, day).items()}
             verdicts = {c.id: c.verdict for c in (camp_items or [])}
             return budget_exhaustion(campaigns, hourly, ycost, verdicts, week, result["mode"])
@@ -812,7 +815,7 @@ def _extras(api, cid, s, result, daily, camp_name, group_names, product_items, t
             insights += [{"type": "budget", "title": x["title"], "detail": x["detail"]} for x in b]
             from optimize import budget_shift
             days_n = (dt.date.fromisoformat(until) - dt.date.fromisoformat(since)).days + 1
-            sh = soft("예산 옮기기", lambda: budget_shift(b, camp_items or [], campaigns, days_n, result["mode"]))
+            sh = soft("예산 옮기기", lambda: budget_shift(b, camp_items or [], campaigns, days_n, result["mode"], week))
             if sh:
                 out["budgetShift"] = sh
                 insights[:0] = [{"type": "budget", "title": x["title"], "detail": x["detail"]} for x in sh]
