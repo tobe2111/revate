@@ -6045,6 +6045,21 @@ class AutoBrakeLineTest(unittest.TestCase):
         self.assertIn("자동 브레이크", line)
 
 
+class SignalRestLogTest(unittest.TestCase):
+    def test_rest_day_reason_is_logged_without_numbers(self):
+        """이상 신호로 쉰 날도 실행 기록에 이유가 남고, 숫자는 가려짐."""
+        import run
+        from unittest import mock
+        class D:
+            def call(self, m, p):
+                return {"ok": True, "skipped": "이상 신호가 있어 오늘은 바꾸지 않음 (어제 광고비가 평소의 3.1배)", "done": []}
+        with mock.patch.object(run, "log") as lg:
+            self.assertIn("이상 신호", run.run_autopilot(D(), "1"))
+        text = " ".join(str(c.args[0]) for c in lg.call_args_list)
+        self.assertIn("광고비가 평소의 #", text)
+        self.assertNotIn("3.1", text)
+
+
 class SplitRowsTest(unittest.TestCase):
     def test_both_shapes(self):
         from naver_api import _split_rows
