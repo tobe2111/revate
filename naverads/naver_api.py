@@ -235,6 +235,10 @@ class NaverAds:
     def campaigns(self, cid: str) -> list[dict]:
         return self.get("/ncc/campaigns", cid) or []
 
+    def channels(self, cid: str) -> list[dict]:
+        """비즈채널 (광고가 연결된 홈페이지 · 플레이스). 플레이스 채널의 이름이 가게 이름."""
+        return self.get("/ncc/channels", cid) or []
+
     def adgroups(self, cid: str, campaign_id: str) -> list[dict]:
         return self.get("/ncc/adgroups", cid, nccCampaignId=campaign_id) or []
 

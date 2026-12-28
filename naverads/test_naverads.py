@@ -3243,6 +3243,45 @@ class NaverAuditTest(unittest.TestCase):
         self.assertEqual(brand_audit(kws, "1234567"), [])         # 이름 대신 번호뿐이면 판단 안 함
 
 
+class OwnNameTest(unittest.TestCase):
+    """내 가게 이름을 검색한 손님을 막으라고 하지 않음 (이름이 로그인 아이디로만 등록된 고객)."""
+    def test_is_own(self):
+        from place import is_own, short_name
+        n = ["가나본스테이크&파스타 바다호점"]
+        for t in ("가나본스테이크", "바다호 가나본스테이크", "가나본 스테이크 예약"):
+            self.assertTrue(is_own(t, n), t)
+        for t in ("바다호좋은아침", "바다호 파스타 만드는 법", "바다호점심"):
+            self.assertFalse(is_own(t, n), t)
+        self.assertTrue(is_own("가나치과", ["서초가나치과"])); self.assertFalse(is_own("서초", ["서초가나치과"]))
+        self.assertFalse(is_own("다라법무법인", ["법무법인 마바 경매"])); self.assertTrue(is_own("마바경매", ["법무법인 마바 경매"]))
+        self.assertFalse(is_own("아무말", [])); self.assertEqual(short_name(n[0]), "가나본스테이크")
+
+    def test_report_never_flags_own_name(self):
+        import collect
+        def fake(terms, kws, brand="", site=""): return {t: {"intent": "unrelated", "why": "다른 가게"} for t in terms}
+        for own, hit in (([], True), (["유어팀"], False)):
+            with mock.patch.object(collect, "classify_search_terms", fake), mock.patch.object(collect, "place_names", lambda *a, _o=own: _o):
+                rep = build_report(FakeAPI(), {"id": "1", "name": "abc0512"}, Settings(margin=25), dt.date(2026, 11, 30), use_ai=True)
+            got = [n["term"] for n in rep.get("negativeKeywords", []) if n["kind"] == "ai"]
+            self.assertEqual("유어팀 텀블러" in got, hit); self.assertEqual(bool(rep.get("brandUnknown")), hit); self.assertEqual(rep.get("placeNames"), own or None)
+
+    def test_place_names(self):
+        from place import place_ids, place_names
+        import io
+        self.assertEqual(place_ids(["http://map.naver.com/v5/entry/place/1234567", "https://map.naver.com/p/entry/place/1234567?x=1", "https://map.naver.com.evil.kr/place/7654321", "https://a.kr/1234567"]), ["1234567"])
+
+        class Ch:
+            def channels(self, cid): return [{"channelTp": "SITE", "name": "홈페이지"}, {"channelTp": "PLACE", "name": "가나카페"}]
+
+        class Broken:
+            def channels(self, cid): raise NaverAdsError(500, "x")
+        self.assertEqual(place_names(Ch(), "1", []), ["가나카페"])
+        op = lambda req, timeout: io.BytesIO('<meta property="og:title" content="가나&amp;다라 : 네이버"/>'.encode())
+        self.assertEqual(place_names(Broken(), "1", ["https://map.naver.com/p/entry/place/1234567"], op), ["가나&다라"])
+        def down(req, timeout): raise OSError("x")
+        self.assertEqual(place_names(Broken(), "1", ["https://map.naver.com/p/entry/place/1234567"], down), [])
+
+
 class RedoMonthTest(unittest.TestCase):
     def test_old_month_is_rebuilt_without_mail(self):
         """숫자가 빠진 채 저장된 달은 정한 날에만 다시 만들고, 메일 없이 저장만. 합계는 캠페인 합과 같음."""
