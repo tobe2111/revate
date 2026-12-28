@@ -990,6 +990,8 @@ def run_autopilot(dash, cid: str, faults: list[str] | None = None) -> str:
                 if no:
                     why["거절:" + task] = f"⚠ {len(no)}개, " + " / ".join(sorted(set(no))[:3])
             if r.get("skipped") and "이상 신호" in str(r["skipped"]):
+                # 예전엔 말없이 끝나, 며칠을 쉬어도 실행 기록에서 알 수 없었음 (12-28)
+                log(f"  자동 운영: 쉼, {_public_reason(str(r['skipped']), 90)}")
                 return "자동 운영: 오늘은 이상 신호가 있어 아무것도 바꾸지 않았습니다."
             if r.get("skipped") and str(r["skipped"]).startswith("자동 브레이크"):
                 log("  자동 운영: 자동 브레이크 (광고비 급증)")
