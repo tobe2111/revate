@@ -201,10 +201,14 @@ def build_plan(report: dict) -> list[dict]:
             extra={"terms": [p["term"] for p in pos[:20]], "nowDay": now})
 
     ex = report.get("expansion")
+    # 막을 말이 그 돈의 절반이 안 되면 '막기'가 아니라 '골라 등록하기' (막을 말은 9%뿐인데 제목은 '엉뚱한 검색어 막기'였음)
+    leak = bool(ex) and (ex.get("wasteCost") or 0) * 2 >= max(1, ex.get("cost") or 0)
     if ex:
-        add("exp:" + _sig(t["term"] for t in ex.get("terms") or []), "neg" if ex.get("wasteCost") else "add",
-            "확장 검색으로 들어오는 엉뚱한 검색어 막기" if ex.get("wasteCost") else "확장 검색으로 들어온 말 골라 키워드로 등록하기", re.sub("나감$", "나갑니다", ex["title"]) + ". " + ex["detail"],
-            NAVER + ("광고그룹 → 기본 설정 → '확장 검색' · 'AI 확장', 먼저 제외 키워드로 막아 보고, 그래도 새면 끕니다" if ex.get("wasteCost")
+        add("exp:" + _sig(t["term"] for t in ex.get("terms") or []), "neg" if leak else "add",
+            "확장 검색으로 들어오는 엉뚱한 검색어 막기" if leak else "확장 검색으로 들어온 말 골라 키워드로 등록하기", re.sub("나감$", "나갑니다", ex["title"]) + ". "
+            # 막을 말은 바로 옆의 '막을 검색어' 할 일이 말하므로, 골라 등록하는 줄에서는 뺌
+            + (ex["detail"] if leak else re.sub(r"막을 말 예\) .*?\. (?=많이 들어온 말)| ?엉뚱한 말은 제외 키워드로 막고.*$", "", ex["detail"])),
+            NAVER + ("광고그룹 → 기본 설정 → '확장 검색' · 'AI 확장', 먼저 제외 키워드로 막아 보고, 그래도 새면 끕니다" if leak
                      else "광고그룹 → 키워드 추가에서 우리 손님이 찾을 말만 골라 등록"),
             "보통",      # 막을 말의 돈은 '제외 키워드' 할 일에서 이미 셈, 여기서 절약액을 또 말하지 않음
             extra={"weigh": min(1.0, (ex.get("cost") or 0) / SEARCH_TERM_DAYS / max(1, (tot.get("cost") or 0) / days))})
@@ -329,6 +333,7 @@ def build_plan(report: dict) -> list[dict]:
     out = [o for o in out if not (o["kind"] in ("quality", "down", "up") and ":" in o["id"] and o["id"].split(":", 1)[1] in stopped)]
 
     out = [o for o in out if not ((o["id"].startswith("neg:") or o["kind"] in ("segment", "down")) and 0 < o["saveDay"] * 30 < TINY_MONTH)]
+    out = _merge_same(out, report)
 
     def score(o):
         v = o["gainDay"] + o["saveDay"] + (o["clicksDay"] + o.pop("nowDay", 0)) * acct_cpc * 0.5
@@ -366,6 +371,32 @@ SETUP_DO = [
     (r"전화 걸기 버튼이 없는 페이지 (\d+)곳", r"광고 페이지에 전화 걸기 버튼 달기 (\1곳)", "휴대폰 손님이 눌러서 바로 전화할 버튼이 없습니다"),
     (r"광고 키워드 내용이 안 보이는 페이지 (\d+)곳", r"광고 페이지에 키워드 내용 넣기 (\1곳)", "손님이 검색한 내용이 광고 페이지에 보이지 않습니다"),
 ]
+
+
+def _merge_same(out: list[dict], report: dict) -> list[dict]:
+    """이름만 다르고 같은 일인 줄을 하나로: 할 일이 실제보다 많아 보이지 않게.
+    ① 확장 검색의 엉뚱한 말 막기 + 막을 검색어 확인 ② 확장 검색에서 골라 등록 + 새 키워드 등록 ③ 업체명 키워드 등록 + 새 키워드에 업체명이 있음."""
+    from place import is_own
+    neg, new, exp = (next((o for o in out if o["id"].startswith(p)), None) for p in ("neg:", "add:", "exp:"))
+    ex, gone = report.get("expansion") or {}, []
+    into = exp and (neg if exp["kind"] == "neg" else new)
+    if into:
+        skip = {*(into.get("terms") or []), *(n["term"] for n in report.get("negativeKeywords") or [])}      # 막을 말을 등록하라고 하지 않게
+        more = [t["term"] for t in ex.get("terms") or [] if t["term"] not in skip][:3]
+        into["why"] += f". 확장 검색을 켠 광고그룹은 광고비의 {ex.get('share') or 0:.0%}가 등록 안 한 검색어로 나갑니다"
+        if into is new and more:
+            into["why"] += f". 이 밖에 많이 들어온 말: {', '.join(more)}. 우리 손님이 찾을 말이면 함께 등록하세요"
+        elif into is neg:
+            into["why"] += ". 막은 뒤에도 계속 새면 광고그룹 설정에서 확장 검색을 끄세요"
+        into["weigh"] = exp.get("weigh", 0)
+        gone.append(exp["id"])
+    names = [n for n in ((report.get("client") or {}).get("name"), *(report.get("placeNames") or [])) if n]
+    brand = next((o for o in out if o["id"].startswith("setup:") and o["title"] == "업체명 키워드 등록하기"), None)
+    own = [t for t in (new or {}).get("terms") or [] if is_own(t, names)]
+    if brand and own:
+        new["why"] += f". '{own[0]}'은(는) 우리 이름을 찾는 말이라 꼭 등록하세요, 비워 두면 다른 업체 광고에 손님을 뺏길 수 있습니다"
+        gone.append(brand["id"])
+    return [o for o in out if o["id"] not in gone]
 
 
 def _setup_task(r: dict) -> tuple[str, str]:
