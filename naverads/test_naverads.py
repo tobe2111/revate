@@ -3282,6 +3282,39 @@ class OwnNameTest(unittest.TestCase):
         self.assertEqual(place_names(Broken(), "1", ["https://map.naver.com/p/entry/place/1234567"], down), [])
 
 
+class MergeSameTest(unittest.TestCase):
+    """이름만 다른 같은 일을 두 줄로 시키지 않음."""
+    def plan(self, **kw):
+        from plan import build_plan
+        base = {"mode": "efficiency", "client": {"name": "가나카페"}, "period": {"days": 28}, "totals": {"cost": 280_000, "clk": 500, "sales": 0}, "items": [], "settings": {"margin": 25}}
+        return build_plan({**base, **kw})
+
+    def ex(self, cost, waste):
+        return {"share": 0.7, "cost": cost, "wasteCost": waste, "groups": 1, "terms": [{"term": "바다동카페", "cost": 900, "clk": 5}, {"term": "바다동빵집", "cost": 500, "clk": 3}],
+                "title": "확장 검색을 켠 광고그룹에서 광고비의 70%가 등록 안 한 검색어로 나감", "detail": "자세히"}
+    NEG = [{"term": "카페창업", "cost": 7_000, "clk": 9, "kind": "ai"}]
+    POS = [{"term": "가나카페", "clk": 7, "cost": 700}, {"term": "바다동카페", "clk": 5, "cost": 900}]
+
+    def test_leak_goes_into_block_list(self):
+        p = self.plan(expansion=self.ex(10_000, 7_000), negativeKeywords=self.NEG)
+        self.assertEqual(len(p), 1); self.assertTrue(p[0]["id"].startswith("neg:")); self.assertIn("70%", p[0]["why"]); self.assertNotIn("weigh", p[0])
+
+    def test_mostly_good_words_are_not_called_junk(self):
+        p = self.plan(expansion=self.ex(100_000, 7_000), negativeKeywords=self.NEG)
+        self.assertEqual({o["id"][:4] for o in p}, {"neg:", "exp:"})
+        self.assertIn("골라 키워드로 등록", next(o["title"] for o in p if o["id"].startswith("exp:")))
+
+    def test_new_keywords_take_in_expansion_and_brand(self):
+        setup = {"items": [{"area": "브랜드 키워드", "status": "todo", "title": "업체명 키워드가 등록돼 있지 않음", "action": "하세요", "impact": 2}]}
+        p = self.plan(expansion=self.ex(100_000, 0), positiveKeywords=self.POS, setupPlan=setup)
+        self.assertEqual(len(p), 1); w = p[0]["why"]
+        self.assertIn("바다동빵집", w); self.assertIn("'가나카페'은(는) 우리 이름", w)
+        p = self.plan(expansion=self.ex(100_000, 500), positiveKeywords=self.POS, negativeKeywords=[{"term": "바다동빵집", "cost": 500, "clk": 3, "kind": "ai"}])
+        self.assertNotIn("바다동빵집", next(o["why"] for o in p if o["id"].startswith("add:")))      # 막을 말을 등록하라고 하지 않음
+        p = self.plan(positiveKeywords=self.POS[1:], setupPlan=setup)
+        self.assertEqual(len(p), 2)                      # 새 키워드에 우리 이름이 없으면 업체명 등록은 따로 남음
+
+
 class RedoMonthTest(unittest.TestCase):
     def test_old_month_is_rebuilt_without_mail(self):
         """숫자가 빠진 채 저장된 달은 정한 날에만 다시 만들고, 메일 없이 저장만. 합계는 캠페인 합과 같음."""
@@ -5338,8 +5371,10 @@ class ExpansionAuditTest(unittest.TestCase):
         self.assertIn("많이 들어온 말 예) 가나헤어.", ex["detail"])
         ok = run(set())
         self.assertNotIn("막을 말", ok["detail"])
-        kinds = [[o["kind"] for o in plan.build_plan({"mode": "efficiency", "items": [], "expansion": x})] for x in (ex, ok)]
-        self.assertEqual(kinds, [["neg"], ["add"]])
+        kinds = [[o["kind"] for o in plan.build_plan({"mode": "efficiency", "items": [], "expansion": x})] for x in ({**ex, "wasteCost": 6000}, ex, ok)]
+        self.assertEqual(kinds, [["neg"], ["add"], ["add"]])       # 막을 말이 절반 넘을 때만 '막기', 35% 면 골라 등록하기
+        why = plan.build_plan({"mode": "efficiency", "items": [], "expansion": ex})[0]["why"]
+        self.assertNotIn("막", why); self.assertIn("가나헤어", why)
 
     def test_stopped_account_is_not_told_to_change_bids(self):
         import plan
