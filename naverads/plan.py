@@ -18,6 +18,7 @@ NEW_KW_CTR = 0.02         # AI 새 키워드 클릭 어림에 쓰는 클릭률 (
 DOWN_KEEP = 0.6           # 입찰가를 낮추면 광고비가 그 비율만큼 그대로 줄지 않음(순위가 조금 내려가며 클릭 단가가 덜 내려감), 보수적으로
 SEG_SHARE = 0.08          # 광고비의 8% 이상 쓰는 구간만
 SEG_CPC = 1.3             # 평균보다 클릭당 비용이 30% 이상 비싼 구간
+BRAND_COMMON = 3000       # 상호의 월 검색수가 이보다 많으면 흔한 말일 수 있다고 알림
 PLAN_MAX = 15
 EXP_WEIGHT = 1600        # 확장 검색 할 일의 무게: 광고비의 4분의 3쯤이면 세팅(영향 3 = 900점) 위로
 BRAND_TOP = 1.5           # optimize.BRAND_TOP 와 같게
@@ -325,8 +326,15 @@ def build_plan(report: dict) -> list[dict]:
         if report.get("lowQuality") and not low and "품질 점수가 낮은 키워드" in str(r.get("title")):      # 한 달 몇백 원짜리뿐이면 점검표에만
             continue
         if not any(o["title"] == r.get("title") for o in out):
-            add(f"setup:{r.get('area')}:{r.get('title')}", "setup", *_setup_task(r),
-                r.get("action") or "", "높음", extra={"impact": r.get("impact", 2)})
+            title, why = _setup_task(r)
+            extra = {"impact": r.get("impact", 2)}
+            bk = report.get("brandKeyword") or {}
+            if bk.get("term") and bk.get("adgroupId") and title == "업체명 키워드 등록하기":
+                extra["apply"] = [{"op": "add_keyword", "id": f"pos:{bk['adgroupId']}|{bk['term']}", "label": f"'{bk['term']}' 등록"}]
+                m = bk.get("monthly") or 0
+                why += (f". '{bk['term']}'은(는) 네이버에서 한 달에 약 {m:,}번 검색됩니다" if m else "") + (
+                    ". 이름이 다른 뜻으로도 쓰이는 흔한 말이면 다른 것을 찾는 사람도 누르니 등록하지 마세요" if m >= BRAND_COMMON else "")
+            add(f"setup:{r.get('area')}:{r.get('title')}", "setup", title, why, r.get("action") or "", "높음", extra=extra)
 
     # 끄라고 한 키워드에 '품질 올리기 · 입찰가 바꾸기 · 노출 늘리기'를 함께 말하지 않음 (서로 어긋나는 지시)
     stopped = {o["id"].split(":", 1)[1] for o in out if o["kind"] == "stop"}

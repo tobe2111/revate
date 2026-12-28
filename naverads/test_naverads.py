@@ -3357,6 +3357,43 @@ class HaltIsNotWeekdayTest(unittest.TestCase):
         self.assertEqual(off_weekdays(self.days([0, 0, 0, 0, 0, 9, 9] * 2)), [0, 1, 2, 3, 4])      # 주말에만 하는 가게
 
 
+class BrandKeywordTest(unittest.TestCase):
+    """업체명 키워드 등록을 버튼 한 번으로."""
+    class Api:
+        def related_keywords(self, cid, hints):
+            return [{"relKeyword": "다른말", "monthlyPcQcCnt": 9, "monthlyMobileQcCnt": 9},
+                    {"relKeyword": hints[0], "monthlyPcQcCnt": 100, "monthlyMobileQcCnt": 5000}]
+
+        def position_bids_kw(self, cid, targets):
+            return {k: 123 * p for k, p in targets.items()}
+
+    def kws(self):
+        return [Item(id="1", name="명함", level="keyword", adgroup="작은", adgroup_id="grp-1", campaign="가", cost=10),
+                Item(id="2", name="제본", level="keyword", adgroup="큰", adgroup_id="grp-2", campaign="나", cost=900)]
+
+    def test_candidate(self):
+        from collect import brand_keyword
+        self.assertEqual(brand_keyword(self.Api(), "1", self.kws(), "가나래빗 신정호점"),
+                         {"term": "가나래빗", "adgroupId": "grp-2", "adgroup": "큰", "campaign": "나", "clk": 0, "cost": 0, "source": "brand", "monthly": 5100, "bid": 120})
+        self.assertIsNone(brand_keyword(self.Api(), "1", [], "가나래빗"))
+        self.assertEqual(brand_keyword(object(), "1", self.kws(), "가나래빗")["term"], "가나래빗")      # 네이버가 답을 안 줘도 버튼은 나옴
+
+    def test_only_when_sure(self):
+        from optimize import brand_audit
+        self.assertEqual(brand_audit(self.kws(), "내일상사", "제본", "")[0]["brand"], "")
+        self.assertEqual(brand_audit(self.kws(), "내일상사", "제본", "가나래빗")[0]["brand"], "가나래빗")
+
+    def test_button(self):
+        from plan import build_plan
+        rep = {"items": [], "totals": {}, "period": {"days": 28}, "setupPlan": {"items": [{"area": "브랜드 키워드", "status": "todo", "title": "업체명 키워드가 등록돼 있지 않음", "action": "", "impact": 2}]}}
+        row = lambda r: next(o for o in build_plan(r) if o["title"] == "업체명 키워드 등록하기")
+        self.assertNotIn("apply", row(rep))
+        got = row({**rep, "brandKeyword": {"term": "가나래빗", "adgroupId": "grp-2", "monthly": 40}})
+        self.assertEqual(got["apply"], [{"op": "add_keyword", "id": "pos:grp-2|가나래빗", "label": "'가나래빗' 등록"}])
+        self.assertIn("약 40번", got["why"]); self.assertNotIn("흔한 말", got["why"])
+        self.assertIn("흔한 말", row({**rep, "brandKeyword": {"term": "내일", "adgroupId": "grp-2", "monthly": 90000}})["why"])
+
+
 class MergeSameTest(unittest.TestCase):
     """이름만 다른 같은 일을 두 줄로 시키지 않음."""
     def plan(self, **kw):
