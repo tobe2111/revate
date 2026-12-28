@@ -451,7 +451,10 @@ def main() -> None:
                 except Exception as e:  # noqa: BLE001
                     report.setdefault("diagnostics", []).append(f"수요 예측 실패: {type(e).__name__}")
                     if getattr(e, "code", 0) in (401, 403):
-                        log("  수요 예측: 네이버 데이터랩이 열쇠를 거절함, 네이버 개발자센터 앱에 '데이터랩(검색어 트렌드)' 권한을 추가해야 함")
+                        log("  수요 예측: 네이버가 열쇠를 거절함, " + (
+                            "네이버 클라우드 NAVER API HUB 의 Application 에 '검색어 트렌드' 가 선택됐는지와 콘솔 열쇠 칸의 값을 확인해야 함"
+                            if os.environ.get("NAVER_DATALAB_HUB") == "1" else
+                            "운영사 콘솔 열쇠 칸에 '네이버 API HUB' 키(네이버 클라우드)를 넣어야 함"))
             brief = conf.get("setupBrief") if isinstance(conf.get("setupBrief"), dict) else None
             if brief and brief.get("business") and (mode == "test" or str(brief.get("at", ""))[:10] >= (today - dt.timedelta(days=2)).isoformat()
                                                    or not report.get("campaigns")):

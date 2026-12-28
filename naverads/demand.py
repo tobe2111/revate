@@ -4,7 +4,9 @@
 - 최근 흐름: 최근 4주 평균 ÷ 그 앞 8주 평균
 - 다음 4주 예상: 작년 같은 주의 '다음 4주 ÷ 지난 4주' 변화
 을 계산. ±20% 넘게 움직일 때만 알려 줌 (예산을 미리 늘리거나 줄일 때). 광고를 직접 바꾸지는 않음.
-키: 열쇠 칸의 네이버 검색 Client ID/Secret (데이터랩 '검색어 트렌드' 권한이 켜진 앱).
+키: 운영사 콘솔 열쇠 칸의 '네이버 API HUB' Client ID/Secret (네이버 클라우드, 새 방식).
+    없으면 예전 개발자센터의 네이버 검색 키로 물어봄 (데이터랩 권한이 켜진 앱만 됨, 2027-06-30 에 끝난다고 알려짐).
+두 방식은 주소와 머리글 이름만 다르고 보내는 내용과 답의 모양은 같음.
 """
 
 from __future__ import annotations
@@ -14,7 +16,8 @@ import json
 import os
 import urllib.request
 
-URL = "https://openapi.naver.com/v1/datalab/search"
+URL = "https://openapi.naver.com/v1/datalab/search"                                  # 예전 방식 (개발자센터)
+HUB_URL = "https://naverapihub.apigw.ntruss.com/search-trend/v1/search"               # 새 방식 (네이버 클라우드 NAVER API HUB)
 MOVE = 0.2
 
 
@@ -24,8 +27,10 @@ def fetch_weekly(keywords: list[str], today: dt.date, opener=None) -> list[tuple
         return []
     body = {"startDate": (today - dt.timedelta(days=730)).isoformat(), "endDate": (today - dt.timedelta(days=1)).isoformat(),
             "timeUnit": "week", "keywordGroups": [{"groupName": "광고 키워드", "keywords": keywords[:5]}]}
-    req = urllib.request.Request(URL, data=json.dumps(body).encode(), method="POST", headers={
-        "X-Naver-Client-Id": cid, "X-Naver-Client-Secret": sec, "Content-Type": "application/json"})
+    hub = os.environ.get("NAVER_DATALAB_HUB") == "1"
+    auth = {"X-NCP-APIGW-API-KEY-ID": cid, "X-NCP-APIGW-API-KEY": sec} if hub else {"X-Naver-Client-Id": cid, "X-Naver-Client-Secret": sec}
+    req = urllib.request.Request(HUB_URL if hub else URL, data=json.dumps(body).encode(), method="POST",
+                                 headers={**auth, "Content-Type": "application/json"})
     with (opener or urllib.request.urlopen)(req, timeout=20) as r:
         res = json.loads(r.read().decode())
     rows = ((res.get("results") or [{}])[0].get("data") or [])
