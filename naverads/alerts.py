@@ -6,6 +6,8 @@
 
 from __future__ import annotations
 
+import math
+
 from analyze import won
 
 SPIKE_RATIO = 2.0         # 어제 광고비가 직전 7일 평균의 몇 배 이상이면
@@ -59,7 +61,35 @@ def dry_spell(settled: list[dict]) -> tuple[int, float]:
     return n, conv / clk * sum(d.get("clk") or 0 for d in gap)
 
 
-def tracking_note(tracking: dict, daily: list[dict]) -> str:
+def gap_reading(daily: list[dict], others: dict[str, float] | None = None) -> str:
+    """0건이 이어질 때 '우연인가 · 추적이 끊겼나 · 결제에서 막히나'를 자료로 좁혀 줌. 모르면 빈 글.
+    others: {날짜: 구매가 아닌 전환 수(장바구니 · 회원가입 등)}. 이것이 계속 잡히면 추적 코드는 살아 있는 것.
+    예전엔 '0건입니다, 확인해 주세요'까지만 말해 사람이 매번 물어봐야 했음 (12-28 한 고객)."""
+    settled = [d for d in daily if not d.get("partial")]
+    n, missing = dry_spell(settled)
+    if not n or missing <= 0:
+        return ""
+    out = []
+    if missing >= SURE_ZERO:
+        out.append(f"평소대로면 {missing:.0f}건쯤 났을 기간이라 우연으로 보기 어렵습니다.")
+    elif missing >= 3:
+        out.append(f"평소대로면 {missing:.0f}건쯤 났을 기간이라 우연일 가능성이 낮습니다 (약 {math.exp(-missing) * 100:.0f}%).")
+    else:
+        out.append(f"평소대로면 {missing:.1f}건쯤 났을 기간이라 우연히 0건일 가능성도 약 {math.exp(-missing) * 100:.0f}%입니다. 아직 문제라고 단정하기는 이릅니다.")
+    if others is not None:
+        before, gap = settled[:-n], settled[-n:]
+        got = sum(others.get(d["date"], 0) for d in gap)
+        clk = sum(d.get("clk") or 0 for d in before)
+        usual = sum(others.get(d["date"], 0) for d in before) / clk * sum(d.get("clk") or 0 for d in gap) if clk else 0
+        if got >= 1:
+            out.append(f"같은 기간 장바구니 · 회원가입 같은 다른 전환은 {got:.0f}건 잡혀 추적 코드는 살아 있습니다."
+                       + (" 볼 곳은 결제 단계와 주문 완료 페이지의 구매 스크립트입니다." if missing >= 3 else ""))
+        elif usual >= 3:
+            out.append(f"평소 {usual:.0f}건쯤 잡히던 장바구니 · 회원가입 같은 다른 전환도 함께 0건이라, 추적 코드 전체가 끊겼을 가능성이 큽니다.")
+    return " ".join(out)
+
+
+def tracking_note(tracking: dict, daily: list[dict], others: dict[str, float] | None = None) -> str:
     """전환이 잡히던 계정에서 사흘 넘게 0건이면 '정상' 대신 마지막으로 잡힌 날과 코드가 페이지에 있는지를 말함.
     예전엔 28일 안에 한 건만 있어도 '전환 추적이 동작하고 있습니다'라고만 나와, 끊긴 뒤에도 정상으로 보였음 (12-26 한 고객)."""
     hit = next((i for i in range(len(daily) - 1, -1, -1) if daily[i].get("conv") or daily[i].get("sales")), None)
@@ -71,7 +101,7 @@ def tracking_note(tracking: dict, daily: list[dict]) -> str:
     code = ("" if not pages else "추적 코드는 확인한 페이지에 그대로 있습니다. 실제 주문이 있었다면 주문 완료 페이지의 전환 스크립트를 확인해 주세요." if all(p.get("wcs") for p in pages)
             else "추적 코드가 보이지 않는 페이지가 있습니다. 실제 주문이 있었다면 추적이 빠졌을 수 있습니다.")
     y, m, d = daily[hit]["date"].split("-")
-    return f"마지막으로 전환이 잡힌 날은 {int(m)}월 {int(d)}일이고, 그 뒤 {'' if ran == len(after) else '광고가 나간 '}{ran}일은 0건입니다 (최근 이틀은 늦게 잡힐 수 있음). {code}".strip()
+    return f"마지막으로 전환이 잡힌 날은 {int(m)}월 {int(d)}일이고, 그 뒤 {'' if ran == len(after) else '광고가 나간 '}{ran}일은 0건입니다 (최근 이틀은 늦게 잡힐 수 있음). {gap_reading(daily, others)} {code}".replace("  ", " ").strip()
 
 
 def stop_cause(bizmoney: float | None, day_cost: float, ad_kinds: dict[str, int] | None, cpc: float = 0) -> tuple[str, str]:
