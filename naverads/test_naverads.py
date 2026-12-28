@@ -5003,10 +5003,15 @@ class BudgetShiftTest(unittest.TestCase):
         win = Item(id="cmp-w", name="잘됨", level="campaign", cost=28 * 30000, verdict="증액", real_roas=9)
         out = budget_shift(limited, [lose, win], camps, 28, "profit")
         self.assertEqual(len(out), 1)
-        self.assertEqual((out[0]["from"], out[0]["to"], out[0]["amount"]), ("안됨", "잘됨", 9000))
+        self.assertEqual((out[0]["from"], out[0]["to"], out[0]["amount"], out[0]["cut"]), ("안됨", "잘됨", 5000, 15000))   # 4만 쓰던 곳을 3.5만으로
         self.assertIn("120%", out[0]["detail"])
         self.assertEqual(budget_shift(limited, [lose, win], camps, 28, "efficiency"), [])      # 이익 · 문의를 모르면 안 함
         self.assertEqual(budget_shift([{**limited[0], "steady": False}], [lose, win], camps, 28, "profit"), [])   # 하루 반짝 소진이면 안 함
+        # 예산을 다 쓰는 곳은 줄인 만큼 그대로, 반만 쓰는 곳은 줄여도 아끼는 돈이 없어 옮기지 않음, 최근에 이미 줄어든 곳도
+        full = budget_shift(limited, [lose, win], camps, 28, "profit", {"cmp-l": 52000})
+        self.assertEqual((full[0]["amount"], full[0]["cut"]), (9000, 9000))
+        self.assertEqual(budget_shift(limited, [lose, win], camps, 28, "profit", {"cmp-l": 25000}), [])
+        self.assertEqual(budget_shift(limited, [lose, win], camps, 28, "profit", {}), [])
 
 
 class LeadPositiveQueryTest(unittest.TestCase):
