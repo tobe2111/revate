@@ -3265,6 +3265,21 @@ class OwnNameTest(unittest.TestCase):
             got = [n["term"] for n in rep.get("negativeKeywords", []) if n["kind"] == "ai"]
             self.assertEqual("유어팀 텀블러" in got, hit); self.assertEqual(bool(rep.get("brandUnknown")), hit); self.assertEqual(rep.get("placeNames"), own or None)
 
+    def test_site_name(self):
+        """등록된 이름과 광고 페이지의 상호가 다른 고객: 그 상호도 내 이름이고, 업체명 키워드도 그 이름으로 권함."""
+        from optimize import brand_audit
+        from place import is_own, site_name
+        p = lambda *t: [{"title": x} for x in t]
+        self.assertEqual(site_name(p("가나래빗 인쇄 제본 ｜ 바다시 간편 견적")), "가나래빗")
+        self.assertEqual(site_name(p("프리미엄 현판 - 다라사인", "다라사인", "A4 게시판 - 다라사인")), "다라사인")
+        self.assertEqual(site_name(p("바다시 제본 전문"), ["바다시제본", "바다시인쇄", "바다시책자"]), "")
+        self.assertEqual(site_name([{"title": "가나카페", "platform": "블로그"}, {"url": "x"}]), ""); self.assertEqual(site_name(None), "")
+        self.assertTrue(is_own("가나래빗 후기", ["내일상사", "가나래빗"]))
+        kws = [Item(id="1", name="제본", level="keyword")]
+        self.assertIn("'가나래빗' 처럼", brand_audit(kws, "내일상사", "제본 잘하는 곳", "가나래빗")[0]["detail"])
+        self.assertIn("'내일상사' 처럼", brand_audit(kws, "내일상사", "내일상사 제본", "가나래빗")[0]["detail"])
+        self.assertEqual(brand_audit(kws + [Item(id="2", name="가나래빗", level="keyword")], "내일상사", "제본", "가나래빗"), [])
+
     def test_place_names(self):
         from place import place_ids, place_names
         import io

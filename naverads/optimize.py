@@ -1122,9 +1122,10 @@ def brand_name(name: str) -> str:
 BRAND_SUFFIXES = ("공식스토어", "스마트스토어", "쇼핑몰", "스토어", "공식", "샵", "몰", "점", "본점")
 
 
-def brand_audit(items: list[Item], brand: str, seen: str | None = None) -> list[dict]:
+def brand_audit(items: list[Item], brand: str, seen: str | None = None, site: str = "") -> list[dict]:
     """업체명(브랜드) 키워드가 없으면, 경쟁사가 내 이름으로 광고해 손님을 가져갈 수 있음. 브랜드 키워드는 싸고 전환이 좋음.
-    seen: 캠페인 · 광고그룹 이름과 광고 문구. 거기 없는 이름이면 실제 광고하는 상호가 다를 수 있음 (12-26 한 고객: 등록된 이름과 다른 브랜드를 광고)."""
+    seen: 캠페인 · 광고그룹 이름과 광고 문구. 거기 없는 이름이면 실제 광고하는 상호가 다를 수 있음 (12-26 한 고객: 등록된 이름과 다른 브랜드를 광고).
+    site: 광고 페이지 제목에 적힌 상호 (place.site_name)."""
     b = "".join(ch for ch in str(brand or "").lower() if ch.isalnum())
     if len(b) < 2 or b.isdigit():
         return []
@@ -1144,6 +1145,8 @@ def brand_audit(items: list[Item], brand: str, seen: str | None = None) -> list[
         return []
     ads = None if seen is None else "".join(ch for ch in seen.lower() if ch.isalnum())
     other = ads is not None and core not in ads and not (len(first) >= 2 and first in ads)
+    if other and site and site != brand:          # 등록된 이름은 광고 어디에도 없고 광고 페이지에는 다른 상호가 있음 → 손님이 아는 그 이름으로 봄
+        return brand_audit(items, site)
     return [{"type": "structure", "title": "업체명 키워드가 등록돼 있지 않음",
              "detail": f"'{brand}' 처럼 업체명을 검색한 손님은 이미 사려는 사람입니다. 업체명 키워드가 없으면 경쟁사가 그 검색에 "
                        "광고를 띄워 손님을 가져갈 수 있습니다. 업체명 · 상호 · 대표 상품명 키워드를 낮은 입찰가로 등록하는 것을 추천합니다."

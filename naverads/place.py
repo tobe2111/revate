@@ -72,6 +72,22 @@ def short_name(name: str) -> str:
     return ws[0] if ws and len(ws[0]) >= 3 else _flat(name)
 
 
+NOT_NAME = ("홈페이지", "공식", "온라인", "프리미엄", "쇼핑몰", "전문", "무료", "견적", "가맹점")
+
+
+def site_name(pages, keywords=()) -> str:
+    """광고 페이지 제목에 적힌 상호. 등록된 고객 이름과 실제 광고하는 상호가 다른 고객이 있음 (12-28).
+    모든 페이지 제목에 함께 나오는 첫 낱말(한글 3자 이상). 여러 키워드에 들어 있는 말은 상호가 아니라 상품 · 지역 이름으로 봄."""
+    titles = [str(p.get("title") or "") for p in pages or [] if isinstance(p, dict) and p.get("title") and not p.get("platform")]
+    kws = [_flat(k) for k in keywords or []]
+    for w in re.split(r"[\s&+/·,()\[\]|｜:»>-]+", titles[0]) if titles else []:
+        f = _flat(w)
+        if (len(re.findall(r"[가-힣]", f)) >= 3 and f not in GENERIC and not any(f.startswith(x) or f.endswith(x) for x in NOT_NAME)
+                and all(f in _flat(t) for t in titles) and sum(f in k for k in kws) < 3):
+            return w
+    return ""
+
+
 def is_own(term: str, names) -> bool:
     """검색어가 내 가게 이름을 찾는 말인지. 애매하면 내 가게로 봄 (잘못 막는 쪽이 더 큰 손해)."""
     t = _flat(term)

@@ -390,7 +390,7 @@ def _merge_same(out: list[dict], report: dict) -> list[dict]:
             into["why"] += ". 막은 뒤에도 계속 새면 광고그룹 설정에서 확장 검색을 끄세요"
         into["weigh"] = exp.get("weigh", 0)
         gone.append(exp["id"])
-    names = [n for n in ((report.get("client") or {}).get("name"), *(report.get("placeNames") or [])) if n]
+    names = [n for n in ((report.get("client") or {}).get("name"), *(report.get("placeNames") or []), report.get("siteName")) if n]
     brand = next((o for o in out if o["id"].startswith("setup:") and o["title"] == "업체명 키워드 등록하기"), None)
     own = [t for t in (new or {}).get("terms") or [] if is_own(t, names)]
     if brand and own:
