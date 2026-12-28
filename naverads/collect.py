@@ -21,7 +21,7 @@ from optimize import (quality_grade, score10, competition_alert, silent_audit, r
                       positive_candidates, brand_name)
 from tracking import assess, place_only
 from regions import local_only
-from setup_plan import setup_plan
+from setup_plan import off_weekdays, setup_plan
 
 PLACE_AD_TYPES = {"LOCAL_AD", "PLACE_AD", "ADVOOST_PLACE_AD"}      # 플레이스 광고 소재
 KEYWORD_CAMPAIGN_TYPES = {"WEB_SITE", "POWER_CONTENTS", "BRAND_SEARCH", "PLACE"}
@@ -518,10 +518,8 @@ def _extras(api, cid, s, result, daily, camp_name, group_names, product_items, t
             if h:
                 # 1시간 감지가 '평소 이 시간까지 광고비 · 클릭'을 재는 데 씀 (그쪽의 /stats 시간대 나눔도 비어서, 아침 리포트가 넘겨줌)
                 ran = [x for x in daily if x.get("date") in days and (x.get("cost") or x.get("clk"))]
-                on = {dt.date.fromisoformat(x["date"]).weekday() for x in ran}
-                seen = {dt.date.fromisoformat(x["date"]).weekday() for x in daily if x.get("date") in days}
                 out["hourlyRaw"] = {"days": DETAIL_DAYS, "until": until_date.isoformat(),
-                                    "runDays": len(ran), "offWeekdays": sorted(seen - on),      # 광고가 나간 날 수 · 2주 내내 쉰 요일
+                                    "runDays": len(ran), "offWeekdays": off_weekdays([x for x in daily if x.get("date") in days], partial=True),      # 광고가 나간 날 수 · 2주 내내 쉰 요일
                                     "hour": {k: {"salesAmt": round(v.get("salesAmt", 0)), "clkCnt": round(v.get("clkCnt", 0))} for k, v in h.items()}}
             if h and not breakdown.get("hour"):
                 breakdown["hour"] = breakdown_rows(scaled(h), s, "hour")

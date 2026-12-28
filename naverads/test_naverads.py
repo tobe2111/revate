@@ -3341,6 +3341,22 @@ class OwnNameTest(unittest.TestCase):
         self.assertEqual(place_names(Broken(), "1", ["https://map.naver.com/p/entry/place/1234567"], down), [])
 
 
+class HaltIsNotWeekdayTest(unittest.TestCase):
+    """한동안 멈췄다가 다시 켠 것을 '이 요일엔 늘 안 나감'으로 말하지 않음."""
+    def days(self, costs, start=dt.date(2026, 12, 14)):      # 월요일부터
+        return [{"date": (start + dt.timedelta(days=i)).isoformat(), "cost": c, "clk": 1 if c else 0} for i, c in enumerate(costs)]
+
+    def test_halt(self):
+        from setup_plan import dark_weekdays, off_weekdays
+        halt = self.days([0] * 11 + [500, 900, 300])
+        self.assertEqual(dark_weekdays(halt), []); self.assertEqual(off_weekdays(halt, partial=True), [])
+        self.assertEqual(dark_weekdays(self.days([9] + [0] * 7 + [9, 9, 9, 9, 9, 9])), [])
+        week = [9, 9, 9, 9, 9, 0, 0]
+        self.assertEqual(dark_weekdays(self.days(week * 2)), ["토", "일"])
+        self.assertEqual(dark_weekdays(self.days(week * 2 + [0] * 9 + [9, 9, 9, 0, 0])), ["토", "일"])      # 멈춘 뒤에도 주말은 그대로
+        self.assertEqual(off_weekdays(self.days([0, 0, 0, 0, 0, 9, 9] * 2)), [0, 1, 2, 3, 4])      # 주말에만 하는 가게
+
+
 class MergeSameTest(unittest.TestCase):
     """이름만 다른 같은 일을 두 줄로 시키지 않음."""
     def plan(self, **kw):
