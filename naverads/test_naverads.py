@@ -644,6 +644,36 @@ class AlertTest(unittest.TestCase):
         self.assertEqual(ctr_drops(tiny), [])
         self.assertEqual(ctr_drops({day(n): [base()] for n in range(8)}), [])
 
+    def test_gap_reading(self):
+        """0건이 이어질 때: 우연 가능성 · 다른 전환이 잡히는지로 원인을 좁힘."""
+        from alerts import gap_reading, tracking_note
+        day = lambda n, conv, clk=100: {"date": f"2026-12-{n:02d}", "conv": conv, "sales": conv * 1000, "clk": clk, "cost": 1000}      # noqa: E731
+        few = [day(n, 1 if n in (1, 6, 11) else 0) for n in range(1, 16)]                # 첫 전환 뒤 클릭 1000번에 2건 → 넉 날 0건은 흔함
+        got = gap_reading(few)
+        self.assertIn("0.8건쯤", got)
+        self.assertIn("약 45%", got)
+        self.assertIn("단정하기는 이릅니다", got)
+        many = [day(n, 2 if n <= 11 else 0) for n in range(1, 16)]                       # 하루 2건씩 → 넉 날 0건은 우연이 아님
+        self.assertIn("우연으로 보기 어렵습니다", gap_reading(many))
+        self.assertNotIn("추적 코드", gap_reading(many))                                  # 다른 전환을 모르면 말하지 않음
+        alive = {f"2026-12-{n:02d}": 3.0 for n in range(1, 16)}
+        self.assertIn("12건 잡혀 추적 코드는 살아 있습니다. 볼 곳은 결제", gap_reading(many, alive))
+        self.assertNotIn("볼 곳은", gap_reading(few, alive))                             # 우연일 수 있으면 고치라고 하지 않음
+        dead = {k: (0.0 if k > "2026-12-11" else v) for k, v in alive.items()}
+        self.assertIn("전체가 끊겼을 가능성", gap_reading(many, dead))
+        self.assertNotIn("추적 코드", gap_reading(many, {}))                              # 원래 다른 전환이 없던 곳
+        self.assertEqual(gap_reading([day(n, 0) for n in range(1, 9)]), "")
+        self.assertEqual(gap_reading([day(1, 0), day(2, 1), day(3, 1)]), "")
+        self.assertIn("살아 있습니다", tracking_note({"status": "ok", "pages": []}, many, alive))
+
+    def test_conv_basis_others(self):
+        from collect import ConvBasis
+        c = ConvBasis.__new__(ConvBasis)
+        c.basis, c.by_date = "purchase", {"2026-12-01": {"all": {"conv": 5.0}, "purchase": {"conv": 2.0}}}
+        self.assertEqual(c.others(), {"2026-12-01": 3.0})
+        c.basis = "all"
+        self.assertIsNone(c.others())
+
     def test_dry_spell_counts_from_first_conversion(self):
         no = {**self.day(10000, conv=0, sales=0), "clk": 24}; yes = {**self.day(10000), "conv": 3, "clk": 24}
         d = [no] * 18 + [yes] * 5                                                                # 추적을 단 지 닷새

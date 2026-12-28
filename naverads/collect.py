@@ -228,6 +228,13 @@ class ConvBasis:
         return (rec[self.basis]["conv"], rec[self.basis]["sales"]) if rec else (0.0, 0.0)
 
 
+    def others(self) -> dict[str, float] | None:
+        """{날짜: 구매가 아닌 전환 수}. 구매만 골라 세는 계정에서만 (아니면 None = 모름)."""
+        if self.basis == "all" or not self.by_date:
+            return None
+        return {d: max(0.0, b["all"]["conv"] - b["purchase"]["conv"]) for d, b in self.by_date.items()}
+
+
 def period_sum(rows: list[dict]) -> dict:
     keys = ("cost", "sales", "clk", "conv", "profit")
     return {k: round(sum(r.get(k, 0) for r in rows), 1 if k == "conv" else None) for k in keys}
@@ -1706,7 +1713,7 @@ def build_report(api: NaverAds, client: dict, s: Settings, today: dt.date, *,
             shown = {k for k in ad_kinds if "[" not in k}
             if not tracking.get("pages") and shown and shown <= PLACE_AD_TYPES:
                 tracking = place_only()
-            tn = tracking_note(tracking, daily)
+            tn = tracking_note(tracking, daily, conv.others())
             if tn:
                 tracking["summary"] = tn + (" " + tracking["summary"].split("동작하고 있습니다.", 1)[-1].strip()).rstrip()
         except Exception as e:  # noqa: BLE001
