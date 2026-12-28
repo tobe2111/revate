@@ -3368,12 +3368,24 @@ class HaltIsNotWeekdayTest(unittest.TestCase):
     def test_halt(self):
         from setup_plan import dark_weekdays, off_weekdays
         halt = self.days([0] * 11 + [500, 900, 300])
-        self.assertEqual(dark_weekdays(halt), []); self.assertEqual(off_weekdays(halt, partial=True), [])
+        self.assertEqual(dark_weekdays(halt), []); self.assertEqual(off_weekdays(halt), [])
         self.assertEqual(dark_weekdays(self.days([9] + [0] * 7 + [9, 9, 9, 9, 9, 9])), [])
         week = [9, 9, 9, 9, 9, 0, 0]
         self.assertEqual(dark_weekdays(self.days(week * 2)), ["토", "일"])
         self.assertEqual(dark_weekdays(self.days(week * 2 + [0] * 9 + [9, 9, 9, 0, 0])), ["토", "일"])      # 멈춘 뒤에도 주말은 그대로
         self.assertEqual(off_weekdays(self.days([0, 0, 0, 0, 0, 9, 9] * 2)), [0, 1, 2, 3, 4])      # 주말에만 하는 가게
+        late = self.days((week * 2)[1:] + [9], dt.date(2026, 12, 15))
+        for d in late[-2:]:
+            d["partial"] = True
+        self.assertEqual(dark_weekdays(late), ["토", "일"])      # 전환이 덜 잡힌 날도 광고비는 다 잡힘
+
+    def test_auto_channel_name(self):
+        from place import place_names
+        class Api:
+            def __init__(self, *n): self.n = n
+            def channels(self, cid): return [{"channelTp": "PLACE", "name": x} for x in self.n]
+        self.assertEqual(place_names(Api("퀵스타트_비즈채널#1", "가나래쉬 부평점"), "1", []), ["가나래쉬 부평점"])
+        self.assertEqual(place_names(Api("퀵스타트_비즈채널#1"), "1", []), [])
 
 
 class BrandKeywordTest(unittest.TestCase):
