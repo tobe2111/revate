@@ -4612,6 +4612,38 @@ class DemandForecastTest(unittest.TestCase):
         with mock.patch.dict(os.environ, {"NAVER_DATALAB_ID": "", "NAVER_DATALAB_SECRET": ""}):
             self.assertEqual(fetch_weekly(["a"], dt.date(2026, 12, 1), opener=lambda *a, **k: 1 / 0), [])
 
+    def _ask(self, env):
+        from demand import fetch_weekly
+        seen = {}
+
+        class Res:
+            def __enter__(self): return self
+            def __exit__(self, *a): return False
+            def read(self): return json.dumps({"results": [{"data": [{"period": "2026-11-23", "ratio": 42.5}]}]}).encode()
+
+        def opener(req, timeout=0):
+            seen.update(url=req.full_url, headers={k.lower(): v for k, v in req.header_items()}, body=json.loads(req.data.decode()))
+            return Res()
+        with mock.patch.dict(os.environ, env):
+            if "NAVER_DATALAB_HUB" not in env:
+                os.environ.pop("NAVER_DATALAB_HUB", None)
+            rows = fetch_weekly(["a"], dt.date(2026, 12, 1), opener=opener)
+        self.assertEqual(rows, [("2026-11-23", 42.5)])
+        self.assertEqual(seen["body"]["timeUnit"], "week")
+        return seen
+
+    def test_hub_key_uses_new_address_and_headers(self):
+        seen = self._ask({"NAVER_DATALAB_ID": "hid", "NAVER_DATALAB_SECRET": "hsec", "NAVER_DATALAB_HUB": "1"})
+        self.assertEqual(seen["url"], "https://naverapihub.apigw.ntruss.com/search-trend/v1/search")
+        self.assertEqual(seen["headers"]["x-ncp-apigw-api-key-id"], "hid")
+        self.assertEqual(seen["headers"]["x-ncp-apigw-api-key"], "hsec")
+        self.assertNotIn("x-naver-client-id", seen["headers"])
+
+    def test_old_key_keeps_old_address(self):
+        seen = self._ask({"NAVER_DATALAB_ID": "oid", "NAVER_DATALAB_SECRET": "osec"})
+        self.assertEqual(seen["url"], "https://openapi.naver.com/v1/datalab/search")
+        self.assertEqual(seen["headers"]["x-naver-client-id"], "oid")
+
 
 class TargetRoasTest(unittest.TestCase):
     def test_target_roas_tightens_but_never_stops_profitable(self):

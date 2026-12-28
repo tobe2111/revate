@@ -86,6 +86,9 @@ def dashboard_accounts(env=os.environ, everyone: bool = False) -> tuple[list[dic
         if isinstance(dl, dict) and dl.get("clientId") and dl.get("clientSecret"):     # 수요 예측(데이터랩)용, 이 실행 안에서만
             os.environ.setdefault("NAVER_DATALAB_ID", str(dl["clientId"]))
             os.environ.setdefault("NAVER_DATALAB_SECRET", str(dl["clientSecret"]))
+            # 새 방식(네이버 클라우드) 키인지는 '지금 쓰는 키' 가 홈페이지에서 온 그 키일 때만 표시 (직접 넣은 키와 섞이지 않게)
+            if dl.get("hub") is True and os.environ["NAVER_DATALAB_ID"] == str(dl["clientId"]):
+                os.environ["NAVER_DATALAB_HUB"] = "1"
         ag = data.get("agency")
         if isinstance(ag, dict) and ag.get("apiKey") and ag.get("secret") and ag.get("customerId"):
             out.append({**ag, "agency": True})   # 콘솔 '열쇠 칸'의 대행사 키, GitHub 에 네이버 키를 안 넣어도 되게
