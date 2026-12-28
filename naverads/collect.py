@@ -76,6 +76,18 @@ def _active(obj: dict) -> bool:
     return str(obj.get("status", "")).upper() not in {"DELETED"} and not obj.get("delFlag")
 
 
+AD_SLOTS = (5, 3)         # 네이버 한도: 광고그룹당 문구는 단일형 5개 · 반응형 3개 (네이버 광고 도움말 305 · 315번)
+
+
+def is_rsa(a: dict) -> bool:
+    return "RSA" in str(a.get("type", "")).upper()
+
+
+def slots_full(slots: list[int] | None, rsa: bool) -> bool:
+    """그 광고그룹에 같은 종류의 문구를 더 등록할 자리가 없는지 (꺼 둔 것도 지우기 전에는 자리를 차지)."""
+    return bool(slots) and slots[bool(rsa)] >= AD_SLOTS[bool(rsa)]
+
+
 def text_of(a: dict) -> dict:
     """문구 광고의 제목 · 설명. 단일형(TEXT_45)은 ad 안에, 반응형(RSA_AD)은 assets 에 제목 3~15개 · 설명 2~4개로 들어 있음.
     12-22 한 고객: 파워링크 광고 6개가 모두 반응형이라 문구 분석 · 새 문구 · 품질지수 원인이 하나도 돌지 않았음."""
@@ -623,13 +635,14 @@ def _extras(api, cid, s, result, daily, camp_name, group_names, product_items, t
                 c["keywords"] = (low + [n for n in top if n not in low])[:3]
             winners = winning_ads(text_ads)
             # AI 새 문구는 확장 운영이 켜진 업체만 (직접 운영하지 않는 업체는 아무도 쓰지 않아 AI 비용만 나감, 사용자 결정 12-12)
-            sugg = suggest_ad_copy(cands, winners) if use_ai and creative_ai else {}
+            sugg = suggest_ad_copy([c for c in cands if not slots_full(c.get("slots"), c.get("rsa"))], winners) if use_ai and creative_ai else {}
             per_group: dict[str, int] = {}
             for a in text_ads:
                 per_group[a.get("adgroupId", "")] = per_group.get(a.get("adgroupId", ""), 0) + 1
             return [{k: c.get(k, "") for k in ("adId", "adgroupId", "campaign", "adgroup", "headline", "description", "ctr", "groupCtr")}
                     | ({"why": "순위를 감안해도 이 광고그룹 키워드가 덜 눌림: " + ", ".join(weak.get(c.get("adgroupId", ""), [])[:3])} if c.get("weak") else {})
-                    | {"suggestions": sugg.get(c["adId"], []), "groupAds": per_group.get(c.get("adgroupId", ""), 0)}
+                    | {"suggestions": sugg.get(c["adId"], []), "groupAds": per_group.get(c.get("adgroupId", ""), 0),
+                       "slotsFull": slots_full(c.get("slots"), c.get("rsa"))}
                     for c in cands]
         ad_copy = soft("광고 문구 분석", copy) or []
         if ad_copy:
@@ -1416,6 +1429,7 @@ def build_report(api: NaverAds, client: dict, s: Settings, today: dt.date, *,
     group_names: dict[str, tuple[str, str]] = {}
     product_items: list[Item] = []
     text_ads: list[dict] = []
+    ad_slots: dict[str, list[int]] = {}   # 광고그룹마다 문구가 차지한 자리 [단일형, 반응형] (꺼 둔 것 · 검수 보류도 자리를 차지함)
     landing_urls: list[str] = []
     exp_groups: set[str] = set()
     place_groups: set[str] = set()       # 플레이스 광고그룹 (파워링크용 확장소재를 붙일 수 없음)
@@ -1461,6 +1475,8 @@ def build_report(api: NaverAds, client: dict, s: Settings, today: dt.date, *,
                         pname = ref.get("productName") or ad.get("productName") or a.get("nccAdId", "")
                         if shop and not lock and "AD_ABNORMAL_INTERLOCK" in str(a.get("statusReason", "")).upper():
                             unlinked.append(pname)
+                        if not shop and text_of(a):
+                            ad_slots.setdefault(g["nccAdgroupId"], [0, 0])[is_rsa(a)] += 1
                         if review_block(a):
                             if not lock:          # 캠페인 · 그룹을 꺼 둔 것은 어차피 안 나가니 알리지 않음
                                 blocked.append({"kind": "product" if shop else "ad", "name": pname, "adgroup": gname, "adgroupId": g["nccAdgroupId"]})
@@ -1477,9 +1493,11 @@ def build_report(api: NaverAds, client: dict, s: Settings, today: dt.date, *,
                                 id=a["nccAdId"], name=pname,
                                 level="product", campaign=camp_name[c["nccCampaignId"]], adgroup=gname,
                                 campaign_id=c["nccCampaignId"], adgroup_id=g["nccAdgroupId"]))
-                        elif text_of(a):
+                        elif text_of(a) and not lock:
+                            # 꺼 둔 문구는 비교하지 않음. 예전엔 꺼 둔 문구가 '이긴 문구'가 되면 켜져 있는 하나뿐인 문구를 끄라고 판단해
+                            # 그 광고그룹 광고가 통째로 멈출 수 있었고, 이미 끈 문구가 문구 수를 채워 새 문구 시험도 멈췄음 (12-28)
                             text_ads.append({"adId": a["nccAdId"], "campaign": camp_name[c["nccCampaignId"]],
-                                             "adgroup": gname, "adgroupId": g["nccAdgroupId"], **text_of(a)})
+                                             "adgroup": gname, "adgroupId": g["nccAdgroupId"], "rsa": is_rsa(a), **text_of(a)})
                 except NaverAdsError:
                     ads_failed = True
             kws = [k for k in api.keywords(cid, g["nccAdgroupId"]) if _active(k)] if keyword_type else []
@@ -1709,6 +1727,8 @@ def build_report(api: NaverAds, client: dict, s: Settings, today: dt.date, *,
 
     extra = {}
     if kind == "daily":
+        for a in text_ads:
+            a["slots"] = ad_slots.get(a["adgroupId"])
         if ads_failed:
             diagnostics.append("소재 목록 일부를 못 가져옴")
         tracking: dict = {}

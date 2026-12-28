@@ -998,7 +998,7 @@ class FaultInjectionTest(unittest.TestCase):
             "eff_reason", "eff_note", "mark_sold",
             "aggregate", "parse_conv", "trustworthy", "apply_conv", "lag_correction",         # 매출 · 전환 기준
             "mark_brand", "ambiguous_brand", "brand_name",                                    # 업체명 보호
-            "won", "to_num", "quality_grade", "score10", "review_block", "text_of", "_active", "_fill", "_has_activity",
+            "won", "to_num", "quality_grade", "score10", "review_block", "text_of", "is_rsa", "_active", "_fill", "_has_activity",
             "apply_leads", "health", "leads_campaigns", "shrink", "soft_run", "_extras", "build_report"}
 
     def test_side_parts_never_stop_the_report(self):
@@ -1137,6 +1137,31 @@ class InsightsTest(unittest.TestCase):
         self.assertEqual([a["adId"] for a in self.rep["adCopy"]], ["nad-a2"])
         self.assertEqual(self.rep["adCopy"][0]["suggestions"], [])     # AI 키 없음 → 제안 없음
         self.assertGreaterEqual(self.rep["adCopy"][0]["groupAds"], 2)      # 같은 그룹 문구 수 (자동 운영이 문구를 쌓지 않게)
+
+    def test_paused_ads_do_not_win_ab_test(self):
+        # 꺼 둔 문구(nad-a1)가 '이긴 문구'가 되어 켜져 있는 하나뿐인 문구를 끄라고 하면 그 광고그룹 광고가 멈춤
+        def rep(off, extra=0, tp="TEXT_45"):
+            class Api(FakeAPI):
+                def ads(self, cid, gid):
+                    rows = [dict(a) for a in super().ads(cid, gid)]
+                    if gid == "grp-1":
+                        rows += [{**rows[0], "nccAdId": f"nad-old{i}", "userLock": True} for i in range(extra)]
+                        for a in rows:
+                            a["type"] = tp
+                            if tp == "RSA_AD":
+                                a["assets"] = [{"linkType": k, "assetData": {"text": a["ad"][f]}} for k, f in (("HEADLINE", "headline"), ("DESCRIPTION", "description"))]
+                    for a in rows:
+                        if a["nccAdId"] in off:
+                            a["userLock"] = True
+                    return rows
+            return build_report(Api(), {"id": "1", "name": "샵"}, Settings(margin=25), dt.date(2026, 11, 30), use_ai=False)
+        self.assertEqual([t["loserAdId"] for t in rep([]).get("adTests", [])], ["nad-a2"])
+        self.assertEqual(rep(["nad-a1"]).get("adTests", []), [])
+        # 꺼 둔 문구는 '겨루는 문구 수'에는 안 들어가지만, 네이버 자리(단일형 5 · 반응형 3)는 차지함
+        a = rep([], extra=2)["adCopy"][0]
+        self.assertEqual((a["groupAds"], a["slotsFull"]), (2, False))
+        self.assertTrue(rep([], extra=3)["adCopy"][0]["slotsFull"])
+        self.assertTrue(rep([], extra=1, tp="RSA_AD")["adCopy"][0]["slotsFull"])
 
     def test_efficiency_account_has_no_profit_insights(self):
         class NoConv(FakeAPI):
