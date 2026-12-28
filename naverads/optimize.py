@@ -1154,7 +1154,7 @@ def brand_audit(items: list[Item], brand: str, seen: str | None = None, site: st
     other = ads is not None and core not in ads and not (len(first) >= 2 and first in ads)
     if other and site and site != brand:          # 등록된 이름은 광고 어디에도 없고 광고 페이지에는 다른 상호가 있음 → 손님이 아는 그 이름으로 봄
         return brand_audit(items, site)
-    return [{"type": "structure", "title": "업체명 키워드가 등록돼 있지 않음",
+    return [{"type": "structure", "title": "업체명 키워드가 등록돼 있지 않음", "brand": "" if other else brand,      # 실제 상호가 확실할 때만 (버튼으로 등록할 말)
              "detail": f"'{brand}' 처럼 업체명을 검색한 손님은 이미 사려는 사람입니다. 업체명 키워드가 없으면 경쟁사가 그 검색에 "
                        "광고를 띄워 손님을 가져갈 수 있습니다. 업체명 · 상호 · 대표 상품명 키워드를 낮은 입찰가로 등록하는 것을 추천합니다."
                        + (f" 광고 문구와 캠페인 이름에 '{brand}'이(가) 보이지 않습니다. 광고하는 상호가 다르면 그 이름의 키워드가 있는지 확인해 주세요." if other else "")}]

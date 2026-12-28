@@ -855,6 +855,11 @@ def _extras(api, cid, s, result, daily, camp_name, group_names, product_items, t
     diagnostics.extend(shapes)
     struct += soft("업체명 키워드 점검", lambda: brand_audit(list(result["items"]) + list(silent or []), brand,
                                                                " ".join([*camp_name.values(), *(a.get("adgroup") or "" for a in text_ads), *(str(a.get(k) or "") for a in text_ads for k in ("headline", "description"))]), site=shop)) or []
+    bk = next((x["brand"] for x in struct if x.get("brand")), "")
+    if bk and not any(is_own(p["term"], [bk]) for p in out.get("positiveKeywords") or []):      # 손님이 이미 검색한 이름이 새 키워드 후보에 있으면 그쪽 버튼으로
+        got = soft("업체명 키워드 준비", lambda: brand_keyword(api, cid, result["items"], bk))
+        if got:
+            out["brandKeyword"] = got
     struct = [*(soft("검수 안내", lambda: review_audit(blocked or [])) or []), *(soft("품절 안내", lambda: unlinked_audit(unlinked or [])) or []), *struct]      # 노출 자체가 안 되는 문제가 가장 급함
     struct += soft("노출 0 점검", lambda: silent_audit(silent or [])) or []
     struct += soft("경쟁 변화", lambda: competition_alert(result["items"])) or []
@@ -1308,6 +1313,36 @@ def start_bids(api, cid: str, cands: list[dict]) -> int:
         if b:
             p["bid"], n = int(round(b / 10) * 10), n + 1
     return n
+
+
+def brand_keyword(api, cid: str, items: list[Item], brand: str) -> dict | None:
+    """업체명 키워드를 버튼 한 번으로 등록할 수 있게: 등록할 말 · 넣을 광고그룹(광고비가 가장 큰 곳) · 1위 예상 입찰가 · 월 검색수.
+    자동 운영의 새 키워드 후보에는 넣지 않음: '내일' 처럼 흔한 말과 같은 상호는 다른 뜻으로 찾는 사람이 누르므로 사람이 보고 정함."""
+    term = short_name(brand)
+    groups: dict[str, list] = {}
+    for i in items:
+        if i.level == "keyword" and i.adgroup_id:
+            g = groups.setdefault(i.adgroup_id, [0.0, 0.0, i])
+            g[0] += i.cost
+            g[1] += i.imp
+    if len(term) < 2 or not groups:
+        return None
+    gid, (_, _, one) = max(groups.items(), key=lambda kv: (kv[1][0], kv[1][1]))
+    out = {"term": term, "adgroupId": gid, "adgroup": one.adgroup, "campaign": one.campaign, "clk": 0, "cost": 0, "source": "brand"}
+    try:
+        for r in api.related_keywords(cid, [term]) or []:
+            if str(r.get("relKeyword", "")).replace(" ", "").lower() == term:
+                out["monthly"] = round(to_num(r.get("monthlyPcQcCnt")) + to_num(r.get("monthlyMobileQcCnt")))
+                break
+    except Exception:  # noqa: BLE001, 검색수 · 입찰가는 있으면 좋은 것
+        pass
+    try:
+        bid = next(iter((api.position_bids_kw(cid, {term: 1}) or {}).values()), 0)
+        if bid > 0:
+            out["bid"] = int(round(bid / 10) * 10)
+    except Exception:  # noqa: BLE001
+        pass
+    return out
 
 
 def pos3_bids(api, cid: str, items: list[Item], stat: dict | None = None) -> dict[str, int]:
