@@ -466,7 +466,8 @@ def classify_search_terms(terms: list[str], keywords: list[str], business: str =
     키가 없거나 실패하면 {}. 받은 목록에 없는 검색어는 버림."""
     terms = [t for t in dict.fromkeys(terms) if t][:INTENT_MAX_TERMS]
     # "term2": 분류 기준을 바꾸면 이름도 바꿈, 30일 보관해 둔 예전 답이 그대로 나오지 않게
-    who = f"{business}|{site}" if site else business
+    # 상호를 모르면 기준이 달라짐(가게 이름을 막지 않음): 예전 답을 쓰지 않게 이름을 따로 둠
+    who = f"{business}|{site}" if site else business or "?"
     known = {t: cache_get("term2", who, t) for t in terms}
     out = {t: v for t, v in known.items() if isinstance(v, dict)}
     terms = [t for t, v in known.items() if v is None]   # 전에 물어본 검색어는 다시 묻지 않음
@@ -476,7 +477,7 @@ def classify_search_terms(terms: list[str], keywords: list[str], business: str =
         import anthropic  # noqa: F401  (설치 안 돼 있으면 AI 없이)
     except ImportError:
         return {}
-    brief = {"광고주": business, **({"광고가 연결되는 페이지 제목": site} if site else {}), "광고주가 산 키워드(예)": keywords[:40], "검색어": terms}
+    brief = {"광고주": business or "상호를 모름. 특정 가게 · 업체 이름을 찾는 검색어는 이 광고주 자신일 수 있으니 buy 로 두세요", **({"광고가 연결되는 페이지 제목": site} if site else {}), "광고주가 산 키워드(예)": keywords[:40], "검색어": terms}
     try:
         resp = client().beta.messages.create(
             model=MODEL, max_tokens=4000, system=INTENT_SYSTEM,

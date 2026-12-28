@@ -16,6 +16,7 @@ from conversions import BASIS_NAMES, aggregate, parse_rows as parse_conv, trustw
 from conversions import apply as apply_conv
 from naver_api import NaverAds, NaverAdsError, to_num
 from optimize import TOP_RANK  # noqa: E402
+from place import is_own, place_names, short_name
 from optimize import (quality_grade, score10, competition_alert, silent_audit, review_audit, unlinked_audit, off_ads, review_block, extension_audit, brand_audit, structure_audit, ab_tests, assign_experiment, backtest, budget_exhaustion, fetch_periods, sim_tune, low_quality, optimize_bids,
                       positive_candidates, brand_name)
 from tracking import assess, place_only
@@ -445,7 +446,7 @@ def _extras(api, cid, s, result, daily, camp_name, group_names, product_items, t
             campaigns: list[dict] | None = None, conv=None, camp_items=None, do_backtest: bool = False,
             today: dt.date | None = None, lag_info: dict | None = None, brand: str = "",
             blocked: list[dict] | None = None, silent: list[Item] | None = None, exp_groups: set[str] | None = None,
-            creative_ai: bool = True, place_groups: set[str] | None = None, site: str = "",
+            creative_ai: bool = True, place_groups: set[str] | None = None, site: str = "", own: list[str] | None = None,
             unlinked: list[str] | None = None) -> dict:
     """요일·시간대·기기 / 쇼핑 상품 / 광고 문구 / 제외 키워드. 하나가 실패해도 나머지는 계속."""
     profit_mode = result["mode"] == "profit"
@@ -649,7 +650,7 @@ def _extras(api, cid, s, result, daily, camp_name, group_names, product_items, t
             diagnostics.append(f"검색어 보고서 {raw}줄을 받았지만 형식을 읽지 못함" if raw else "검색어 보고서에 줄이 없음 (플레이스만 하거나 광고가 멈춘 계정은 정상)")
         items = [it.to_dict() for it in result["items"]]
         return negative_candidates(terms, items, group_names, s, by_result=result["mode"] != "efficiency")
-    neg = soft("검색어 분석", negatives) or []
+    neg = soft("검색어 분석", lambda: [n for n in negatives() or [] if n.get("kind") != "review" or not is_own(n["term"], own)]) or []
     # AI 가 검색어 '뜻'을 읽어 사려는 사람이 아닌 것(정보 탐색 · 다른 뜻)을 찾음, 정해진 단어 목록으로는 못 잡는 것.
     # 제외 키워드 후보에 '사람이 확인'(kind=ai)으로만 올리고 자동 등록하지 않음. 새 키워드 후보에서는 뺌.
     ai_flag: dict[str, dict] = {}
@@ -662,7 +663,8 @@ def _extras(api, cid, s, result, daily, camp_name, group_names, product_items, t
             cands = [k for k, v in sorted(spent.items(), key=lambda kv: -kv[1]) if v > 0 and k not in already]
             kws = [it.name for it in sorted(result["items"], key=lambda i: -i.cost) if it.level == "keyword"]
             return classify_search_terms(cands, kws, brand, **({"site": site} if site else {}))
-        ai_flag = soft("검색어 뜻 분석", intents) or {}
+        # 내 가게 이름을 검색한 손님은 막지 않음. 이 확인이 실패하면 후보를 내지 않음 (잘못 막는 쪽이 더 큰 손해)
+        ai_flag = soft("검색어 뜻 분석", lambda: {k: v for k, v in (intents() or {}).items() if not is_own(k, own)}) or {}
         if ai_flag:
             acc: dict[tuple[str, str], list[float]] = {}
             for x in terms:
@@ -1718,12 +1720,18 @@ def build_report(api: NaverAds, client: dict, s: Settings, today: dt.date, *,
                 tracking["summary"] = tn + (" " + tracking["summary"].split("동작하고 있습니다.", 1)[-1].strip()).rstrip()
         except Exception as e:  # noqa: BLE001
             diagnostics.append(f"전환 추적 점검 실패: {type(e).__name__}")
+        named = brand_name(client.get("name", ""))
+        places = soft_run(diagnostics, "가게 이름 확인", lambda: place_names(api, cid, landing_urls)) or []
+        short = soft_run(diagnostics, "가게 이름 줄이기", lambda: short_name(places[0])) if places else ""
         extra = _extras(api, cid, s, result, daily, camp_name, group_names, product_items, text_ads,
                         d(since), d(until), last_day, use_ai, diagnostics, campaigns=campaigns, conv=conv,
                         camp_items=camp_items, do_backtest=backtest_today, today=today, lag_info=lag_info,
-                        brand=brand_name(client.get("name", "")), blocked=blocked, silent=silent, exp_groups=exp_groups,
+                        brand=named or (short or ""), own=[n for n in (named, *places, *(s.brand_terms or [])) if n],
+                        blocked=blocked, silent=silent, exp_groups=exp_groups,
                         creative_ai=creative_ai, place_groups=place_groups, unlinked=unlinked,
-                        site=" / ".join(dict.fromkeys(p["title"] for p in tracking.get("pages") or [] if p.get("title")))[:200])
+                        site=" / ".join(dict.fromkeys([*places, *(p["title"] for p in tracking.get("pages") or [] if p.get("title"))]))[:200])
+        if places:
+            extra["placeNames"] = places
         off = soft_run(diagnostics, "안 나가는 광고 목록", lambda: off_ads(blocked, unlinked))
         if off:
             extra["offAds"] = off
@@ -1816,7 +1824,7 @@ def build_report(api: NaverAds, client: dict, s: Settings, today: dt.date, *,
         "naverShown": naver_shown,
         "summary": summary,
         "client": {"id": cid, "name": client.get("name", "")},
-        **({"brandUnknown": True} if not brand_name(client.get("name", "")) else {}),
+        **({"brandUnknown": True} if not brand_name(client.get("name", "")) and not extra.get("placeNames") else {}),
         "generatedAt": dt.datetime.now(dt.timezone(dt.timedelta(hours=9))).isoformat(timespec="minutes"),
         "kind": kind,
         "period": {"since": d(since), "until": d(until), "days": days, "lagDays": lag},
