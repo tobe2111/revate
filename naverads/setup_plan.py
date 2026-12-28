@@ -34,10 +34,10 @@ WEEKDAY_NAMES = "월화수목금토일"
 HALT_RUN = 7      # 이만큼 이어서 0원이면 요일마다 쉬는 것이 아니라 광고가 멈췄던 것
 
 
-def off_weekdays(daily: list[dict], partial: bool = False) -> list[int]:
+def off_weekdays(daily: list[dict]) -> list[int]:
     """두 번 넘게 돌아왔는데 매번 광고비 0원인 요일 (0 = 월). 광고가 통째로 멈췄던 동안(한 주 넘게 이어서 0원)은 세지 않음:
     12-28 한 고객이 12일 멈췄다가 금요일에 다시 켰는데 '월 ~ 목요일마다 안 나감'으로 말하고, 그 요일의 '클릭 0' 감시도 꺼졌음.
-    partial: 아직 덜 잡힌 최근 날도 셈할지."""
+    partial(최근 이틀)는 전환만 덜 잡힌 날이라 광고비는 그대로 믿음: 빼면 주말 이틀을 쉬는 곳에 '토요일'만 말하게 됨 (12-29)."""
     import datetime as _dt
     days: list[tuple[int, float]] = []
     for d in daily:
@@ -45,8 +45,7 @@ def off_weekdays(daily: list[dict], partial: bool = False) -> list[int]:
             wd = _dt.date.fromisoformat(str(d.get("date") or "")[:10]).weekday()
         except ValueError:
             continue
-        if partial or not d.get("partial"):
-            days.append((wd, float(d.get("cost") or 0) or float(d.get("clk") or 0)))
+        days.append((wd, float(d.get("cost") or 0) or float(d.get("clk") or 0)))
     seen: dict[int, list[float]] = {}
     i = 0
     while i < len(days):
@@ -65,7 +64,7 @@ def off_weekdays(daily: list[dict], partial: bool = False) -> list[int]:
 
 
 def dark_weekdays(daily: list[dict]) -> list[str]:
-    """광고가 늘 안 나가는 요일 이름 (다른 요일엔 광고비가 있을 때만). 아직 덜 잡힌 날(partial)은 셈하지 않음."""
+    """광고가 늘 안 나가는 요일 이름 (다른 요일엔 광고비가 있을 때만)."""
     from alerts import STOP_DAYS, stopped_days
     gap = stopped_days(daily)
     if gap >= STOP_DAYS:                     # 며칠째 멈춘 계정을 '이 요일엔 안 나감'으로 잘못 말하지 않게, 멈추기 전까지만 봄

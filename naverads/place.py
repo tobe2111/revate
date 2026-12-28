@@ -11,6 +11,7 @@ import urllib.request
 
 PLACE_HOSTS = ("map.naver.com", "place.naver.com")
 MAX_PLACES = 3
+AUTO_NAME = re.compile(r"비즈\s*채널|퀵\s*스타트|#\s*\d+\s*$")      # 네이버가 저절로 붙인 채널 이름 ('퀵스타트_비즈채널#1')은 가게 이름이 아님
 GENERIC = ("법무법인", "법률사무소", "세무법인", "주식회사", "유한회사", "네이버", "플레이스")   # 앞에 붙어도 상호가 아닌 말
 
 
@@ -51,7 +52,8 @@ def place_names(api, cid: str, urls, opener=None) -> list[str]:
         rows = []
     for r in rows if isinstance(rows, list) else []:
         if isinstance(r, dict) and "PLACE" in str(r.get("channelTp") or "").upper() and isinstance(r.get("name"), str):
-            names.append(r["name"].strip()[:60])
+            if not AUTO_NAME.search(r["name"]):
+                names.append(r["name"].strip()[:60])
     if not names:
         names = [page_name(pid, opener) for pid in place_ids(urls)]
     return list(dict.fromkeys(n for n in names if len(_flat(n)) >= 2 and not n.isdigit()))[:MAX_PLACES]
