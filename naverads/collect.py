@@ -16,7 +16,7 @@ from conversions import BASIS_NAMES, aggregate, parse_rows as parse_conv, trustw
 from conversions import apply as apply_conv
 from naver_api import NaverAds, NaverAdsError, to_num
 from optimize import TOP_RANK  # noqa: E402
-from place import is_own, place_names, short_name
+from place import is_own, place_names, short_name, site_name
 from optimize import (quality_grade, score10, competition_alert, silent_audit, review_audit, unlinked_audit, off_ads, review_block, extension_audit, brand_audit, structure_audit, ab_tests, assign_experiment, backtest, budget_exhaustion, fetch_periods, sim_tune, low_quality, optimize_bids,
                       positive_candidates, brand_name)
 from tracking import assess, place_only
@@ -446,7 +446,7 @@ def _extras(api, cid, s, result, daily, camp_name, group_names, product_items, t
             campaigns: list[dict] | None = None, conv=None, camp_items=None, do_backtest: bool = False,
             today: dt.date | None = None, lag_info: dict | None = None, brand: str = "",
             blocked: list[dict] | None = None, silent: list[Item] | None = None, exp_groups: set[str] | None = None,
-            creative_ai: bool = True, place_groups: set[str] | None = None, site: str = "", own: list[str] | None = None,
+            creative_ai: bool = True, place_groups: set[str] | None = None, site: str = "", own: list[str] | None = None, shop: str = "",
             unlinked: list[str] | None = None) -> dict:
     """요일·시간대·기기 / 쇼핑 상품 / 광고 문구 / 제외 키워드. 하나가 실패해도 나머지는 계속."""
     profit_mode = result["mode"] == "profit"
@@ -840,7 +840,7 @@ def _extras(api, cid, s, result, daily, camp_name, group_names, product_items, t
     shapes = soft("설정 모양 확인", lambda: shape_probe(api, cid, result["items"])) or []
     diagnostics.extend(shapes)
     struct += soft("업체명 키워드 점검", lambda: brand_audit(list(result["items"]) + list(silent or []), brand,
-                                                               " ".join([*camp_name.values(), *(a.get("adgroup") or "" for a in text_ads), *(str(a.get(k) or "") for a in text_ads for k in ("headline", "description"))]))) or []
+                                                               " ".join([*camp_name.values(), *(a.get("adgroup") or "" for a in text_ads), *(str(a.get(k) or "") for a in text_ads for k in ("headline", "description"))]), site=shop)) or []
     struct = [*(soft("검수 안내", lambda: review_audit(blocked or [])) or []), *(soft("품절 안내", lambda: unlinked_audit(unlinked or [])) or []), *struct]      # 노출 자체가 안 되는 문제가 가장 급함
     struct += soft("노출 0 점검", lambda: silent_audit(silent or [])) or []
     struct += soft("경쟁 변화", lambda: competition_alert(result["items"])) or []
@@ -1723,15 +1723,18 @@ def build_report(api: NaverAds, client: dict, s: Settings, today: dt.date, *,
         named = brand_name(client.get("name", ""))
         places = soft_run(diagnostics, "가게 이름 확인", lambda: place_names(api, cid, landing_urls)) or []
         short = soft_run(diagnostics, "가게 이름 줄이기", lambda: short_name(places[0])) if places else ""
+        shop = soft_run(diagnostics, "광고 페이지 상호", lambda: site_name(tracking.get("pages"), [i.name for i in result["items"] if i.level == "keyword"])) or ""
         extra = _extras(api, cid, s, result, daily, camp_name, group_names, product_items, text_ads,
                         d(since), d(until), last_day, use_ai, diagnostics, campaigns=campaigns, conv=conv,
                         camp_items=camp_items, do_backtest=backtest_today, today=today, lag_info=lag_info,
-                        brand=named or (short or ""), own=[n for n in (named, *places, *(s.brand_terms or [])) if n],
+                        brand=named or (short or ""), own=[n for n in (named, *places, shop, *(s.brand_terms or [])) if n], shop=shop,
                         blocked=blocked, silent=silent, exp_groups=exp_groups,
                         creative_ai=creative_ai, place_groups=place_groups, unlinked=unlinked,
                         site=" / ".join(dict.fromkeys([*places, *(p["title"] for p in tracking.get("pages") or [] if p.get("title"))]))[:200])
         if places:
             extra["placeNames"] = places
+        if shop:
+            extra["siteName"] = shop
         off = soft_run(diagnostics, "안 나가는 광고 목록", lambda: off_ads(blocked, unlinked))
         if off:
             extra["offAds"] = off
