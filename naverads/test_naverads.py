@@ -1915,6 +1915,25 @@ class WatchTest(unittest.TestCase):
         self.assertEqual([x["type"] for x in a], ["balance"])                 # 하루 24,000원의 절반 미만
         self.assertEqual(watch.check_client(self.api(5000, 5), "1", self.now(10)), [])
 
+    def test_live_balance_goes_to_website(self):
+        """1시간마다 읽은 잔액 · 오늘 광고비를 콘솔에 넘김. 꺼 둔 고객은 잔액만, 넘기기에 실패해도 점검은 계속."""
+        import watch
+        live = {}
+        watch.check_client(self.api(5000, 5, biz=30000), "1", self.now(10), None, live)
+        self.assertEqual(live, {"biz": 30000, "cost": 5000})
+        off = self.api(0, 0, biz=700); off.campaigns = lambda cid: []
+        live = {}
+        self.assertEqual(watch.check_client(off, "1", self.now(10), None, live), []); self.assertEqual(live, {"biz": 700})
+        sent = []
+
+        class Dash:
+            def call(self, *a): sent.append(a)
+
+        class Down:
+            def call(self, *a): raise RuntimeError("x")
+        watch.send_live(Dash(), {"1": live, "2": {}}); watch.send_live(Dash(), {"2": {}}); watch.send_live(Down(), {"1": live})
+        self.assertEqual(sent, [("PUT", "/ads/api/live", {"rows": {"1": {"biz": 700}}})])
+
     def hourly_api(self, hourly, today_clk=0, biz=1_000_000):
         class Api(FakeAPI):
             def stats_breakdown(self, cid, ids, since, until, breakdown, fields=None):

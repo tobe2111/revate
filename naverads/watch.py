@@ -80,7 +80,11 @@ def load_profiles(pattern: str = "hourly-profile-*.json") -> dict[str, dict]:
     return out
 
 
-def check_client(api: NaverAds, cid: str, now: dt.datetime, profile: dict | None = None) -> list[dict]:
+def check_client(api: NaverAds, cid: str, now: dt.datetime, profile: dict | None = None, live: dict | None = None) -> list[dict]:
+    """live 를 주면 지금 잔액 · 오늘 광고비를 적어 줌 (콘솔이 '이미 충전한 고객'에게 또 연락하라고 하지 않게)."""
+    biz = api.bizmoney(cid)
+    if live is not None and biz is not None:
+        live["biz"] = round(to_num(biz))
     # 고객이 직접 멈춘 캠페인(PAUSED · userLock)은 빼고 봄, 예전엔 일부러 멈춘 고객에게 '클릭 0' 긴급 메일이 매일 감
     camps = [c["nccCampaignId"] for c in api.campaigns(cid)
              if str(c.get("status", "")).upper() not in ("DELETED", "PAUSED") and not c.get("userLock")]
@@ -110,6 +114,8 @@ def check_client(api: NaverAds, cid: str, now: dt.datetime, profile: dict | None
     st = api.stats(cid, camps, today.isoformat(), today.isoformat())
     cost = sum(to_num(v.get("salesAmt")) for v in st.values())
     clk = sum(to_num(v.get("clkCnt")) for v in st.values())
+    if live is not None:
+        live["cost"] = round(cost)
     out = []
     if by_hour and avg_cost > 0 and cost >= SPIKE_MIN and cost >= avg_cost * SPIKE_RATIO:
         out.append({"type": "spike", "level": "높음", "title": f"오늘 {hour}시까지 광고비가 평소의 {cost / avg_cost:.1f}배",
@@ -118,7 +124,6 @@ def check_client(api: NaverAds, cid: str, now: dt.datetime, profile: dict | None
         out.append({"type": "stopped", "level": "높음", "title": f"오늘 {hour}시까지 클릭 0",
                     "detail": f"평소 {hour - STATS_DELAY_HOURS}시까지 클릭이 {round(avg_clk)}번 나는데 오늘은 없습니다. "
                               "비즈머니 소진·검수 보류·캠페인 중지를 확인하세요."})
-    biz = api.bizmoney(cid)
     full_day = sum(to_num(v.get("salesAmt")) for v in hourly.values()) / run_days      # 예전엔 14일 합도 7로 나눠 잔액 경보가 두 배 일찍 울림
     if biz is not None and full_day > 0 and biz < full_day * 0.5:
         out.append({"type": "balance", "level": "높음", "title": f"비즈머니 {won(biz)}, 오늘 안에 바닥날 수 있음",
@@ -219,6 +224,7 @@ def main() -> None:
 
     found: list[tuple[str, dict, dict]] = []
     failed = 0
+    now_rows: dict[str, dict] = {}
     profiles = load_profiles()
     log(f"평소 시간대 값 (아침 리포트): {sum(1 for c in targets if c in profiles)}곳")
     for n, (cid, conf) in enumerate(targets.items(), 1):
@@ -230,12 +236,13 @@ def main() -> None:
             except Exception as e:  # noqa: BLE001
                 log(f"{n}번째: 돈 새는 키워드 점검 실패 {type(e).__name__}")
         try:
-            for a in check_client(accounts.api_for(cid), cid, now, profiles.get(str(cid))):
+            for a in check_client(accounts.api_for(cid), cid, now, profiles.get(str(cid)), now_rows.setdefault(str(cid), {})):
                 if f"{cid}:{a['type']}" not in sent_today:
                     found.append((cid, conf, a))
         except Exception as e:  # noqa: BLE001
             failed += 1
             log(f"{n}번째: 점검 실패 {type(e).__name__}")
+    send_live(dash, now_rows)
     # 종류별 개수도 남김 (업체 이름 · 금액은 남기지 않음), 밤마다 같은 종류가 반복되면 거짓 경보인지 바로 보이게
     kinds: dict[str, int] = {}
     for _, _, a in found:
@@ -256,6 +263,18 @@ def main() -> None:
     if problems:
         step_note(problems)
         sys.exit("이번 점검에 문제가 있었습니다: " + " / ".join(problems))
+
+
+def send_live(dash, rows: dict[str, dict]) -> None:
+    """지금 잔액 · 오늘 광고비를 홈페이지에 넘김. 실패해도 이 시간의 알림은 그대로 보냄 (기록에는 곳 수만)."""
+    rows = {k: v for k, v in rows.items() if v}
+    if not rows:
+        return
+    try:
+        dash.call("PUT", "/ads/api/live", {"rows": rows})
+        log(f"지금 잔액 전달: {len(rows)}곳")
+    except Exception as e:  # noqa: BLE001
+        log(f"지금 잔액 전달 실패 {type(e).__name__}")
 
 
 def step_note(lines: list[str]) -> None:
