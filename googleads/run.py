@@ -509,13 +509,14 @@ def done_today(account: dict, now: dt.datetime | None = None) -> bool:
 
 
 def add_monthly(api: GoogleAds, dash, cid: str, a: dict, s: Settings, rep: dict, today: dt.date | None = None) -> bool:
-    """지난달 보고서가 없거나 숫자가 굳기 전(8일까지)이면 만들어 올림. 실패해도 매일 리포트는 이미 올라간 뒤."""
-    ym = month_google.due(today or dt.date.today(), str(a.get("month") or ""))
+    """지난달 보고서가 없거나 숫자를 다시 맞추는 날(8일)이면 만들어 올림. 실패해도 매일 리포트는 이미 올라간 뒤."""
+    today = today or dt.date.today()
+    ym = month_google.due(today, str(a.get("month") or ""))
     if not ym or "month" not in a:          # 홈페이지가 아직 월간 보고서를 받지 못하는 판이면 건너뜀
         return False
     try:
         m = month_google.fetch(api, cid, ym, s, margin_rules=(a.get("settings") or {}).get("marginRules"), plan=rep.get("plan"))
-        return bool(m and dash.put_monthly(cid, ym, month_google.finish(m)).get("ok"))
+        return bool(m and dash.put_monthly(cid, ym, month_google.finish(month_google.settle(m, today, a.get("monthNext") if a.get("month") == ym else None))).get("ok"))
     except Exception as e:     # noqa: BLE001
         summary(f"⚠️ 월간 보고서 1곳을 만들지 못했습니다 ({getattr(e, 'code', '') or type(e).__name__}). 내일 아침 다시 만듭니다")
         return False

@@ -513,13 +513,14 @@ def add_diagnosis(api: MetaAds, acct_id: str, rep: dict, recent: list[dict], pri
 
 
 def add_monthly(api, dash, acct: str, rep: dict, a: dict, args, today: dt.date | None = None) -> bool:
-    """지난달 보고서가 없거나 숫자가 굳기 전(8일까지)이면 만들어 올림. 실패해도 매일 리포트는 이미 올라간 뒤."""
-    ym = month_report.due(today or dt.date.today(), str(a.get("month") or ""))
+    """지난달 보고서가 없거나 숫자를 다시 맞추는 날(8일)이면 만들어 올림. 실패해도 매일 리포트는 이미 올라간 뒤."""
+    today = today or dt.date.today()
+    ym = month_report.due(today, str(a.get("month") or ""))
     if not ym or not hasattr(dash, "put_monthly"):
         return False
     try:
         m = month_report.fetch(api, acct, ym, settings(args), args.basis, rep.get("account") or {}, (rep.get("diagnosis") or {}).get("todo") or [])
-        return bool(m and dash.put_monthly(acct, ym, month_report.finish(m)).get("ok"))
+        return bool(m and dash.put_monthly(acct, ym, month_report.finish(month_report.settle(m, today, a.get("monthNext") if a.get("month") == ym else None))).get("ok"))
     except Exception as e:     # noqa: BLE001
         summary(f"⚠️ 월간 보고서 1곳을 만들지 못했습니다 ({type(e).__name__}). 내일 아침 다시 만듭니다")
         return False
