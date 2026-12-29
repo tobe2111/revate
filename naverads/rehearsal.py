@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import datetime as dt
 import os
+import re
 import sys
 import time
 from pathlib import Path
@@ -32,6 +33,13 @@ def pick(clients: list[dict], configs: dict) -> list[dict]:
     auto = [c for c in managed if configs.get(c["id"], {}).get("autopilot")]
     rest = [c for c in managed if c not in auto][:EXTRA]
     return auto + rest
+
+
+def reg_read(profile) -> str:
+    """문구 등록일을 읽었는지 (모두 · 일부 · 없음, 문구가 없거나 모르면 빈 글자). 없으면 문구 승패가 함께 나간 기간을 못 맞춤."""
+    m = re.match(r"광고 (\d+)개 · 등록일 읽음 (\d+)개", str(profile or ""))
+    n, got = (int(m[1]), int(m[2])) if m else (0, 0)
+    return "" if not n else "모두" if got == n else "일부" if got else "없음"
 
 
 def main() -> int:
@@ -89,6 +97,10 @@ def main() -> int:
             # 성과가 드러나는 숫자(클릭률 · 광고비 몫 · 순위)는 공개 기록에 찍지 않음, 만들어졌는지만
             made = {"클릭 분포": rep.get("heldProfile"), "노출 분포": exposure_profile(items), "광고비 나눔": spend_profile(rep), "문구 분포": rep.get("adProfile")}
             line += " · 성과 메모 " + ", ".join(f"{k} {'있음' if v else '없음'}" for k, v in made.items())
+            reg = reg_read(rep.get("adProfile"))
+            line += f" · 문구 등록일 {reg or '볼 문구 없음'}"
+            if reg == "없음":
+                problems.append(f"{tag}: 네이버가 문구 등록일을 주지 않아 새 문구와 기존 문구를 같은 기간으로 비교하지 못함")
             line += f" | 새 문구 대상 {len(rep.get('adCopy') or [])}개 · 소재 종류 {rep.get('adKinds')}"
             line += f" | 확장소재: {rep.get('extProfile') or '모름'}"
             if rep.get("adShape"):
