@@ -39,28 +39,32 @@ def off_weekdays(daily: list[dict]) -> list[int]:
     12-28 한 고객이 12일 멈췄다가 금요일에 다시 켰는데 '월 ~ 목요일마다 안 나감'으로 말하고, 그 요일의 '클릭 0' 감시도 꺼졌음.
     partial(최근 이틀)는 전환만 덜 잡힌 날이라 광고비는 그대로 믿음: 빼면 주말 이틀을 쉬는 곳에 '토요일'만 말하게 됨 (12-29)."""
     import datetime as _dt
-    days: list[tuple[int, float]] = []
+    from calendar_kr import day_off
+    days: list[tuple[int, float, str]] = []
     for d in daily:
         try:
             wd = _dt.date.fromisoformat(str(d.get("date") or "")[:10]).weekday()
         except ValueError:
             continue
-        days.append((wd, float(d.get("cost") or 0) or float(d.get("clk") or 0)))
+        days.append((wd, float(d.get("cost") or 0) or float(d.get("clk") or 0), day_off(d.get("date"))))
     seen: dict[int, list[float]] = {}
+    plain: set[int] = set()                  # 공휴일이 아닌데도 쉰 적이 있는 요일. 공휴일에만 쉰 것으로 '금요일마다 안 나감'이라 하지 않게
     i = 0
     while i < len(days):
         j = i
         while j < len(days) and days[j][1] <= 0:
             j += 1
         if j - i < HALT_RUN:
-            for wd, _ in days[i:j]:
+            for wd, _, red in days[i:j]:
                 seen.setdefault(wd, []).append(0)
+                if not red:
+                    plain.add(wd)
         if j < len(days):
             seen.setdefault(days[j][0], []).append(days[j][1])
         i = j + 1
     if not any(c > 0 for v in seen.values() for c in v):
         return []
-    return [w for w in sorted(seen) if len(seen[w]) >= 2 and all(c <= 0 for c in seen[w])]
+    return [w for w in sorted(seen) if w in plain and len(seen[w]) >= 2 and all(c <= 0 for c in seen[w])]
 
 
 def dark_weekdays(daily: list[dict]) -> list[str]:

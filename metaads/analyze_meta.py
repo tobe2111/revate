@@ -18,6 +18,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "naverads"))
 
+from alerts import planned_rest  # noqa: E402
 from analyze import Item, Settings, evaluate, judge, judge_efficiency, set_verdict, VERDICT_ORDER  # noqa: E402
 
 FATIGUE_FREQ = 2.5        # 최근 7일에 한 사람이 평균 2.5번 넘게 봤고
@@ -112,19 +113,22 @@ def find_alerts(daily: list[dict], until: str = "") -> list[dict]:
         return []
     prev = [by.get((y_day - dt.timedelta(days=k)).isoformat(), [0.0, 0.0]) for k in range(1, 8)]
     y = by.get(last, [0.0, 0.0])
-    avg = sum(x[0] for x in prev) / len(prev)
+    ran = [x[0] for x in prev if x[0] > 0]
+    avg = sum(ran) / len(ran) if ran else 0      # '평소'는 광고가 나간 날끼리 (구글 · 네이버와 같음). 쉰 날의 0원까지 넣으면 연휴 뒤 다시 켜진 날이 급증으로 울림
     out: list[dict] = []
     if avg > 0 and y[0] >= SPIKE_MIN_COST and y[0] >= avg * SPIKE_RATIO:
         out.append({"type": "spike", "level": "높음", "ratio": round(y[0] / avg, 2), "date": last,
                     "title": f"어제 광고비가 평소의 {y[0] / avg:.1f}배",
-                    "detail": f"어제 {round(y[0]):,}원 (직전 7일 평균 {round(avg):,}원). 예산 · 입찰을 누가 바꿨는지 메타 광고 관리자의 "
+                    "detail": f"어제 {round(y[0]):,}원 (직전 7일 중 광고가 나간 날 평균 {round(avg):,}원). 예산 · 입찰을 누가 바꿨는지 메타 광고 관리자의 "
                               "'기록'에서 확인해 주세요. 그동안 예산을 늘리는 판단은 '유지'로 쉬어 갑니다."})
     n, first = 0, min(by)                        # 며칠째 0원인지. 첫날만 보면 다음 날부터 조용해짐 (구글에서 실제로 열흘 놓침)
     at = lambda k: by.get((y_day - dt.timedelta(days=k)).isoformat(), [0.0, 0.0])      # noqa: E731
     while (y_day - dt.timedelta(days=n)).isoformat() >= first and not any(v > 0 for v in at(n)):
         n += 1
     before = [at(n + k) for k in range(7)]
-    if n and sum(1 for x in before if x[0] > 0) >= STOP_ACTIVE_DAYS:
+    days = [{"date": (y_day - dt.timedelta(days=k)).isoformat(), "cost": at(k)[0], "clk": at(k)[1]}
+            for k in range((y_day - dt.date.fromisoformat(first)).days, -1, -1)]
+    if n and sum(1 for x in before if x[0] > 0) >= STOP_ACTIVE_DAYS and not planned_rest(days, n):      # 늘 쉬는 요일 · 공휴일에 쉰 것은 멈춤이 아님
         end = y_day - dt.timedelta(days=n)
         out.append({"type": "stopped", "level": "높음", "date": (end + dt.timedelta(days=1)).isoformat(), "days": n,
                     "title": "어제 광고가 한 번도 집행되지 않았습니다" if n == 1 else f"광고가 {n}일째 나가지 않고 있습니다",

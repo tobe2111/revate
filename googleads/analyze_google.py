@@ -24,6 +24,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "naverads"))
 
 import datetime as dt  # noqa: E402
 
+from alerts import planned_rest  # noqa: E402
 from analyze import Item, Settings, VERDICT_ORDER, evaluate, judge_efficiency, set_verdict, shrink_and_judge  # noqa: E402
 
 MAX_STEP = 0.3            # 입찰가 · 예산은 한 번에 30% 넘게 바꾸지 않음 (홈페이지도 같은 한도로 다시 확인)
@@ -290,17 +291,18 @@ def find_alerts(daily: list[dict], why: str = "") -> list[dict]:
     if len(daily) < 2:
         return out
     y, prev = daily[-1], daily[-8:-1]
-    avg = sum(d["cost"] for d in prev) / len(prev)
+    ran = [d["cost"] for d in prev if d["cost"] > 0]
+    avg = sum(ran) / len(ran) if ran else 0      # '평소'는 광고가 나간 날끼리. 쉰 날의 0원까지 넣으면 연휴 뒤 다시 켜진 날이 급증으로 울림
     if avg > 0 and y["cost"] >= SPIKE_MIN_COST and y["cost"] >= avg * SPIKE_RATIO:
         out.append({"type": "spike", "level": "높음", "ratio": round(y["cost"] / avg, 2), "date": y["date"],
                     "title": f"어제 광고비가 평소의 {y['cost'] / avg:.1f}배",
-                    "detail": f"어제 {round(y['cost']):,}원 (직전 7일 평균 {round(avg):,}원). 예산 · 입찰을 누가 바꿨는지, "
+                    "detail": f"어제 {round(y['cost']):,}원 (직전 7일 중 광고가 나간 날 평균 {round(avg):,}원). 예산 · 입찰을 누가 바꿨는지, "
                               "경쟁이 붙었는지 구글 광고 화면에서 확인해 주세요. 그동안 늘리는 제안은 쉬어 갑니다."})
     n = 0
     while n < len(daily) and daily[-1 - n]["cost"] <= 0 and daily[-1 - n].get("clk", 0) <= 0:
         n += 1
     before = daily[max(0, len(daily) - n - 7):len(daily) - n]
-    if n and sum(1 for d in before if d["cost"] > 0) >= STOP_ACTIVE_DAYS:
+    if n and sum(1 for d in before if d["cost"] > 0) >= STOP_ACTIVE_DAYS and not planned_rest(daily, n):      # 주말마다 쉬는 가게에 매주 '멈춤' 메일이 가지 않게
         tail = (f"구글이 알려 준 까닭: {why}." if why else
                 "결제 수단 문제, 광고 검토 거절, 캠페인 일시중지나 종료 중 하나일 가능성이 큽니다. 구글 광고 화면의 알림을 확인해 주세요.")
         last = before[-1]["date"]

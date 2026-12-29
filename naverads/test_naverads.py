@@ -1016,7 +1016,7 @@ class FaultInjectionTest(unittest.TestCase):
     """부품을 하나씩 일부러 고장 내, 보조 계산 하나가 리포트 전체를 멈추지 않는지 봄 (12-27: 곁가지 하나의 오류로 그날 자동 운영이 빠짐).
     CORE = 틀린 채로 광고를 움직이면 안 되어 멈추는 것이 맞는 것. 새 기능이 여기서 걸리면 collect.soft_run 으로 감쌀 것
     (판정 · 합계 · 이상 신호 · 업체명 보호일 때만 CORE 에 더함)."""
-    CORE = {"find_alerts", "left_label", "stopped_days", "dry_spell",                        # 이상 신호 (자동 운영을 세우는 근거)
+    CORE = {"find_alerts", "left_label", "stopped_days", "resting", "planned_rest", "dry_spell",                        # 이상 신호 (자동 운영을 세우는 근거)
             "analyze", "evaluate", "judge", "base_note", "_memo", "longtail_settings", "margin_guess", "margin_proof",
             "verdict_summary", "whole_account", "daily_profit", "period_sum", "judge_efficiency", "set_verdict", "eff_why", "eff_tracked",
             "eff_reason", "eff_note", "mark_sold",
@@ -2078,6 +2078,13 @@ class WatchTest(unittest.TestCase):
         quiet = lambda biz: [x["type"] for x in watch.check_client(self.hourly_api({}, today_clk=5, biz=biz), "1", self.now(15), full)]
         self.assertEqual(quiet(14000), [])                       # 절반(12,000원) 넘게 남음, 예전엔 14일 합을 7로 나눠 울렸음
         self.assertEqual(quiet(11000), ["balance"])
+        ny = self.now(15).replace(year=2027, month=1, day=1)
+        hol = {**full, "until": "2026-12-31", "hour": {str(h): {"salesAmt": 14000, "clkCnt": 140} for h in range(24)}}
+        api = self.hourly_api({})
+        api.stats = lambda *a, **k: {"cmp-1": {"salesAmt": 0, "clkCnt": 0}}
+        self.assertEqual(watch.check_client(api, "1", ny, {**hol, "offWeekdays": [5, 6]}), [])      # 주말에 쉬는 가게의 신정
+        a = watch.check_client(api, "1", ny, hol)                                                    # 늘 켜는 가게: 알리되 공휴일이라고 말함
+        self.assertEqual([x["type"] for x in a], ["stopped"]); self.assertIn("신정", a[0]["detail"])
         off = {**full, "offWeekdays": [0]}                        # 2026-11-30 은 월요일
         self.assertEqual(watch.check_client(self.hourly_api({}), "1", self.now(22), off), [])
 
@@ -3447,6 +3454,40 @@ class HaltIsNotWeekdayTest(unittest.TestCase):
             def channels(self, cid): return [{"channelTp": "PLACE", "name": x} for x in self.n]
         self.assertEqual(place_names(Api("퀵스타트_비즈채널#1", "가나래쉬 부평점"), "1", []), ["가나래쉬 부평점"])
         self.assertEqual(place_names(Api("퀵스타트_비즈채널#1"), "1", []), [])
+
+
+class PublicHolidayTest(unittest.TestCase):
+    """공휴일에 쉬는 것을 광고 사고로 알리지 않음."""
+    def days(self, start, clicks):
+        return [{"date": (start + dt.timedelta(days=i)).isoformat(), "cost": c * 1000, "clk": c, "conv": 0, "sales": 0} for i, c in enumerate(clicks)]
+
+    def test_calendar(self):
+        from calendar_kr import day_off
+        for d, n in (("2026-12-25", "크리스마스"), ("2027-01-01", "신정"), ("2027-02-06", "설날"), ("2027-02-08", "설날"), ("2027-02-09", "설날 대체공휴일"),
+                     ("2027-08-16", "광복절 대체공휴일"), ("2027-10-11", "한글날 대체공휴일"), ("2027-07-19", "제헌절 대체공휴일"), ("2027-05-03", "노동절 대체공휴일"), ("2027-06-07", ""), ("2027-01-04", ""), ("2027-02-10", ""), ("", "")):
+            self.assertEqual(day_off(d), n, d)
+
+    def test_seven_substitutes_in_2027(self):
+        from calendar_kr import _red_days
+        self.assertEqual(sum("대체" in n for n in _red_days(2027).values()), 7)      # 2027년 월력요항과 같은 수
+
+    def test_new_year_long_weekend(self):
+        wk, mon = [50] * 5 + [0, 0], dt.date(2026, 12, 21)
+        closer = self.days(mon, wk + [50] * 4 + [0, 0, 0])                       # 1/1(금) · 토 · 일 쉼 → 1/4 아침
+        self.assertEqual(find_alerts(closer, has_conversion=False), [])
+        self.assertEqual(find_alerts(closer[:-2], has_conversion=False), [])     # 1/2 아침
+        out = find_alerts(closer, has_conversion=False, bizmoney=100)
+        self.assertEqual([a["type"] for a in out], ["balance"])                  # 충전금이 바닥이면 쉬는 날이어도 알림
+        late = self.days(mon, wk + [50] * 4 + [0, 0, 0, 0])                      # 월요일에도 안 나감 → 진짜 멈춤
+        self.assertEqual([a["type"] for a in find_alerts(late, has_conversion=False)], ["stopped"])
+        always = self.days(mon, [50] * 11 + [0])                                 # 늘 켜는 가게의 1/1: 알리되 공휴일이라고 말해 줌
+        self.assertIn("신정", find_alerts(always, has_conversion=False)[0]["detail"])
+        self.assertEqual([a["type"] for a in find_alerts(self.days(mon, [50] * 11 + [0, 0, 0]), has_conversion=False)], ["stopped"])
+
+    def test_not_a_weekday_habit(self):
+        from setup_plan import off_weekdays
+        d = self.days(dt.date(2026, 12, 21), [50] * 4 + [0, 0, 0] + [50] * 4 + [0, 0, 0])      # 금요일이 두 번 다 공휴일
+        self.assertEqual(off_weekdays(d), [5, 6])
 
 
 class BrandKeywordTest(unittest.TestCase):
