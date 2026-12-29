@@ -42,6 +42,7 @@ from analyze_google import analyze, conversion_check              # noqa: E402
 from google_api import GoogleAds, GoogleAdsError, dashed, digits  # noqa: E402
 import demo as demo_data                                        # noqa: E402
 import effects                                                  # noqa: E402
+import month_google                                             # noqa: E402
 from plan_google import build_plan
 from places import NO_KEYWORD, add_landing, add_places            # noqa: E402
 from report import ai_comment, build_html, rule_comment         # noqa: E402
@@ -110,6 +111,9 @@ class Dashboard:
 
     def put_report(self, cid: str, report: dict) -> dict:
         return self.call("PUT", f"/ads/api/gads/reports/{digits(cid)}", report) or {}
+
+    def put_monthly(self, cid: str, ym: str, m: dict) -> dict:
+        return self.call("PUT", f"/ads/api/gads/reports/{digits(cid)}/monthly/{ym}", m) or {}
 
 
 def google_from(dash: Dashboard | None) -> GoogleAds:
@@ -504,6 +508,19 @@ def done_today(account: dict, now: dt.datetime | None = None) -> bool:
     return at.astimezone(kst).date() == (now or dt.datetime.now(kst)).astimezone(kst).date()
 
 
+def add_monthly(api: GoogleAds, dash, cid: str, a: dict, s: Settings, rep: dict, today: dt.date | None = None) -> bool:
+    """지난달 보고서가 없거나 숫자가 굳기 전(8일까지)이면 만들어 올림. 실패해도 매일 리포트는 이미 올라간 뒤."""
+    ym = month_google.due(today or dt.date.today(), str(a.get("month") or ""))
+    if not ym or "month" not in a:          # 홈페이지가 아직 월간 보고서를 받지 못하는 판이면 건너뜀
+        return False
+    try:
+        m = month_google.fetch(api, cid, ym, s, margin_rules=(a.get("settings") or {}).get("marginRules"), plan=rep.get("plan"))
+        return bool(m and dash.put_monthly(cid, ym, month_google.finish(m)).get("ok"))
+    except Exception as e:     # noqa: BLE001
+        summary(f"⚠️ 월간 보고서 1곳을 만들지 못했습니다 ({getattr(e, 'code', '') or type(e).__name__}). 내일 아침 다시 만듭니다")
+        return False
+
+
 def cmd_sync(args) -> int:
     dash = Dashboard.from_env()
     if not dash:
@@ -526,7 +543,7 @@ def cmd_sync(args) -> int:
     if not accounts:
         summary("ℹ️ 오늘 아침 분석이 이미 끝나 건너뜁니다 (예비 실행)")
         return 0
-    ok = failed = props = 0
+    ok = failed = props = months = 0
     for a in accounts:
         cid = a.get("customerId", "")
         try:
@@ -546,6 +563,7 @@ def cmd_sync(args) -> int:
                 raise RuntimeError(res.get("error", "홈페이지가 리포트를 받지 않음"))
             ok += 1
             props += len(rep["proposals"])
+            months += add_monthly(api, dash, cid, a, s, rep)
             for al in rep.get("alerts", []):    # 그날 바로 알아야 하는 일 (계정 번호는 CI 로그에 남기지 않음)
                 summary(f"🚨 {al['title']}" + ("" if CI else f" ({dashed(cid)})"))
         except GoogleAdsError as e:
@@ -554,7 +572,7 @@ def cmd_sync(args) -> int:
         except Exception as e:     # noqa: BLE001
             failed += 1
             summary(f"⚠️ 계정 1곳 실패 ({type(e).__name__})" if CI else f"⚠️ {dashed(cid)} 실패: {e}")
-    summary(f"✅ 구글 계정 {len(accounts)}곳 중 {ok}곳 분석 · 승인 대기 제안 {props}건" + (f" · 실패 {failed}곳" if failed else ""))
+    summary(f"✅ 구글 계정 {len(accounts)}곳 중 {ok}곳 분석 · 승인 대기 제안 {props}건" + (f" · 월간 보고서 {months}곳" if months else "") + (f" · 실패 {failed}곳" if failed else ""))
     return 0 if ok or not failed else 1
 
 
