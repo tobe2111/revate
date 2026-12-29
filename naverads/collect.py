@@ -5,7 +5,7 @@ from __future__ import annotations
 import datetime as dt
 import json
 
-from alerts import find_alerts, tracking_note
+from alerts import find_alerts, holiday_hint, rest_note, tracking_note
 from ai import (classify_search_terms, explain_alert, extension_ideas, suggest_ad_copy,
                 suggest_keywords)
 from analyze import (TARGET_CPC_SHARE, Item, bid_in_range, Settings, analyze, evaluate, has_conversion_data, judge_efficiency, margin_guess, margin_proof, now_lines, rule_summary, set_verdict, shrink_and_judge,
@@ -1878,8 +1878,10 @@ def build_report(api: NaverAds, client: dict, s: Settings, today: dt.date, *,
         summary = soft_run(diagnostics, "문의 요약 글", lambda: summary_lines(result, lead_info, won), [])
         # 문의 1건 가치를 모를 때의 '이익'은 비교용 가상 숫자라 바깥에 내보내지 않음 (판정에만 씀)
         result["totals"].update({"profit": 0, "real": 0, "sales": 0, "realRoas": 0, "roas": 0})
+    rest = soft_run(diagnostics, "쉬는 날", lambda: rest_note(daily)) if kind == "daily" and not any(a.get("type") == "balance" for a in alerts) else None
     if kind == "daily":
-        summary = soft_run(diagnostics, "요약 첫 줄", lambda: now_lines(alerts, weekly, summary, days), summary)
+        red = soft_run(diagnostics, "공휴일", lambda: holiday_hint(daily), "")
+        summary = soft_run(diagnostics, "요약 첫 줄", lambda: now_lines(alerts, weekly, summary, days, rest, red), summary)
     all_items: list[Item] = result.pop("items")
     # 운영사 콘솔의 점검 메모에만 남김 (실행 기록은 누구나 볼 수 있어 성과 숫자를 찍지 않음). 콘솔은 앞 20줄만 보관하므로 맨 앞에
     memo = [("클릭 분포", result.get("heldProfile")), ("문구 분포", extra.get("adProfile"))] if kind == "daily" else []
@@ -1909,6 +1911,7 @@ def build_report(api: NaverAds, client: dict, s: Settings, today: dt.date, *,
         "campBudgets": {c["nccCampaignId"]: round(to_num(c.get("dailyBudget"))) for c in campaigns
                         if c.get("useDailyBudget") and to_num(c.get("dailyBudget")) > 0},
         "daily": daily,
+        **({"rest": rest} if rest else {}),      # 원래 쉬는 날이라 0원인 것, 홈페이지가 '멈춤'으로 세지 않게
         "yesterday": yesterday,
         "suggestions": suggestions,
         "alerts": alerts,

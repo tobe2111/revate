@@ -856,7 +856,8 @@ def off_keyword_line(result: dict) -> list[str]:
     return [f"이 중 {won(off['cost'])}({pct(off['cost'] / cost)})은 지금 켜 둔 키워드가 아니라, 네이버가 비슷한 말까지 넓혀 보여 준 '확장 검색'이나 지금은 꺼진 키워드 · 광고그룹에서 나갔습니다."]
 
 
-def now_lines(alerts: list[dict], weekly: dict | None, lines: list[str], days: int = 0) -> list[str]:
+def now_lines(alerts: list[dict], weekly: dict | None, lines: list[str], days: int = 0,
+              rest: dict | None = None, holiday: str = "") -> list[str]:
     """요약 맨 앞에 '지금 어떤 상태인지'. 멈춘 광고는 멈췄다고 먼저 말하고, 나가는 광고는 지난 7일과 견줌 (예전엔 멈춘 광고의 요약에 멈췄다는 말이 없었음)."""
     if days and lines and lines[0].startswith("광고비 "):
         lines = [f"최근 {days}일 {lines[0]}", *lines[1:]]
@@ -866,7 +867,9 @@ def now_lines(alerts: list[dict], weekly: dict | None, lines: list[str], days: i
         return [f"{halt['title']}. {halt['detail']}", *(["아래 숫자는 멈추기 전에 나간 광고 기준입니다."] if keep else []), *keep]
     low = next((a for a in alerts or [] if a.get("type") == "balance"), None)
     if low:                                     # 며칠 안에 멈출 광고면 숫자보다 충전이 먼저
-        return [f"{low['title']}. " + str(low["detail"]).split(" 가장 많이 변한")[0], *now_lines([], weekly, lines)]
+        return [f"{low['title']}. " + str(low["detail"]).split(" 가장 많이 변한")[0], *now_lines([], weekly, lines, 0, None, holiday)]
+    if rest:
+        return [f"{rest['why']}이라 지금은 광고가 {rest['days']}일째 쉬는 중입니다. 쉬는 날이 끝나고 다시 나가면 따로 하실 일은 없습니다.", *lines]
     now, prev = (weekly or {}).get("this") or {}, (weekly or {}).get("prev") or {}
     c1, c0, k1, k0 = now.get("cost") or 0, prev.get("cost") or 0, now.get("clk") or 0, prev.get("clk") or 0
     if k0 < 20 or c0 <= 0:
@@ -875,7 +878,8 @@ def now_lines(alerts: list[dict], weekly: dict | None, lines: list[str], days: i
         d = (a - b) / b
         return f"비슷{'하고' if end == '고' else '합니다'}" if abs(d) < 0.1 else f"{abs(d):.0%} {'늘었' if d > 0 else '줄었'}{end}"
     line = (f"최근 7일 클릭은 {k1:,}회로 그 전 7일({k0:,}회)" + ("과 " if abs(k1 - k0) / k0 < 0.1 else "보다 ") + diff(k1, k0, "고")
-            + f", 광고비는 {won(c1)}으로 {diff(c1, c0, '습니다')}.")
+            + f", 광고비는 {won(c1)}으로 {diff(c1, c0, '습니다')}."
+            + (f" 최근 7일에 공휴일({holiday})이 끼어 있어 평소보다 적을 수 있습니다." if holiday and (k1 < k0 * 0.9 or c1 < c0 * 0.9) else ""))
     at = 2 if len(lines) > 1 and lines[1].startswith("이 중 ") else 1
     return [*lines[:at], line, *lines[at:]]
 

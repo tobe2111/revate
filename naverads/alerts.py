@@ -72,6 +72,24 @@ def planned_rest(daily: list[dict], gap: int) -> bool:
     return resting(daily, gap) and (weekend_closed(daily[:len(daily) - gap]) or not any(day_off(d.get("date")) for d in off))
 
 
+def rest_note(daily: list[dict]) -> dict | None:
+    """원래 쉬는 날만 이어져 3일 넘게 0원일 때 {days, why}. 홈페이지가 이것을 보고 '멈춰 있습니다' 대신 '쉬는 중'이라고 말함."""
+    gap = stopped_days(daily)
+    if gap < STOP_DAYS or not planned_rest(daily, gap):
+        return None
+    off = daily[len(daily) - gap:]
+    reds = list(dict.fromkeys(n.replace(" 대체공휴일", "") for n in (day_off(d.get("date")) for d in off) if n))
+    usual = any(not day_off(d.get("date")) for d in off)
+    return {"days": gap, "why": "과 ".join([*([f"공휴일({' · '.join(reds)})"] if reds else []), *(["늘 쉬던 요일"] if usual else [])])}
+
+
+def holiday_hint(daily: list[dict]) -> str:
+    """최근 7일에 평일 공휴일이 그 전 7일보다 많으면 그 이름. 클릭이 준 것을 광고가 나빠진 것으로 읽지 않게."""
+    red = lambda ds: [n for d in ds if _weekday(d) < 5 and (n := day_off(d.get("date")))]
+    now, prev = red(daily[-7:]), red(daily[-14:-7])
+    return " · ".join(dict.fromkeys(n.replace(" 대체공휴일", "") for n in now)) if len(now) > len(prev) else ""
+
+
 def expected_clicks(daily: list[dict]) -> float:
     """마지막 날에 평소대로면 났을 클릭 수. 직전 7일 평균과 지난 주들의 같은 요일 평균 중 적은 쪽.
     주말에 쉬는 가게의 토요일 · 하루 몇 번 클릭되는 작은 계정의 0번은 사고가 아님."""
@@ -188,14 +206,15 @@ def find_alerts(daily: list[dict], *, has_conversion: bool, bizmoney: float | No
     # 2) 광고가 멈춤. 예전엔 직전 7일만 봐서 멈춘 지 4일째부터 경고가 사라졌음 (12-23: 14곳 중 6곳이 멈췄는데 5곳은 경고 없음)
     gap = stopped_days(daily)
     spent_days = [d["cost"] for d in daily if d["cost"] > 0]
-    rest = resting(daily, gap)
+    rest = planned_rest(daily, gap)      # 늘 켜던 가게는 연휴 내내 0원이어도 알림 (설 연휴에 멈춘 것이 사흘째부터 조용해지지 않게)
     stopped = gap >= STOP_DAYS and not rest and bool(spent_days or period_cost > 0)      # 한 달 내내 0원인 계정은 원래 쉬는 곳이라 말하지 않음
     if stopped:
         day_cost = sum(spent_days) / len(spent_days) if spent_days else 0
+        reds = list(dict.fromkeys(n.replace(" 대체공휴일", "") for n in (day_off(d.get("date")) for d in daily[len(daily) - gap:]) if n)) if gap <= STOP_URGENT_DAYS else []
         cause, how = stop_cause(bizmoney, day_cost, ad_kinds, period_cost / period_clk if period_clk else 0)
         alerts.append({
             "type": "stopped", "level": "높음" if gap <= STOP_URGENT_DAYS else "주의",
-            "title": f"광고가 {gap}일{' 넘게' if gap == len(daily) else '째'} 멈춰 있습니다", "detail": how,
+            "title": f"광고가 {gap}일{' 넘게' if gap == len(daily) else '째'} 멈춰 있습니다", "detail": (f"그 사이 공휴일({' · '.join(reds)})이 있었습니다. " if reds and cause != "balance" else "") + how,
             "days": gap, "cause": cause, **({"bizmoney": round(bizmoney)} if bizmoney is not None else {}),
         })
     # 멈춘 지 하루 이틀이어도 충전금이 바닥이면 까닭이 분명함, '오늘 안에 멈출 수 있음'이 아니라 '이미 멈춤'으로 (충전금 몇백 원 · 이틀째 0원)
@@ -207,7 +226,7 @@ def find_alerts(daily: list[dict], *, has_conversion: bool, bizmoney: float | No
             "bizmoney": round(bizmoney), "daysLeft": 0, "avgCost": round(run_cost), "stoppedDays": gap,
         })
     elif not stopped and len(active_days) >= 5 and y["cost"] == 0 and y.get("clk", 0) == 0 and expected_clicks(daily) >= SURE_ZERO \
-            and not planned_rest(daily, gap):
+            and not rest:
         red = day_off(y.get("date"))
         alerts.append({
             "level": "높음", "title": "어제 광고가 한 번도 노출·클릭되지 않음",
