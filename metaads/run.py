@@ -9,7 +9,7 @@
   python metaads/run.py sandbox-test --account 샌드박스번호   연습용 계정에서 적용 · 되돌리기 시험
   python metaads/run.py warmup                앱 검수용 읽기 호출 550회 (바꾸는 것 없음)
   python metaads/run.py sync                  홈페이지(운영사 콘솔 → 메타 광고)에 등록된 계정마다 분석해 리포트 · 적용 목록을 올림
-                                              (바꾸는 것 없음, 사람이 홈페이지에서 미리보기 → 적용)
+                                              (사람이 홈페이지에서 미리보기 → 적용. '자동 운영'을 켠 계정만 홈페이지가 안전 기준 안에서 바로 반영)
   python metaads/run.py demo --push           가상 리포트를 홈페이지에 올려 승인 화면 미리 보기
 
 공통 옵션: --margin 30 (순마진 %) --lead-value 0 (상담 신청 1건 가치, 원) --organic 0 (광고 없이도 샀을 구매 %) --no-vat --basis click|all --out 폴더
@@ -38,7 +38,7 @@ from analyze import Settings                       # noqa: E402
 from analyze_meta import analyze                   # noqa: E402
 import apply as applier                            # noqa: E402
 import effects                                    # noqa: E402
-from meta_api import RETRY_CODES, MetaAds, MetaAdsError   # noqa: E402
+from meta_api import RETRY_CODES, TOKEN_CODES, MetaAds, MetaAdsError   # noqa: E402
 import demo as demo_data                           # noqa: E402
 from report import ai_comment, build_html, rule_comment   # noqa: E402
 
@@ -129,10 +129,34 @@ class Dashboard:
         return self.call("PUT", f"/ads/api/meta/reports/{acct_id.removeprefix('act_')}", report) or {}
 
 
+def token_expired(api: "MetaAds") -> bool:
+    try:
+        api.me()
+    except MetaAdsError as e:
+        return e.code in TOKEN_CODES
+    except Exception:      # noqa: BLE001  인터넷 문제 등은 만료로 보지 않음
+        return False
+    return False
+
+
 def meta_from(dash: "Dashboard | None") -> "MetaAds | None":
-    """GitHub Secret 에 토큰이 있으면 그것, 없으면 홈페이지 운영사 콘솔 '열쇠 칸'의 값."""
+    """GitHub Secret 에 토큰이 있으면 그것, 없거나 만료됐으면 홈페이지 운영사 콘솔 '열쇠 칸'의 값.
+    (만료된 Secret 이 콘솔에 새로 넣은 토큰을 가로막지 않게)"""
     env = {k: os.environ.get(k, "") for k in ("META_ACCESS_TOKEN", "META_APP_SECRET")}
-    if not env["META_ACCESS_TOKEN"].strip() and dash:
+    if env["META_ACCESS_TOKEN"].strip() and dash and token_expired(MetaAds.from_env(env)):
+        old = dict(env)
+        env = dict.fromkeys(env, "")      # 앱 시크릿도 짝이 다를 수 있어 함께 콘솔 값으로
+        try:
+            got = dash.credentials()
+        except Exception:      # noqa: BLE001
+            got = {}
+        if not str(got.get("META_ACCESS_TOKEN") or "").strip():
+            summary("⚠️ GitHub 에 넣어 둔 메타 토큰이 만료됐고, 홈페이지 열쇠 칸에도 메타 토큰이 없습니다. "
+                    "운영사 콘솔 → 설정 · 보안 → 열쇠 칸에 새 토큰을 넣어 주세요.")
+            return MetaAds.from_env(old)
+        summary("ℹ️ GitHub 의 메타 토큰이 만료돼, 홈페이지 열쇠 칸의 토큰을 씁니다")
+        env = {k: str(got.get(k) or "") for k in env}
+    elif not env["META_ACCESS_TOKEN"].strip() and dash:
         try:
             got = dash.credentials()
             for k in env:
@@ -214,7 +238,7 @@ def cmd_sync(args) -> int:
     if not accounts:
         summary("ℹ️ 오늘 아침 분석이 이미 끝나 건너뜁니다 (예비 실행)")
         return 0
-    ok = failed = n_plan = 0
+    ok = failed = n_plan = n_auto = 0
     for a in accounts:
         acct = str(a.get("accountId", ""))
         try:
@@ -230,6 +254,7 @@ def cmd_sync(args) -> int:
                 raise RuntimeError(res.get("error", "홈페이지가 리포트를 받지 않음"))
             ok += 1
             n_plan += int(res.get("plan", 0))
+            n_auto += int((res.get("auto") or {}).get("done", 0))      # 자동 운영을 켠 계정은 홈페이지가 바로 반영
             for al in rep.get("alerts", []):
                 summary(f"🚨 {al['title']}" + ("" if CI else f" (act_{acct})"))
         except MetaAdsError as e:
@@ -238,7 +263,7 @@ def cmd_sync(args) -> int:
         except Exception as e:     # noqa: BLE001
             failed += 1
             summary(f"⚠️ 계정 1곳 실패 ({type(e).__name__})" if CI else f"⚠️ act_{acct} 실패: {e}")
-    summary(f"✅ 메타 계정 {len(accounts)}곳 중 {ok}곳 분석 · 승인 대기 {n_plan}건" + (f" · 실패 {failed}곳" if failed else ""))
+    summary(f"✅ 메타 계정 {len(accounts)}곳 중 {ok}곳 분석 · 제안 {n_plan}건" + (f" · 자동 운영 반영 {n_auto}건" if n_auto else "") + (f" · 실패 {failed}곳" if failed else ""))
     return 0 if ok or not failed else 1
 
 

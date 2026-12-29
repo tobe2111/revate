@@ -529,6 +529,29 @@ if __name__ == "__main__":
     unittest.main()
 
 
+class TokenFallbackTest(unittest.TestCase):
+    """GitHub 의 토큰이 만료되면 홈페이지 열쇠 칸의 토큰을 씀."""
+
+    def pick(self, code, site):
+        class Dash:
+            def credentials(self):
+                return site
+
+        def me(api):
+            if code:
+                raise run.MetaAdsError("x", code=code)
+            return {"id": "1"}
+        with mock.patch.object(MetaAds, "me", me), contextlib_redirect(), \
+             mock.patch.dict(os.environ, {"META_ACCESS_TOKEN": "old", "META_APP_SECRET": "s1"}):
+            return run.meta_from(Dash()).token
+
+    def test_fallback(self):
+        self.assertEqual(self.pick(0, {"META_ACCESS_TOKEN": "new"}), "old")
+        self.assertEqual(self.pick(190, {"META_ACCESS_TOKEN": "new"}), "new")
+        self.assertEqual(self.pick(190, {}), "old")
+        self.assertEqual(self.pick(17, {"META_ACCESS_TOKEN": "new"}), "old")      # 호출 한도는 만료가 아님
+
+
 class SyncTest(unittest.TestCase):
     """홈페이지에 등록된 계정마다 분석 → 적용 목록(plan)까지 만들어 홈페이지로 올림 (바꾸지 않음)."""
 
