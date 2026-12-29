@@ -380,6 +380,11 @@ def next_html(report: dict) -> str:
     return f'<h2 style="font-size:15px;font-weight:600;margin:20px 0 0">다음 달에 먼저 할 일</h2>{rows}' if rows else ""
 
 
+def settle_words(report: dict) -> str:
+    on = str(report.get("settleOn") or "")
+    return f"월말에 광고를 누른 손님의 구매는 며칠 뒤에도 잡힙니다. {int(on[5:7])}월 {int(on[8:10])}일에 숫자를 한 번 더 맞춰 보고서 화면에 올려 드립니다." if on else ""
+
+
 def build_monthly_html(report: dict, link: str) -> str:
     t, pm = report["totals"], report.get("prevMonth") or {}
     nm = _no_margin(report)
@@ -412,6 +417,7 @@ def build_monthly_html(report: dict, link: str) -> str:
  {'<p style="font-size:13px;color:#d97706;margin-top:12px">' + eff_why(report) + ' 이익은 계산하지 않았습니다.</p>' if report.get("mode") == "efficiency" and eff_tracked(report) else ''}
  {f'<h2 style="font-size:15px;font-weight:600;margin:20px 0 0">{"캠페인별" if len(report.get("campaigns") or []) <= 5 else "캠페인 상위 5개"}</h2><table style="width:100%;border-collapse:collapse;font-size:13px"><tr style="color:#646b75;font-size:12px"><td></td><td style="text-align:right;padding:0 6px">광고비</td><td style="text-align:right;padding:0 6px">{"클릭" if efficiency else "실제 이익"}</td></tr>{camps}</table>' if camps else ''}
  {next_html(report)}
+ {f'<p style="font-size:13px;line-height:1.6;color:#646b75;margin-top:16px">{_e(settle_words(report))}</p>' if settle_words(report) else ''}
  <div style="text-align:center;margin:24px 0 4px">
   <a href="{_e(link)}" style="display:inline-block;background:#1747e6;color:#ffffff;text-decoration:none;font-weight:600;padding:13px 26px;border-radius:4px">월간 보고서 보기 · PDF 저장</a>
  </div>
@@ -428,6 +434,7 @@ def build_monthly_text(report: dict, link: str) -> str:
             + (f" / 클릭 {t.get('clk') or 0:,}번" if report.get("mode") in ("efficiency", "leads") else f" / {_sales_line(report)}" if _no_margin(report) else f" / 실제 남은 돈 {won(t['profit'])}")
             + (f" / 광고로 온 문의 {report['leads']['matched']:,}건" if report.get("leads") else "")
             + ("\n\n다음 달에 먼저 할 일\n" + "\n".join(f"{i}. {x['title']}" for i, x in enumerate(report["next"], 1)) if report.get("next") else "")
+            + (f"\n\n{settle_words(report)}" if settle_words(report) else "")
             + f"\n\n월간 보고서(PDF 저장): <{link}>\n")
 
 
