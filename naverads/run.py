@@ -42,7 +42,7 @@ from calibrate import tune                         # noqa: E402
 from channels import attach as attach_channels, fetch_store   # noqa: E402
 from analyze import Settings, eff_tracked, eff_why, public_text, rule_summary, won    # noqa: E402
 from collect import PERIOD_DAYS, add_baseline, build_monthly, build_report, code_faults, weekly_past, previous_month   # noqa: E402
-from monthly import next_todos   # noqa: E402
+from monthly import SETTLE_DAY, next_todos, settle_note   # noqa: E402
 from mailer import (Mailer, build_html, build_monthly_html, build_monthly_text,  # noqa: E402
                     build_text, message, monthly_subject, stop_url, subject_line)
 from naver_api import NaverAds, NaverAdsError      # noqa: E402
@@ -586,12 +586,12 @@ def main() -> None:
 
             if month:   # 월말 보고서, 실패해도 이 고객의 일일 처리는 성공으로 둠 (실패는 따로 세어 알림)
                 mnote = send_monthly(dash, mailer, api, client, conf, s, month, emails, stop=mode == "send", tracking=report.get("tracking"),
-                                     todos=next_todos(report, month, today))
+                                     todos=next_todos(report, month, today), today=today)
                 note += mnote
                 if "실패" in mnote:
                     failed_partial += 1
-            elif mode == "send" and dash and (old := redo_month(today)):
-                note += send_monthly(dash, mailer, api, client, conf, s, old, [], tracking=report.get("tracking"), todos=next_todos(report, old, today)).replace("월간 보고서", f"{old[1]}월 보고서 다시")   # 메일은 안 보냄
+            elif mode == "send" and dash and (old := redo_month(today, report["totals"].get("conv") or 0)):
+                note += send_monthly(dash, mailer, api, client, conf, s, old, [], tracking=report.get("tracking"), todos=next_todos(report, old, today), today=today).replace("월간 보고서", f"{old[1]}월 보고서 다시")   # 메일은 안 보냄
             done_n += 1
             if auto_line.startswith("자동 운영이 오늘 한 일"):
                 auto_n += 1
@@ -666,11 +666,15 @@ def customer_emails(conf: dict) -> list[str]:
 MONTHLY_REDO = {(2026, 11): ("2026-12-26", "2026-12-27")}
 
 
-def redo_month(today: dt.date) -> tuple[int, int] | None:
+def redo_month(today: dt.date, conv: float = 0) -> tuple[int, int] | None:
+    """오늘 다시 만들 달. conv: 이 고객의 최근 전환 수, 전환을 세는 고객은 매달 8일(실패하면 9일)에 지난달 숫자를 다시 맞춤."""
+    if conv and today.day in (SETTLE_DAY, SETTLE_DAY + 1):
+        return previous_month(today)
     return next((m for m, days in MONTHLY_REDO.items() if today.isoformat() in days), None)
 
 
-def send_monthly(dash, mailer, api, client, conf, s, month, emails, stop: bool = False, tracking: dict | None = None, todos: list[dict] | None = None) -> str:
+def send_monthly(dash, mailer, api, client, conf, s, month, emails, stop: bool = False, tracking: dict | None = None, todos: list[dict] | None = None,
+                 today: dt.date | None = None) -> str:
     """월말 보고서를 만들어 올리고(메일 주소가 있으면 보냄) 결과 한 마디를 돌려줌. 실패해도 예외를 밖으로 내지 않음."""
     try:
         mrep = build_monthly(api, client, s, *month,
@@ -680,6 +684,7 @@ def send_monthly(dash, mailer, api, client, conf, s, month, emails, stop: bool =
             mrep["summary"] = rule_summary({**mrep, "items": _items(mrep)}, s, "키워드")
         if todos:
             mrep["next"], mrep["autopilot"] = todos, bool(conf.get("autopilot"))
+        mrep.update(settle_note(mrep, month, today or dt.datetime.now(KST).date()))
         dash.put_monthly(client["id"], mrep["month"], mrep)
         mlink = f"{link_base(dash)}/ads/r/{conf.get('token', '')}/m/{mrep['month']}"
         if emails and mrep["totals"]["cost"] > 0:

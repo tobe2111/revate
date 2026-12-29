@@ -4,6 +4,8 @@ from __future__ import annotations
 import datetime as dt
 
 from analyze import eff_tracked, off_keyword_line, won
+from calendar_kr import day_off
+from setup_plan import WEEKDAY_NAMES, off_weekdays
 
 SAME = 0.05            # 이보다 작은 변화는 '비슷'
 PLACE_ID = "-06-"      # 네이버 캠페인 번호의 종류 칸: 06 = 플레이스
@@ -21,12 +23,19 @@ def _run_line(rep: dict) -> tuple[str, bool]:
     ran = [d for d in daily if d.get("cost")]
     if len(daily) < 28 or not ran or len(daily) - len(ran) < 3:
         return "", False
+    # 늘 쉬는 요일 · 주말에 쉬는 가게의 공휴일은 쉬기로 한 날이라 '며칠만 나갔다'고 하지 않음
+    off, wd = off_weekdays(daily), lambda d: dt.date.fromisoformat(str(d["date"])).weekday()
+    planned = [d for d in daily if not d.get("cost") and (wd(d) in off or ({5, 6} & set(off) and day_off(d["date"])))]
+    names = f"늘 쉬는 {' · '.join(WEEKDAY_NAMES[w] for w in off)}요일" + ("과 공휴일" if any(wd(d) not in off for d in planned) else "")
+    work = len(daily) - len(planned)
+    if planned and work - len(ran) < 3:
+        return (f"{names}을 빼고 매일 광고가 나갔습니다 ({len(ran)}일)." if work == len(ran) else ""), False
     last = max(str(d["date"]) for d in ran)
-    tail = sum(1 for d in daily if str(d["date"]) > last)
-    line = f"{len(daily)}일 중 {len(ran)}일만 광고가 나갔습니다"
+    tail = sum(1 for d in daily if str(d["date"]) > last and d not in planned)
+    line = f"{names}을 뺀 {work}일 중 {len(ran)}일만 광고가 나갔습니다" if planned else f"{len(daily)}일 중 {len(ran)}일만 광고가 나갔습니다"
     if tail >= 3:
         line += f". {int(last[5:7])}월 {int(last[8:10])}일이 마지막이고 그 뒤로는 나가지 않았으니, 충전금(비즈머니)과 캠페인이 켜져 있는지 확인해 주세요"
-    return line + ".", len(ran) < len(daily) * 0.9
+    return line + ".", len(ran) < work * 0.9
 
 
 def _compare_line(rep: dict, rested: bool) -> str:
@@ -72,6 +81,17 @@ def month_lines(rep: dict, lines: list[str], tracking: dict | None = None) -> li
     else:
         out.append("아직 구매 · 문의가 광고 덕분인지 세지 않고 있습니다. 홈페이지에 전환 추적을 붙이면 다음 달부터는 어떤 키워드가 실제로 팔리는지도 알려드립니다.")
     return out
+
+
+SETTLE_DAY = 8         # 구매는 광고를 누르고 며칠 뒤에도 잡힘. 1일에 만든 보고서는 월말 며칠이 덜 잡혀 전달(다 잡힌 숫자)보다 나빠 보이므로, 이날 한 번 더 맞춤 (메타와 같은 날)
+
+
+def settle_note(rep: dict, month: tuple[int, int], today: dt.date) -> dict:
+    """보고서에 붙일 {settleOn: 다시 맞출 날} 또는 {settledOn: 다시 맞춘 날}. 전환을 세지 않는 계정은 바뀔 숫자가 없어 빈 것."""
+    if not (rep.get("totals") or {}).get("conv"):
+        return {}
+    on = dt.date(month[0] + month[1] // 12, month[1] % 12 + 1, SETTLE_DAY)
+    return {"settledOn": today.isoformat()} if today >= on else {"settleOn": on.isoformat()}
 
 
 NEXT_N = 4

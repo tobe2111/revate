@@ -3617,6 +3617,30 @@ class MonthLinesTest(unittest.TestCase):
             self.assertIn(x, s)
         self.assertNotIn("전환 추적", s)
 
+    def test_planned_rest_is_not_a_problem(self):
+        """주말마다 쉬는 가게에 '31일 중 22일만'이라고 하지 않음."""
+        from monthly import month_lines
+        day = lambda d, on: {"date": f"2026-12-{d:02d}", "cost": 10_000 if on else 0}
+        wk = lambda d: dt.date(2026, 12, d).weekday() < 5
+        s = "\n".join(month_lines(self.rep(daily=[day(d, wk(d) and d != 25) for d in range(1, 32)]), []))
+        self.assertIn("늘 쉬는 토 · 일요일과 공휴일을 빼고 매일 광고가 나갔습니다 (22일).", s); self.assertNotIn("일만", s); self.assertNotIn("쉰 날의 몫", s)
+        s = "\n".join(month_lines(self.rep(daily=[day(d, wk(d) and d not in (25, 28, 29, 30, 31)) for d in range(1, 32)]), []))
+        self.assertIn("늘 쉬는 토 · 일요일과 공휴일을 뺀 22일 중 18일만 광고가 나갔습니다. 12월 24일이 마지막", s)
+
+    def test_settle(self):
+        from mailer import build_monthly_html, build_monthly_text
+        from monthly import settle_note
+        from run import redo_month
+        sold = {"totals": {"conv": 3}}
+        self.assertEqual(settle_note(sold, (2026, 12), dt.date(2027, 1, 1)), {"settleOn": "2027-01-08"})
+        self.assertEqual(settle_note(sold, (2027, 1), dt.date(2027, 2, 8)), {"settledOn": "2027-02-08"})
+        self.assertEqual(settle_note({"totals": {"conv": 0}}, (2026, 12), dt.date(2027, 1, 1)), {})
+        self.assertEqual([redo_month(dt.date(2027, 1, d), 3) for d in (7, 8, 9, 10)], [None, (2026, 12), (2026, 12), None])
+        self.assertIsNone(redo_month(dt.date(2027, 1, 8), 0))
+        r = self.rep(client={"name": "가게"}, settings={"margin": 25}, summary=["첫 줄"], settleOn="2027-01-08"); r["period"].update(since="2026-12-01", until="2026-12-31")
+        for f in (build_monthly_html, build_monthly_text):
+            self.assertIn("1월 8일에 숫자를 한 번 더", f(r, "https://x.kr")); self.assertNotIn("한 번 더 맞춰", f({**r, "settleOn": ""}, "https://x.kr"))
+
     def test_next_todos(self):
         """월간 보고서 끝에 '다음 달에 먼저 할 일'. 바로 지난달 보고서에만 붙음."""
         from mailer import build_monthly_html, build_monthly_text
