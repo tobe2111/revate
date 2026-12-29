@@ -1554,6 +1554,8 @@ def build_report(api: NaverAds, client: dict, s: Settings, today: dt.date, *,
                         extra={"qi": quality_grade(k), "relScore": score10(k.get("adRelevanceScore")), "clkScore": score10(k.get("expectedClickScore")),
                                # 사람이 일부러 끈 것(키워드 · 그룹 · 캠페인)과 검수 보류는 '노출 0' 점검에서 뺌
                                "off": bool(k.get("userLock") or g.get("userLock") or c.get("userLock") or review_block(k)),
+                               # 키워드 자체를 꺼 둔 것: 자동 운영이 입찰가를 바꾸지 않고, 사람이 다시 켠 것을 알아봄
+                               **({"kwOff": True} if k.get("userLock") else {}),
                                "regTm": str(k.get("regTm") or "")[:10]},
                     ))
             else:   # 쇼핑검색 등 키워드가 없는 광고그룹은 그룹 단위로 판단
@@ -1903,6 +1905,9 @@ def build_report(api: NaverAds, client: dict, s: Settings, today: dt.date, *,
         **({"deviceSetup": dsum} if dsum else {}),
         "items": [it.to_dict() for it in all_items[:TABLE_LIMIT]],
         "campaigns": [c.to_dict() for c in camp_items],
+        # 홈페이지가 어제 것과 견줘 '사람이 직접 바꾼 예산'을 알아봄 (그 캠페인은 4주 동안 자동으로 바꾸지 않음)
+        "campBudgets": {c["nccCampaignId"]: round(to_num(c.get("dailyBudget"))) for c in campaigns
+                        if c.get("useDailyBudget") and to_num(c.get("dailyBudget")) > 0},
         "daily": daily,
         "yesterday": yesterday,
         "suggestions": suggestions,
