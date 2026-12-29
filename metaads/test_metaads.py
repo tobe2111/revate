@@ -526,6 +526,44 @@ class MarginUnknown(unittest.TestCase):
             self.assertEqual(run.cmd_sync(_parse(["sync"])), 0)
         self.assertEqual(got, [[{"id": "1234567", "name": "가게", "status": 1, "currency": "KRW"}]])
 
+    def test_sync_marks_idle_account(self):
+        idle, reports = [], []
+
+        class Dash:
+            def accounts(self):
+                return [{"accountId": "1234567"}, {"accountId": "2345678"}]
+
+            def credentials(self):
+                return {"META_ACCESS_TOKEN": "tok"}
+
+            def put_found(self, rows):
+                pass
+
+            def put_idle(self, acct):
+                idle.append(acct)
+                if acct == "1234567":
+                    raise RuntimeError("옛 홈페이지")
+
+            def put_report(self, acct, rep):
+                reports.append(acct)
+        with mock.patch.object(run.Dashboard, "from_env", return_value=Dash()), \
+             mock.patch.object(MetaAds, "ad_accounts", return_value=[]), \
+             mock.patch.object(run, "fetch_report", return_value=(None, {})), \
+             mock.patch.dict(os.environ, {"META_ACCESS_TOKEN": ""}), contextlib_redirect():
+            self.assertEqual(run.cmd_sync(_parse(["sync"])), 0, "표시를 못 남겨도 실패가 아님")
+        self.assertEqual((idle, reports), (["1234567", "2345678"], []))
+
+    def test_ad_accounts_active(self):
+        rows = [{"id": "act_1", "insights": {"data": [{"spend": "12.5"}]}}, {"id": "act_2"}, {"id": "act_3", "insights": {"data": [{"spend": "0"}]}}]
+        api = MetaAds("t")
+        with mock.patch.object(api, "pages", return_value=iter(rows)):
+            self.assertEqual([(r["id"], r["active"], "insights" in r) for r in api.ad_accounts()], [("act_1", True, False), ("act_2", False, False), ("act_3", False, False)])
+        with mock.patch.object(api, "pages", side_effect=[MetaAdsError("x", 100), iter([{"id": "act_1"}])]):
+            self.assertEqual(api.ad_accounts(), [{"id": "act_1"}], "성과를 못 읽으면 목록만")
+        with mock.patch.object(api, "pages", side_effect=MetaAdsError("x", 190)), self.assertRaises(MetaAdsError):
+            api.ad_accounts()
+
+
 class RestDayTest(unittest.TestCase):
     """늘 쉬는 요일 · 주말에 쉬는 가게의 공휴일은 멈춤이 아니고, 연휴 뒤 다시 켜진 날은 급증이 아님."""
     def types(self, clicks):
