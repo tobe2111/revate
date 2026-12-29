@@ -328,11 +328,12 @@ def build_plan(report: dict) -> list[dict]:
         if not any(o["title"] == r.get("title") for o in out):
             title, why = _setup_task(r)
             extra = {"impact": r.get("impact", 2)}
+            from insights import topic
             bk = report.get("brandKeyword") or {}
             if bk.get("term") and bk.get("adgroupId") and title == "업체명 키워드 등록하기":
                 extra["apply"] = [{"op": "add_keyword", "id": f"pos:{bk['adgroupId']}|{bk['term']}", "label": f"'{bk['term']}' 등록"}]
                 m = bk.get("monthly") or 0
-                why += (f". '{bk['term']}'은(는) 네이버에서 한 달에 약 {m:,}번 검색됩니다" if m else "") + (
+                why += (f". '{bk['term']}'{topic(bk['term'])[len(bk['term']):]} 네이버에서 한 달에 약 {m:,}번 검색됩니다" if m else "") + (
                     ". 이름이 다른 뜻으로도 쓰이는 흔한 말이면 다른 것을 찾는 사람도 누르니 등록하지 마세요" if m >= BRAND_COMMON else "")
             add(f"setup:{r.get('area')}:{r.get('title')}", "setup", title, why, r.get("action") or "", "높음", extra=extra)
 
@@ -384,6 +385,7 @@ SETUP_DO = [
 def _merge_same(out: list[dict], report: dict) -> list[dict]:
     """이름만 다르고 같은 일인 줄을 하나로: 할 일이 실제보다 많아 보이지 않게.
     ① 확장 검색의 엉뚱한 말 막기 + 막을 검색어 확인 ② 확장 검색에서 골라 등록 + 새 키워드 등록 ③ 업체명 키워드 등록 + 새 키워드에 업체명이 있음."""
+    from insights import topic
     from place import is_own
     neg, new, exp = (next((o for o in out if o["id"].startswith(p)), None) for p in ("neg:", "add:", "exp:"))
     ex, gone = report.get("expansion") or {}, []
@@ -402,7 +404,7 @@ def _merge_same(out: list[dict], report: dict) -> list[dict]:
     brand = next((o for o in out if o["id"].startswith("setup:") and o["title"] == "업체명 키워드 등록하기"), None)
     own = [t for t in (new or {}).get("terms") or [] if is_own(t, names)]
     if brand and own:
-        new["why"] += f". '{own[0]}'은(는) 우리 이름을 찾는 말이라 꼭 등록하세요, 비워 두면 다른 업체 광고에 손님을 뺏길 수 있습니다"
+        new["why"] += f". '{own[0]}'{topic(own[0])[len(own[0]):]} 우리 이름을 찾는 말이라 꼭 등록하세요, 비워 두면 다른 업체 광고에 손님을 뺏길 수 있습니다"
         gone.append(brand["id"])
     return [o for o in out if o["id"] not in gone]
 
