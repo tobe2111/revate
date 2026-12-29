@@ -322,7 +322,7 @@
                         </div>
                         <p class="text-xs text-slate-500 mb-2">
                             문장별로 고칠 수 있습니다. 비워두면 그 문장은 빠집니다. 수정하면 바로 저장됩니다.<br>
-                            <b>{인사말}</b> 은 보내는 시간 · 날짜에 맞춰 자동으로 바뀌고, 그 달에 처음 보낼 때만 들어갑니다.
+                            <b>{인사말}</b> 은 보내는 시간 · 날짜에 맞춰 자동으로 바뀌고, 그 달에 처음 보낼 때만 들어갑니다. 새해 · 설 · 추석 무렵에는 맨 끝에 명절 인사가 붙습니다.
                         </p>
                         <div id="tplVars" class="flex flex-wrap gap-1.5 mb-3"></div>
 
@@ -1684,22 +1684,30 @@ function daily(force) {
             return '';
         }
 
-        function autoGreeting(date) {
+        function kstParts(date) {
             const kst = new Date(date.getTime() + 9 * 3600000);
-            const h = kst.getUTCHours(), m = kst.getUTCMonth() + 1, d = kst.getUTCDate();
+            return { h: kst.getUTCHours(), m: kst.getUTCMonth() + 1, d: kst.getUTCDate() };
+        }
 
-            // 인사는 하나만: 명절 · 연말 · 새해면 그 인사, 평소에는 시간대 인사
+        // 첫 줄 인사: 연말이면 연말 인사, 그 밖에는 시간대 인사
+        function autoGreeting(date) {
+            const { h, m, d } = kstParts(date);
+            if (m === 12 && d >= 20) return '따뜻한 연말 보내고 계신가요?';
+            return h >= 5 && h < 12 ? '좋은 아침입니다!'
+                 : h >= 12 && h < 14 ? '점심 식사는 하셨나요?'
+                 : h >= 14 && h < 18 ? '좋은 오후입니다!'
+                 : h >= 18 && h < 22 ? '좋은 저녁입니다!'
+                 : '늦은 시간에 연락드려 죄송합니다.';
+        }
+
+        // 맨 끝 인사: 새해 · 설 · 추석 무렵에만 ("~보내세요" 는 첫 줄보다 끝이 자연스러움)
+        function autoFarewell(date) {
+            const { m, d } = kstParts(date);
             const holiday = lunarHoliday(date);
             if (holiday === '설') return '즐거운 설 명절 보내세요!';
             if (holiday === '추석') return '즐거운 추석 명절 보내세요!';
-            if (m === 12 && d >= 20) return '따뜻한 연말 보내고 계신가요?';
             if (m === 1 && d <= 15) return '새해 복 많이 받으세요!';
-
-            return h >= 5 && h < 11 ? '좋은 아침입니다!'
-                 : h >= 11 && h < 13 ? '점심 식사 맛있게 하세요!'
-                 : h >= 13 && h < 18 ? '좋은 오후입니다!'
-                 : h >= 18 && h < 22 ? '좋은 저녁입니다!'
-                 : '늦은 시간에 연락드려 죄송합니다.';
+            return '';
         }
 
         // 이 달에 이 회사로 처음 보내는 안내인지. 같은 날 다시 복사하는 것은 처음으로 봄(복사만 하고 못 보낸 경우)
@@ -1732,13 +1740,16 @@ function daily(force) {
             const fill = s => s.replace(/\{[^}]+\}/g, m => (m in values ? values[m] : m));
 
             const L = getNoticeLines();
+            // 끝인사도 {인사말} 을 쓰는 첫 안내에만
+            const farewell = first && L.greeting.includes('{인사말}') ? autoFarewell(new Date()) : '';
             // 다시 보낼 때는 자동 인사말 없이 "안녕하세요 대표님!" 만
             if (!first) L.greeting = L.greeting.replace(/,\s*\{인사말\}/g, '!').replace(/\s*\{인사말\}/g, '');
             // 인사말 / (정산 안내 + 금액 내역) / 마무리 를 빈 줄로 구분
             const blocks = [
                 L.greeting.trim(),
                 [L.main.trim(), L.detail.trim()].filter(Boolean).join('\n'),
-                L.closing.trim()
+                L.closing.trim(),
+                farewell
             ].filter(Boolean);
             return fill(blocks.join('\n\n'));
         }
