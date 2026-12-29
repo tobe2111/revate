@@ -60,6 +60,7 @@ class Settings:
     # 지금 새 문구 · 홍보문구를 넣을 수 없는 광고그룹 번호 (홈페이지가 알려 줌: 겨루는 중 · 최근 등록이 안 됨), AI 문구를 쓸 때 뒤로 보냄
     rest_copy: frozenset = frozenset()
     rest_ext: frozenset = frozenset()
+    tried_copy: dict = field(default_factory=dict)      # {광고그룹: 전에 겨뤄서 졌거나 반려 · 지운 새 문구 제목들}
 
     def margin_for(self, item: "Item") -> float:
         if item.level == "product" and self.product_margins:
@@ -124,6 +125,8 @@ class Settings:
             out.brand_terms = [str(x).replace(" ", "").lower() for x in bt if len(str(x).replace(" ", "")) >= 2][:20]
         rg = d.get("restGroups") if isinstance(d.get("restGroups"), dict) else {}
         out.rest_copy, out.rest_ext = (frozenset(str(x) for x in (rg.get(k) if isinstance(rg.get(k), list) else [])) for k in ("copy", "ext"))
+        tr = rg.get("tried") if isinstance(rg.get("tried"), dict) else {}
+        out.tried_copy = {str(g): [str(x) for x in v if isinstance(x, str) and x.strip()][:30] for g, v in tr.items() if isinstance(v, list)}
         if base:
             out.baseline_roas = base
             out.margin = max(1.0, min(100.0, round(10000 / base, 2)))   # ROAS 300% → 손익분기처럼 볼 효율 = 마진 33.3%
