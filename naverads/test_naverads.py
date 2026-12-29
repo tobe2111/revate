@@ -1218,6 +1218,31 @@ class InsightsTest(unittest.TestCase):
         self.assertTrue(rep([], extra=3)["adCopy"][0]["slotsFull"])
         self.assertTrue(rep([], extra=1, tp="RSA_AD")["adCopy"][0]["slotsFull"])
 
+    def test_report_tells_switched_off_keywords_and_budgets(self):
+        # 홈페이지가 '꺼진 키워드는 건드리지 않기' · '사람이 직접 바꾼 예산 알아보기'에 씀
+        first = {}
+
+        class Api(FakeAPI):
+            def campaigns(self, cid):
+                rows = [dict(c) for c in super().campaigns(cid)]
+                rows[0].update(useDailyBudget=True, dailyBudget=30000)
+                first["camp"] = rows[0]["nccCampaignId"]
+                for c in rows[1:]:
+                    c.update(useDailyBudget=False, dailyBudget=99999)
+                return rows
+
+            def keywords(self, cid, gid):
+                rows = [dict(k) for k in super().keywords(cid, gid)]
+                if rows and "kw" not in first:
+                    first["kw"] = rows[0]["nccKeywordId"]
+                for k in rows:
+                    if k["nccKeywordId"] == first.get("kw"):
+                        k["userLock"] = True
+                return rows
+        rep = build_report(Api(), {"id": "1", "name": "샵"}, Settings(margin=25), dt.date(2026, 11, 30), use_ai=False)
+        self.assertEqual(rep["campBudgets"], {first["camp"]: 30000})
+        self.assertEqual([i["id"] for i in rep["items"] if i.get("kwOff")], [first["kw"]])
+
     def test_efficiency_account_has_no_profit_insights(self):
         class NoConv(FakeAPI):
             def get(self, path, customer_id=None, **params):
