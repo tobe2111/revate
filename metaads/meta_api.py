@@ -219,6 +219,10 @@ class MetaAds:
             "fields": "id,name,effective_status,optimization_goal,learning_stage_info", "limit": 200,
             "effective_status": json.dumps(["ACTIVE"])}))
 
+    def pixels(self, account_id: str) -> list[dict]:
+        """이 계정이 쓰는 픽셀과 마지막으로 신호를 받은 때."""
+        return list(self.pages(f"{account_path(account_id)}/adspixels", {"fields": "id,name,last_fired_time", "limit": 50}))
+
     def ad_rankings(self, account_id: str, since: str, until: str) -> list[dict]:
         """소재마다 품질 · 반응 · 전환 등급 (경쟁 광고와 견준 값). 노출이 적으면 UNKNOWN."""
         return list(self.pages(f"{account_path(account_id)}/insights", {

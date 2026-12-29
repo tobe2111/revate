@@ -37,9 +37,11 @@ sys.path.insert(0, str(HERE.parent / "naverads"))
 from analyze import Settings                       # noqa: E402
 from analyze_meta import analyze                   # noqa: E402
 import apply as applier                            # noqa: E402
+import copy_ideas                                  # noqa: E402
 import diagnose                                    # noqa: E402
 import effects                                    # noqa: E402
 import month_report                                # noqa: E402
+import restart                                     # noqa: E402
 from meta_api import RETRY_CODES, TOKEN_CODES, MetaAds, MetaAdsError   # noqa: E402
 import demo as demo_data                           # noqa: E402
 from report import ai_comment, build_html, rule_comment   # noqa: E402
@@ -127,9 +129,9 @@ class Dashboard:
         """홈페이지에서 승인해 메타에 반영한 변경(되돌린 것 빼고, 최근 30일). 효과 재기에 씀."""
         return (self.call("GET", f"/ads/api/meta/actions/{acct_id.removeprefix('act_')}") or {}).get("actions", [])
 
-    def put_idle(self, acct_id: str) -> dict:
-        """최근 28일 광고가 없는 계정: 분석이 안 된 것이 아니라 쉬는 중이라고 알림."""
-        return self.call("PUT", f"/ads/api/meta/reports/{acct_id.removeprefix('act_')}/idle", {}) or {}
+    def put_idle(self, acct_id: str, start: dict | None = None) -> dict:
+        """최근 28일 광고가 없는 계정: 분석이 안 된 것이 아니라 쉬는 중이라고 알림. start 는 다시 시작 계획(restart.py)."""
+        return self.call("PUT", f"/ads/api/meta/reports/{acct_id.removeprefix('act_')}/idle", {"start": start} if start else {}) or {}
 
     def put_monthly(self, acct_id: str, ym: str, m: dict) -> dict:
         return self.call("PUT", f"/ads/api/meta/reports/{acct_id.removeprefix('act_')}/monthly/{ym}", m) or {}
@@ -256,12 +258,13 @@ def cmd_sync(args) -> int:
             if rep is None:
                 summary("ℹ️ 최근 28일 성과가 없는 계정 1곳은 건너뜁니다" + ("" if CI else f" (act_{acct})"))
                 try:
-                    dash.put_idle(acct)
+                    dash.put_idle(acct, restart_plan(api, acct, info, a, aa))
                 except Exception as e:     # noqa: BLE001  표시를 못 남겨도 다른 계정 분석은 그대로
                     summary(f"⚠️ 쉬는 계정 표시를 홈페이지에 남기지 못했습니다 ({type(e).__name__})")
                 continue
             rep["plan"] = make_plan(api, rep, info, aa)
             add_effects(api, dash, acct, rep, aa)
+            add_ideas(api, acct, rep, str(a.get("ideasAt") or ""))
             res = dash.put_report(acct, finish(rep))
             if not res.get("ok"):
                 raise RuntimeError(res.get("error", "홈페이지가 리포트를 받지 않음"))
@@ -327,6 +330,7 @@ def cmd_demo(args) -> int:
     rep = analyze(daily, recent, prior, settings(args), basis=args.basis, account=acct)
     rep["pages"] = demo_data.PAGES
     rep["diagnosis"] = diagnose.diagnose(rep, recent, prior, basis=args.basis, vat=settings(args).vat, **demo_data.expert(daily))
+    rep["ideas"] = {**demo_data.IDEAS, "at": dt.datetime.now(dt.timezone.utc).isoformat()}
     if args.push:
         dash = Dashboard.from_env()
         if not dash:
@@ -510,6 +514,33 @@ def add_diagnosis(api: MetaAds, acct_id: str, rep: dict, recent: list[dict], pri
             people=soft(api.segment_rows, acct_id, since, until, "age,gender"))
     except Exception as e:     # noqa: BLE001
         summary(f"⚠️ 전문가 진단을 만들지 못해 빼고 올립니다 ({type(e).__name__})")
+
+
+def add_ideas(api, acct: str, rep: dict, at: str = "") -> None:
+    """새 소재 문구 (copy_ideas.py, 일주일에 한 번). 실패해도 리포트는 그대로."""
+    try:
+        got = copy_ideas.make(api, acct, *copy_ideas.pick(rep), at)
+        rep["ideas"] = got or {"keep": True}         # 이번에 못 만들었으면 지난 제안을 이어 보여 줌
+    except Exception as e:     # noqa: BLE001
+        rep["ideas"] = {"keep": True}
+        summary(f"⚠️ 새 소재 문구 1곳을 만들지 못했습니다 ({type(e).__name__})")
+
+
+def restart_plan(api, acct: str, info: dict, a: dict, args) -> dict | None:
+    """쉬는 계정의 다시 시작 계획 (일주일에 한 번). 못 만들면 '쉬는 중' 표시만 남김."""
+    if copy_ideas.fresh(str(a.get("startAt") or "")):
+        return None
+    try:
+        p = restart.fetch(api, acct, info or {}, settings(args).vat)
+        p["at"] = dt.datetime.now(dt.timezone.utc).isoformat()
+        try:
+            p["ideas"] = copy_ideas.make(api, acct, p["best"], [], "가장 잘됐던 소재의 메시지를 새 모양으로 바꾼 것입니다.")
+        except Exception:      # noqa: BLE001  문구를 못 써도 계획은 올림
+            p["ideas"] = None
+        return p
+    except Exception as e:     # noqa: BLE001
+        summary(f"⚠️ 다시 시작 계획 1곳을 만들지 못했습니다 ({type(e).__name__})")
+        return None
 
 
 def add_monthly(api, dash, acct: str, rep: dict, a: dict, args, today: dt.date | None = None) -> bool:
