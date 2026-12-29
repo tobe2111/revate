@@ -37,7 +37,9 @@ sys.path.insert(0, str(HERE.parent / "naverads"))
 from analyze import Settings                       # noqa: E402
 from analyze_meta import analyze                   # noqa: E402
 import apply as applier                            # noqa: E402
+import diagnose                                    # noqa: E402
 import effects                                    # noqa: E402
+import month_report                                # noqa: E402
 from meta_api import RETRY_CODES, TOKEN_CODES, MetaAds, MetaAdsError   # noqa: E402
 import demo as demo_data                           # noqa: E402
 from report import ai_comment, build_html, rule_comment   # noqa: E402
@@ -124,6 +126,9 @@ class Dashboard:
     def actions(self, acct_id: str) -> list[dict]:
         """홈페이지에서 승인해 메타에 반영한 변경(되돌린 것 빼고, 최근 30일). 효과 재기에 씀."""
         return (self.call("GET", f"/ads/api/meta/actions/{acct_id.removeprefix('act_')}") or {}).get("actions", [])
+
+    def put_monthly(self, acct_id: str, ym: str, m: dict) -> dict:
+        return self.call("PUT", f"/ads/api/meta/reports/{acct_id.removeprefix('act_')}/monthly/{ym}", m) or {}
 
     def put_report(self, acct_id: str, report: dict) -> dict:
         return self.call("PUT", f"/ads/api/meta/reports/{acct_id.removeprefix('act_')}", report) or {}
@@ -238,7 +243,7 @@ def cmd_sync(args) -> int:
     if not accounts:
         summary("ℹ️ 오늘 아침 분석이 이미 끝나 건너뜁니다 (예비 실행)")
         return 0
-    ok = failed = n_plan = n_auto = 0
+    ok = failed = n_plan = n_auto = n_month = 0
     for a in accounts:
         acct = str(a.get("accountId", ""))
         try:
@@ -255,6 +260,7 @@ def cmd_sync(args) -> int:
             ok += 1
             n_plan += int(res.get("plan", 0))
             n_auto += int((res.get("auto") or {}).get("done", 0))      # 자동 운영을 켠 계정은 홈페이지가 바로 반영
+            n_month += add_monthly(api, dash, acct, rep, a, aa)
             for al in rep.get("alerts", []):
                 summary(f"🚨 {al['title']}" + ("" if CI else f" (act_{acct})"))
         except MetaAdsError as e:
@@ -263,7 +269,7 @@ def cmd_sync(args) -> int:
         except Exception as e:     # noqa: BLE001
             failed += 1
             summary(f"⚠️ 계정 1곳 실패 ({type(e).__name__})" if CI else f"⚠️ act_{acct} 실패: {e}")
-    summary(f"✅ 메타 계정 {len(accounts)}곳 중 {ok}곳 분석 · 제안 {n_plan}건" + (f" · 자동 운영 반영 {n_auto}건" if n_auto else "") + (f" · 실패 {failed}곳" if failed else ""))
+    summary(f"✅ 메타 계정 {len(accounts)}곳 중 {ok}곳 분석 · 제안 {n_plan}건" + (f" · 자동 운영 반영 {n_auto}건" if n_auto else "") + (f" · 월간 보고서 {n_month}곳" if n_month else "") + (f" · 실패 {failed}곳" if failed else ""))
     return 0 if ok or not failed else 1
 
 
@@ -312,6 +318,7 @@ def cmd_demo(args) -> int:
     daily, recent, prior, acct = demo_data.generate(until=dt.date.today() - dt.timedelta(days=1))
     rep = analyze(daily, recent, prior, settings(args), basis=args.basis, account=acct)
     rep["pages"] = demo_data.PAGES
+    rep["diagnosis"] = diagnose.diagnose(rep, recent, prior, basis=args.basis, vat=settings(args).vat, **demo_data.expert(daily))
     if args.push:
         dash = Dashboard.from_env()
         if not dash:
@@ -476,7 +483,38 @@ def fetch_report(api: MetaAds, acct_id: str, args):
                   since=p["since"].isoformat(), until=p["until"].isoformat(),
                   account={"id": info.get("id"), "name": info.get("name", ""), "currency": info.get("currency")})
     rep["pages"] = account_pages(api, acct_id)
+    add_diagnosis(api, acct_id, rep, recent, prior, p, args)
     return rep, info
+
+
+def add_diagnosis(api: MetaAds, acct_id: str, rep: dict, recent: list[dict], prior: list[dict], p: dict, args) -> None:
+    """왜 그런지 · 무엇부터 할지 (diagnose.py). 읽기 넷 중 하나가 실패해도 나머지로 만들고, 리포트는 늘 올림."""
+    def soft(f, *x):
+        try:
+            return list(f(*x))
+        except Exception:      # noqa: BLE001
+            return []
+    since, until, r = p["since"].isoformat(), p["until"].isoformat(), [d.isoformat() for d in p["recent"]]
+    try:
+        rep["diagnosis"] = diagnose.diagnose(
+            rep, recent, prior, basis=args.basis, vat=settings(args).vat, states=soft(api.adset_states, acct_id), ranks=soft(api.ad_rankings, acct_id, *r),
+            place=soft(api.segment_rows, acct_id, since, until, "publisher_platform,platform_position"),
+            people=soft(api.segment_rows, acct_id, since, until, "age,gender"))
+    except Exception as e:     # noqa: BLE001
+        summary(f"⚠️ 전문가 진단을 만들지 못해 빼고 올립니다 ({type(e).__name__})")
+
+
+def add_monthly(api, dash, acct: str, rep: dict, a: dict, args, today: dt.date | None = None) -> bool:
+    """지난달 보고서가 없거나 숫자가 굳기 전(8일까지)이면 만들어 올림. 실패해도 매일 리포트는 이미 올라간 뒤."""
+    ym = month_report.due(today or dt.date.today(), str(a.get("month") or ""))
+    if not ym or not hasattr(dash, "put_monthly"):
+        return False
+    try:
+        m = month_report.fetch(api, acct, ym, settings(args), args.basis, rep.get("account") or {}, (rep.get("diagnosis") or {}).get("todo") or [])
+        return bool(m and dash.put_monthly(acct, ym, month_report.finish(m)).get("ok"))
+    except Exception as e:     # noqa: BLE001
+        summary(f"⚠️ 월간 보고서 1곳을 만들지 못했습니다 ({type(e).__name__}). 내일 아침 다시 만듭니다")
+        return False
 
 
 def make_plan(api: MetaAds, rep: dict, info: dict, args, cooldown: int | None = None) -> list[dict]:

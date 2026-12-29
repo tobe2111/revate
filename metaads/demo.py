@@ -107,3 +107,28 @@ def generate(until: dt.date | None = None, days: int = 28, seed: int = 7) -> tup
 
 # 리포트 머리의 '광고하는 페이지' 예시 (가상)
 PAGES = [{"id": "page_demo", "name": "연습용 가상 쇼핑몰", "followers": 12840, "managed": True}]
+
+
+def expert(daily: list[dict]) -> dict:
+    """전문가 진단용 가상 자료: 학습 상태 · 소재 등급 · 노출 위치 · 나이 성별 (diagnose.diagnose 의 인자 모양)."""
+    camps: dict[str, dict] = {}
+    for r in daily:
+        c = camps.setdefault(r["campaign_id"], {**r, **{k: 0 for k in SUMS}})
+        for k in SUMS:
+            c[k] += r[k]
+
+    def split(keys, parts):
+        return [{**c, **{k: c[k] * w for k in SUMS}, **{k: c[k] * w * lift for k in SUMS if k.startswith(("conv", "value", "lead"))}, **dict(zip(keys, names))}
+                for c in camps.values() for *names, w, lift in parts]
+    return {
+        "states": [{"id": _id("s", n), "effective_status": "ACTIVE", "learning_stage_info": {"status": st}} for n, st in
+                   (("관심사_2030여성", "SUCCESS"), ("관심사_4050여성", "FAIL"), ("리타겟팅_장바구니", "FAIL"), ("어드밴티지+_전체", "SUCCESS"))],
+        "ranks": [{"ad_id": _id("a", "카드뉴스_사이즈팁"), "impressions": 30000, "quality_ranking": "AVERAGE", "engagement_rate_ranking": "AVERAGE",
+                   "conversion_rate_ranking": "BELOW_AVERAGE_20"}],
+        "place": split(("publisher_platform", "platform_position"), (("instagram", "instagram_reels", 0.42, 1.2), ("instagram", "feed", 0.28, 1.0),
+                       ("instagram", "instagram_stories", 0.16, 0.8), ("facebook", "feed", 0.14, 0.7))),
+        "people": split(("age", "gender"), (("25-34", "female", 0.45, 1.25), ("35-44", "female", 0.30, 1.0), ("45-54", "female", 0.15, 0.6), ("25-34", "male", 0.10, 0.5))),
+    }
+
+
+SUMS = ("spend", "imp", "reach", "link_clk", "conv_click", "conv_view", "value_click", "value_view", "lead_click", "lead_view")

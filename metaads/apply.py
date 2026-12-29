@@ -14,6 +14,7 @@
 안전장치
   - 지금 켜져 있는(ACTIVE) 것만 건드림
   - 최근 COOLDOWN_DAYS 일 안에 바뀐 것은 건너뜀 (메타가 다시 학습 중일 수 있음)
+  - 메타가 아직 학습 중(LEARNING)인 광고세트의 예산은 건드리지 않음 (바꾸면 학습이 처음부터 다시 시작될 수 있음)
   - 하루 예산은 한 번에 ±20% 이내, 계정 최소 예산 아래로는 안 내림
   - 한 번에 MAX_CHANGES 건까지
   - 예산 올리는 총액은 (내린 금액 + 전체 예산의 NET_UP_MAX) 까지
@@ -86,6 +87,9 @@ def build_plan(rep: dict, live: dict, *, currency: str = "KRW", min_budget: int 
             continue
         if x["kind"] == "pause":
             x["before"], x["after"] = {"status": "ACTIVE"}, {"status": "PAUSED"}
+            continue
+        if (obj.get("learning_stage_info") or {}).get("status") == "LEARNING":
+            x["skip"] = "메타가 아직 학습 중이라 예산을 바꾸지 않고 기다림"
             continue
         if not obj.get("daily_budget"):
             x["skip"] = "캠페인 예산(CBO) 또는 기간 예산이라 광고세트 하루 예산을 바꿀 수 없음"
