@@ -17,7 +17,7 @@ from conversions import apply as apply_conv
 from naver_api import NaverAds, NaverAdsError, to_num
 from optimize import TOP_RANK  # noqa: E402
 from place import is_own, place_names, short_name, site_name
-from optimize import (quality_grade, score10, competition_alert, silent_audit, review_audit, unlinked_audit, off_ads, review_block, extension_audit, brand_audit, structure_audit, ab_tests, assign_experiment, backtest, budget_exhaustion, fetch_periods, sim_tune, low_quality, optimize_bids,
+from optimize import (quality_grade, score10, competition_alert, silent_audit, review_audit, unlinked_audit, off_ads, review_block, extension_audit, brand_audit, structure_audit, ab_tests, ab_windows, assign_experiment, backtest, budget_exhaustion, fetch_periods, sim_tune, low_quality, optimize_bids,
                       positive_candidates, brand_name)
 from tracking import assess, place_only
 from regions import local_only
@@ -756,7 +756,7 @@ def _extras(api, cid, s, result, daily, camp_name, group_names, product_items, t
                                    f"예) {', '.join(n['term'] for n in neg[:3])}"})
     # 광고 문구 A/B (같은 그룹 문구끼리 클릭률 비교)
     if text_ads and all("imp" in a for a in text_ads):
-        tests = soft("문구 승패", lambda: ab_tests(text_ads))
+        tests = soft("문구 승패", lambda: ab_tests(text_ads, until_date, ab_windows(text_ads, until_date, lambda ids, start: api.stats(cid, ids, start, until))))
         if tests:
             out["adTests"] = tests
             insights.append({"type": "adcopy", "title": f"확실히 덜 눌리는 문구 {len(tests)}개",
@@ -1553,7 +1553,7 @@ def build_report(api: NaverAds, client: dict, s: Settings, today: dt.date, *,
                             # 꺼 둔 문구는 비교하지 않음. 예전엔 꺼 둔 문구가 '이긴 문구'가 되면 켜져 있는 하나뿐인 문구를 끄라고 판단해
                             # 그 광고그룹 광고가 통째로 멈출 수 있었고, 이미 끈 문구가 문구 수를 채워 새 문구 시험도 멈췄음 (12-28)
                             text_ads.append({"adId": a["nccAdId"], "campaign": camp_name[c["nccCampaignId"]],
-                                             "adgroup": gname, "adgroupId": g["nccAdgroupId"], "rsa": is_rsa(a), **text_of(a)})
+                                             "adgroup": gname, "adgroupId": g["nccAdgroupId"], "rsa": is_rsa(a), "regTm": str(a.get("regTm") or ""), **text_of(a)})
                 except NaverAdsError:
                     ads_failed = True
             kws = [k for k in api.keywords(cid, g["nccAdgroupId"]) if _active(k)] if keyword_type else []
