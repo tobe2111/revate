@@ -1432,6 +1432,10 @@ def soft_history(api, cid, items, since: dt.date, conv, diagnostics: list[str]) 
         if v:
             it.extra["histClk"] = to_num(v.get("clkCnt"))
             it.extra["histSales"] = to_num(v.get("convAmt")) * scale
+            # 이번 기간엔 없지만 앞 4주에 팔림: 자동 운영이 시험 키워드를 '한 번도 안 팔렸다'며 끄지 않게 홈페이지에 알림
+            # 12-29: 등록 초기에 팔린 키워드도 그 판매가 기간 밖으로 밀려나는 날 꺼졌음 (이어 돌리기 시험에서 발견)
+            if it.sales <= 0 and it.conv <= 0 and (it.extra["histSales"] > 0 or (to_num(v.get("ccnt")) > 0 and (conv is None or conv.basis == "all"))):
+                it.extra["soldBefore"] = True
             it.extra["histRank"] = to_num(v.get("avgRnk"))
             it.extra["histCost"] = to_num(v.get("salesAmt"))
             it.extra["histImp"] = to_num(v.get("impCnt"))

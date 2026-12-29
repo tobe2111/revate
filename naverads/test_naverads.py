@@ -1162,6 +1162,18 @@ class InsightsTest(unittest.TestCase):
         self.assertEqual(self.rep["adCopy"][0]["suggestions"], [])     # AI 키 없음 → 제안 없음
         self.assertGreaterEqual(self.rep["adCopy"][0]["groupAds"], 2)      # 같은 그룹 문구 수 (자동 운영이 문구를 쌓지 않게)
 
+    def test_sale_before_the_window_is_reported(self):
+        """판정 기간엔 없고 바로 앞 4주에 팔린 키워드를 알림 (시험 키워드를 '한 번도 안 팔림'으로 끄지 않게)."""
+        from collect import soft_history
+        rows = {"a": {"clkCnt": 9, "convAmt": 30000, "ccnt": 1}, "b": {"clkCnt": 9}, "c": {"clkCnt": 9, "convAmt": 30000, "ccnt": 1}, "d": {"clkCnt": 9, "ccnt": 1}}
+        api = types.SimpleNamespace(stats=lambda cid, ids, a, b: rows)
+        mk = lambda: [Item(id=k, name=k, level="keyword", clk=20, cost=5000, **({"sales": 30000, "conv": 1} if k == "c" else {})) for k in "abcd"]
+        buy = types.SimpleNamespace(basis="purchase", window={"total": {"purchase": {"sales": 50}, "all": {"sales": 100}}})      # 'd' 는 장바구니 같은 다른 전환일 수 있음
+        for conv, want in ((None, "ad"), (buy, "a")):
+            items = mk()
+            soft_history(api, "1", items, dt.date(2026, 11, 1), conv, [])
+            self.assertEqual("".join(i.id for i in items if i.to_dict().get("soldBefore")), want)
+
     def test_blocked_groups_do_not_hold_copy_places(self):
         """노출이 큰 그룹들이 막혀 있어도(겨루는 중 · 문구 많음 · 자리 참) 뒤의 그룹이 새 문구 차례를 받음."""
         from insights import copy_targets
