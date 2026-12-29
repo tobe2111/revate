@@ -1867,6 +1867,13 @@ class OptimizeTest(unittest.TestCase):
         win = {k: {i: {"imp": n, "clk": c, "conv": 0, "sales": 0} for i, (n, c) in v.items()} for k, v in w.items()}
         self.assertLess(len(ab_tests(three, until, win)), 3)
 
+    def test_rehearsal_says_whether_ad_dates_were_read(self):
+        from insights import ad_profile
+        from rehearsal import reg_read
+        ads = [{"adgroupId": "g", "imp": 10, "clk": 1, "regTm": r} for r in ("2026-01-01T00:00:00Z", "")]
+        self.assertEqual([reg_read(ad_profile(x, 0, True)) for x in (ads, ads[:1], ads[1:])], ["일부", "모두", "없음"])
+        self.assertEqual((reg_read(""), reg_read(None)), ("", ""))
+
     def test_ab_tests_rarely_kill_an_equal_ad(self):
         """똑같은 두 문구를 6주 동안 매일 판정: 예전 기준은 셋에 하나꼴로 하나를 껐음."""
         import random
