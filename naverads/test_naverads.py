@@ -3484,6 +3484,29 @@ class PublicHolidayTest(unittest.TestCase):
         self.assertIn("신정", find_alerts(always, has_conversion=False)[0]["detail"])
         self.assertEqual([a["type"] for a in find_alerts(self.days(mon, [50] * 11 + [0, 0, 0]), has_conversion=False)], ["stopped"])
 
+    def test_always_on_shop_stopped_through_seollal(self):
+        d = self.days(dt.date(2027, 1, 11), [50] * 26 + [0] * 4)          # 2/6 ~ 2/9 내내 0원, 늘 켜던 가게
+        for n in (3, 4):
+            a = find_alerts(d[:26 + n], has_conversion=False)
+            self.assertEqual([x["type"] for x in a], ["stopped"], n)
+            self.assertIn("공휴일(설날)이 있었습니다", a[0]["detail"])
+        from alerts import rest_note
+        self.assertIsNone(rest_note(d))
+
+    def test_rest_note_and_summary(self):
+        from alerts import rest_note, holiday_hint
+        from analyze import now_lines
+        wk, mon = [50] * 5 + [0, 0], dt.date(2026, 12, 21)
+        d = self.days(mon, wk + [50] * 4 + [0, 0, 0])
+        self.assertEqual(rest_note(d), {"days": 3, "why": "공휴일(신정)과 늘 쉬던 요일"})
+        self.assertIsNone(rest_note(d[:-1])); self.assertIsNone(rest_note(self.days(mon, wk + [50] * 4 + [0] * 4)))
+        self.assertIn("신정)과 늘 쉬던 요일이라 지금은 광고가 3일째 쉬는 중", now_lines([], None, ["x"], 0, rest_note(d))[0])
+        s = self.days(dt.date(2027, 1, 27), [50] * 14)                    # 2/3 ~ 2/9: 설날(월) · 대체공휴일(화)
+        self.assertEqual(holiday_hint(s), "설날"); self.assertEqual(holiday_hint(s[:7]), "")
+        w = {"this": {"cost": 60, "clk": 60}, "prev": {"cost": 100, "clk": 100}}
+        self.assertIn("공휴일(설날)이 끼어", " ".join(now_lines([], w, ["x"], 0, None, "설날")))
+        self.assertNotIn("공휴일", " ".join(now_lines([], {**w, "this": w["prev"]}, ["x"], 0, None, "설날")))
+
     def test_not_a_weekday_habit(self):
         from setup_plan import off_weekdays
         d = self.days(dt.date(2026, 12, 21), [50] * 4 + [0, 0, 0] + [50] * 4 + [0, 0, 0])      # 금요일이 두 번 다 공휴일
