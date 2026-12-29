@@ -127,6 +127,10 @@ class Dashboard:
         """홈페이지에서 승인해 메타에 반영한 변경(되돌린 것 빼고, 최근 30일). 효과 재기에 씀."""
         return (self.call("GET", f"/ads/api/meta/actions/{acct_id.removeprefix('act_')}") or {}).get("actions", [])
 
+    def put_idle(self, acct_id: str) -> dict:
+        """최근 28일 광고가 없는 계정: 분석이 안 된 것이 아니라 쉬는 중이라고 알림."""
+        return self.call("PUT", f"/ads/api/meta/reports/{acct_id.removeprefix('act_')}/idle", {}) or {}
+
     def put_monthly(self, acct_id: str, ym: str, m: dict) -> dict:
         return self.call("PUT", f"/ads/api/meta/reports/{acct_id.removeprefix('act_')}/monthly/{ym}", m) or {}
 
@@ -197,7 +201,7 @@ def send_found(api, dash) -> None:
     """토큰으로 볼 수 있는 계정 목록을 홈페이지에 (읽기만). 실패해도 분석은 그대로."""
     try:
         rows = [{"id": str(a.get("id", "")).removeprefix("act_"), "name": a.get("name", ""), "status": a.get("account_status") or 0,
-                 "currency": a.get("currency", "")} for a in api.ad_accounts()][:100]
+                 "currency": a.get("currency", ""), **({"active": a["active"]} if "active" in a else {})} for a in api.ad_accounts()][:100]
         dash.put_found(rows)
         summary(f"ℹ️ 토큰으로 볼 수 있는 광고 계정 {len(rows)}곳을 홈페이지에 알렸습니다")
     except MetaAdsError as e:
@@ -251,6 +255,10 @@ def cmd_sync(args) -> int:
             rep, info = fetch_report(api, acct, aa)
             if rep is None:
                 summary("ℹ️ 최근 28일 성과가 없는 계정 1곳은 건너뜁니다" + ("" if CI else f" (act_{acct})"))
+                try:
+                    dash.put_idle(acct)
+                except Exception as e:     # noqa: BLE001  표시를 못 남겨도 다른 계정 분석은 그대로
+                    summary(f"⚠️ 쉬는 계정 표시를 홈페이지에 남기지 못했습니다 ({type(e).__name__})")
                 continue
             rep["plan"] = make_plan(api, rep, info, aa)
             add_effects(api, dash, acct, rep, aa)

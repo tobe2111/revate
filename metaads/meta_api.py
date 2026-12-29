@@ -162,7 +162,18 @@ class MetaAds:
         return self.get("me", {"fields": "id,name"})
 
     def ad_accounts(self) -> list[dict]:
-        return list(self.pages("me/adaccounts", {"fields": "id,name,account_status,currency", "limit": 200}))
+        """최근 28일에 광고비를 썼는지(active)도 함께. 성과를 못 읽는 계정이 섞이면 목록만 받음."""
+        base = "id,name,account_status,currency"
+        try:
+            rows = list(self.pages("me/adaccounts", {"fields": base + ",insights.date_preset(last_28d){spend}", "limit": 100}))
+        except MetaAdsError as e:
+            if e.code in TOKEN_CODES:
+                raise
+            return list(self.pages("me/adaccounts", {"fields": base, "limit": 200}))
+        for r in rows:
+            got = (r.pop("insights", None) or {}).get("data") or []
+            r["active"] = any(float(x.get("spend") or 0) > 0 for x in got)
+        return rows
 
     def account(self, account_id: str) -> dict:
         return self.get(account_path(account_id),
