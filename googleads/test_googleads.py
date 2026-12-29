@@ -909,3 +909,105 @@ class CopyTest(unittest.TestCase):
              "responsiveSearchAd": {"headlines": [{"text": "제목A"}], "descriptions": [{"text": "설명A"}]}}}, "metrics": {}}
         a = gapi.normalize_ad(r)
         self.assertEqual((a["headlines"], a["descriptions"], a["finalUrl"], a["rsa"]), (["제목A"], ["설명A"], "https://ex.com/a", True))
+
+
+class MonthTest(unittest.TestCase):
+    """월간 보고서: 지어낸 자료로."""
+
+    def setUp(self):
+        import month_google
+        self.mg = month_google
+        self.now = gdemo.generate(until=dt.date(2026, 12, 31), days=31)
+        self.old = gdemo.generate(until=dt.date(2026, 11, 30), days=30, seed=5)
+        self.plan = [{"id": "margin", "title": "마진율 알려 주기"},
+                     {"id": "tag", "title": "태그 달기", "why": "왜", "how": "코드를 붙입니다. 붙인 뒤 '구매 추적 점검표'에서 확인합니다."}]
+
+    def make(self, now=None, old=None, **kw):
+        s = Settings.from_dict({"margin": 35, "marginConfirmed": True, **kw})
+        return self.mg.build("2026-12", now or self.now, self.old if old is None else old, s, daily=self.now["daily"], plan=self.plan)
+
+    def test_due(self):
+        d = dt.date
+        self.assertEqual(self.mg.due(d(2027, 1, 1), ""), "2026-12")
+        self.assertEqual(self.mg.due(d(2027, 1, 8), "2026-12"), "2026-12")
+        self.assertIsNone(self.mg.due(d(2027, 1, 9), "2026-12"))
+        self.assertEqual(self.mg.due(d(2027, 1, 20), "2026-11"), "2026-12")
+
+    def test_numbers_are_google_raw(self):
+        m = self.make()
+        self.assertEqual((m["month"], m["period"]["days"], m["prevMonth"]["month"], m["prevMonth"]["days"]), ("2026-12", 31, "2026-11", 30))
+        buy = self.now["purchase"]["campaign"].values()
+        self.assertEqual(m["totals"]["sales"], round(sum(x["sales"] for x in buy)))
+        self.assertGreater(m["totals"]["other"], 0)
+        self.assertEqual(m["basis"], "purchase")
+        self.assertTrue(m["good"] and m["weak"] and m["words"])
+        self.assertEqual([x["title"] for x in m["next"]], ["태그 달기"])
+        self.assertNotIn("점검표", m["next"][0]["how"])
+        self.assertNotIn("35", json.dumps(m["settings"]))
+
+    def test_no_profit_until_margin_known(self):
+        m = self.make(marginConfirmed=False)
+        self.assertNotIn("profit", m["totals"])
+        self.assertNotIn("profit", m["prevMonth"])
+        self.assertEqual(m["weak"], [])
+        self.assertNotRegex(" ".join(m["summary"]), "남았습니다|손해")
+
+    def test_no_purchase_month_never_claims_profit(self):
+        """구매가 0건이라 '전환 전체'로 물러난 달: 문의 금액을 매출로 보고 이익을 말하지 않고, 전달 구매와도 견주지 않음."""
+        m = self.make(now={**self.now, "purchase": {"campaign": {}, "keyword": {}, "term": {}}})
+        self.assertEqual(m["basis"], "all")
+        self.assertNotIn("profit", m["totals"])
+        self.assertNotIn("sales", m["prevMonth"])
+        self.assertIsNone(m["cause"])
+
+    def test_nothing_spent_and_first_month(self):
+        self.assertIsNone(self.make(now={**self.now, "campaigns": [{**c, "cost": 0} for c in self.now["campaigns"]]}))
+        m = self.mg.build("2026-12", self.now, None, Settings.from_dict({"margin": 35}))
+        self.assertIsNone(m["prevMonth"])
+        self.assertNotIn("지난달", " ".join(m["summary"]))
+
+    def test_cause(self):
+        c = self.mg.cause
+        base = {"cost": 100000, "clk": 1000, "conv": 50}
+        self.assertEqual(c({**base, "cost": 150000}, base, "구매")["main"], "cpc")
+        r = c({**base, "conv": 30}, base, "구매")
+        self.assertEqual((r["main"], r["worse"]), ("rate", True))
+        self.assertIn("줄었습니다", r["why"])
+        self.assertFalse(c({**base, "conv": 90}, base, "구매")["worse"])
+        self.assertIsNone(c({**base, "conv": 5}, base, "구매"))
+        self.assertIsNone(c({**base, "conv": 51}, base, "구매"))
+
+    def test_sync_is_soft(self):
+        from unittest import mock
+        run = _load("g_run_month", "run.py")
+        dash, s, day = mock.Mock(), Settings.from_dict({"margin": 35}), dt.date(2027, 1, 1)
+        dash.put_monthly.return_value = {"ok": True}
+
+        class Api:
+            def __init__(self, g, o):
+                self.g, self.o = g, o
+
+            def campaigns(self, cid, a, b):
+                return (self.g if a == "2026-12-01" else self.o)["campaigns"]
+
+            def keywords(self, *a):
+                raise RuntimeError("못 읽음")
+
+            def search_terms(self, *a):
+                return self.g["terms"]
+
+            def daily(self, *a):
+                return self.g["daily"]
+
+            def purchase_values(self, cid, a, b, lvl):
+                return (self.g if a == "2026-12-01" else self.o)["purchase"][lvl]
+        api = Api(self.now, self.old)
+        self.assertTrue(run.add_monthly(api, dash, "1", {"month": ""}, s, {}, day))
+        self.assertEqual(dash.put_monthly.call_args[0][:2], ("1", "2026-12"))
+        dash.put_monthly.reset_mock()
+        self.assertFalse(run.add_monthly(api, dash, "1", {}, s, {}, day))                         # 홈페이지가 아직 받지 못하는 판
+        self.assertFalse(run.add_monthly(api, dash, "1", {"month": "2026-12"}, s, {}, dt.date(2027, 1, 9)))
+        api.purchase_values = mock.Mock(side_effect=RuntimeError("x"))
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertFalse(run.add_monthly(api, dash, "1", {"month": ""}, s, {}, day))          # 구매를 못 읽으면 만들지 않음
+        dash.put_monthly.assert_not_called()
