@@ -6,6 +6,7 @@
   3. 소재 등급   같은 사람을 두고 겨룬 다른 광고와 견준 품질 · 반응 · 전환 등급 (노출 500 이상만 나옴)
   4. 자리 · 사람 노출 위치, 나이 · 성별마다 어디서 팔렸는지
   5. 소재 수     광고비가 도는 세트에 소재가 하나뿐인지
+  6. 목표        구매(신청)가 필요한데 '클릭'을 목표로 돌고 있는지
 
 지키는 것
   - 숫자가 적으면 말하지 않음 (우연을 원인이라고 부르지 않게).
@@ -122,6 +123,29 @@ def learning_todo(rows: list[dict]) -> dict | None:
            "타깃을 넓히거나, 구매보다 자주 일어나는 행동(장바구니 담기 등)을 목표로 잡는 방법이 있습니다. 지금 이익이 나고 있다면 그대로 두어도 됩니다.")
     return {"type": "learning", "title": f"결과가 모자라 학습이 끝나지 않는 광고세트 {len(lim)}개",
             "why": f"메타는 광고세트마다 일주일에 약 {LEARN_WEEKLY}건의 결과가 있어야 누구에게 보여 줄지 안정됩니다: {names}.{need}", "how": how}
+
+
+CLICK_GOALS = {"LINK_CLICKS": "링크 클릭", "LANDING_PAGE_VIEWS": "페이지 방문"}
+GOAL_SHARE = 0.2
+
+
+def goal_todo(rep: dict, states: list[dict], kind: str) -> dict | None:
+    """사는 사람을 찾아야 하는데 '누르는 사람'을 찾으라고 시킨 광고세트. 구매(신청)가 실제로 잡히는 계정에서만 말함."""
+    if not (rep["totals"].get("sales") if kind == "sale" else rep.get("leads")):
+        return None
+    sets = {a["id"]: a for a in rep.get("adsets") or []}
+    total = sum(a["cost"] for a in sets.values()) or 1
+    bad = [(sets[str(s.get("id"))], CLICK_GOALS[s["optimization_goal"]]) for s in states
+           if s.get("optimization_goal") in CLICK_GOALS and s.get("effective_status") == "ACTIVE" and str(s.get("id")) in sets
+           and sets[str(s.get("id"))].get("verdict") not in ("증액", "유지")]
+    cost = sum(a["cost"] for a, _ in bad)
+    if cost / total < GOAL_SHARE:
+        return None
+    word, subj, to = ("구매", "구매가", "구매로는") if kind == "sale" else ("신청", "신청이", "신청으로는")
+    return {"type": "goal", "title": f"{subj} 아니라 클릭을 목표로 도는 광고세트 {len(bad)}개",
+            "why": f"광고비의 {cost / total * 100:.0f}%가 여기에 쓰였습니다: " + ", ".join(f"{a['name']} ({g})" for a, g in bad[:4])
+                   + f". 메타는 시킨 대로 잘 누르는 사람을 찾기 때문에 클릭은 싸도 {to} 잘 이어지지 않습니다.",
+            "how": f"같은 소재로 목표가 '{word}'인 광고세트를 새로 만들어 작은 예산으로 나란히 돌려 보고, {word} 1건 비용이 싼 쪽을 남기세요. 돌고 있는 세트의 목표를 바로 바꾸면 학습이 처음부터 다시 시작됩니다."}
 
 
 RANK_KEYS = (("conversion", "conversion_rate_ranking"), ("engagement", "engagement_rate_ranking"), ("quality", "quality_ranking"))
@@ -241,7 +265,7 @@ def diagnose(rep: dict, recent: list[dict], prior: list[dict], *, states=(), ran
     learn, qual = learning(rep, list(states), rep["period"]["days"]), quality(rep, list(ranks))
     pl = segments(segment_rows(list(place), rep, kind), kind, basis, f, place_label)
     pe = segments(segment_rows(list(people), rep, kind), kind, basis, f, people_label)
-    todo = [x for x in (cause_text(c) if c and c.get("worse") else None, quality_todo(qual), learning_todo(learn), solo_todo(rep, recent)) if x]
+    todo = [x for x in (goal_todo(rep, list(states), kind), cause_text(c) if c and c.get("worse") else None, quality_todo(qual), learning_todo(learn), solo_todo(rep, recent)) if x]
     good = cause_text(c) if c and c.get("changed") and not c.get("worse") else None
     return {"kind": kind, "cause": c, "good": good, "todo": todo, "learning": learn, "quality": qual,
             "place": pl, "people": pe, "placeNote": segment_note(pl), "peopleNote": segment_note(pe)}

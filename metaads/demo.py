@@ -109,6 +109,14 @@ def generate(until: dt.date | None = None, days: int = 28, seed: int = 7) -> tup
 PAGES = [{"id": "page_demo", "name": "연습용 가상 쇼핑몰", "followers": 12840, "managed": True}]
 
 
+# 새 소재 문구 예시 (가상, copy_ideas.make 모양)
+IDEAS = {"why": "지금 소재가 지쳐 바꿀 때가 됐습니다.", "from": ["영상_착용샷_15초"], "ideas": [
+    {"angle": "입는 장면", "headline": "출근도 주말도 이 셔츠 하나로", "body": "구김이 적은 셔츠라 가방에 넣었다 꺼내도 그대로 입습니다. 사이즈표를 보고 내 사이즈를 확인해 보세요.",
+     "scene": "첫 3초: 가방에서 셔츠를 꺼내 한 번 털어 입는 모습. 이어서 사무실과 카페에서 입은 모습."},
+    {"angle": "고르는 걱정", "headline": "사이즈 고르기 어려우셨죠", "body": "키와 평소 사이즈별로 입은 모습을 한 장에 모았습니다. 나와 비슷한 사람의 사진을 보고 골라 보세요.",
+     "scene": "키가 다른 두세 사람이 같은 셔츠를 입고 나란히 선 사진."}]}
+
+
 def expert(daily: list[dict]) -> dict:
     """전문가 진단용 가상 자료: 학습 상태 · 소재 등급 · 노출 위치 · 나이 성별 (diagnose.diagnose 의 인자 모양)."""
     camps: dict[str, dict] = {}

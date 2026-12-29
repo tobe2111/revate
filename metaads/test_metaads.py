@@ -36,7 +36,9 @@ from analyze import Item                                       # noqa: E402
 from meta_api import MetaAds, MetaAdsError, normalize, split_windows   # noqa: E402
 from report import build_html, payload, rule_comment          # noqa: E402
 import apply as applier                                        # noqa: E402
+import copy_ideas as ci                                        # noqa: E402
 import diagnose as dg                                          # noqa: E402
+import restart as rs                                           # noqa: E402
 import month_report as mr                                      # noqa: E402
 import datetime as dt                                          # noqa: E402
 
@@ -539,7 +541,7 @@ class MarginUnknown(unittest.TestCase):
             def put_found(self, rows):
                 pass
 
-            def put_idle(self, acct):
+            def put_idle(self, acct, start=None):
                 idle.append(acct)
                 if acct == "1234567":
                     raise RuntimeError("옛 홈페이지")
@@ -562,6 +564,69 @@ class MarginUnknown(unittest.TestCase):
             self.assertEqual(api.ad_accounts(), [{"id": "act_1"}], "성과를 못 읽으면 목록만")
         with mock.patch.object(api, "pages", side_effect=MetaAdsError("x", 190)), self.assertRaises(MetaAdsError):
             api.ad_accounts()
+
+
+class BetterResultsTest(unittest.TestCase):
+    """새 소재 문구 · 다시 시작 계획 · 목표 점검."""
+
+    def test_goal(self):
+        rep = {"totals": {"sales": 100}, "adsets": [{"id": "1", "name": "가", "cost": 300, "verdict": "감액"}, {"id": "2", "name": "나", "cost": 700, "verdict": "유지"}]}
+        st = lambda i, g: {"id": i, "effective_status": "ACTIVE", "optimization_goal": g}      # noqa: E731
+        got = dg.goal_todo(rep, [st("1", "LINK_CLICKS"), st("2", "OFFSITE_CONVERSIONS")], "sale")
+        self.assertIn("30%", got["why"])
+        self.assertIn("구매가 아니라", got["title"])
+        self.assertIsNone(dg.goal_todo(rep, [st("2", "LINK_CLICKS")], "sale"), "잘되는 세트는 건드리지 않음")
+        self.assertIsNone(dg.goal_todo({**rep, "totals": {"sales": 0}}, [st("1", "LINK_CLICKS")], "sale"), "구매가 안 잡히면 말하지 않음")
+        self.assertIn("신청으로는", dg.goal_todo({**rep, "leads": {"count": 3}}, [st("1", "LINK_CLICKS")], "lead")["why"])
+
+    def test_ideas_only_use_facts(self):
+        good = [{"title": "구김 적은 셔츠", "body": "39,000원 셔츠. 사이즈표를 확인하세요."}]
+        idea = lambda h, b: {"angle": "장면", "headline": h, "body": b, "scene": "셔츠를 턴다"}      # noqa: E731
+        ask = lambda *a: {"ideas": [idea("출근 셔츠", "39,000원 셔츠입니다."), idea("50% 할인 셔츠", "지금 사세요."), idea("셔츠", "무료 배송입니다."), idea("가" * 41, "셔츠")]}      # noqa: E731
+        with contextlib_redirect():
+            self.assertEqual([x["headline"] for x in ci.write(good, [], ask)], ["출근 셔츠"])
+        self.assertEqual(ci.write([], [], ask), [])
+
+    def test_ideas_flow(self):
+        rep = {"ads": [{"id": "1", "name": "가", "cost": 9, "verdict": "증액", "conv": 9}, {"id": "2", "name": "나", "cost": 9, "verdict": "유지", "conv": 20},
+                       {"id": "3", "name": "다", "cost": 9, "verdict": "중단 검토"}], "fatigue": [{"name": "나"}]}
+        good, bad, why = ci.pick(rep)
+        self.assertEqual(([a["id"] for a in good], [a["id"] for a in bad]), (["2", "1"], ["3"]))
+        self.assertIn("지쳐", why)
+        api = mock.Mock()
+        api.pages.return_value = iter([{"id": "2", "creative": {"object_story_spec": {"link_data": {"name": "셔츠", "message": "편한 셔츠"}}}},
+                                       {"id": "1", "creative": {"asset_feed_spec": {"titles": [{"text": "바지"}], "bodies": [{"text": "편한 바지"}]}}}])
+        ask = lambda *a: {"ideas": [{"angle": "a", "headline": "편한 셔츠", "body": "셔츠입니다.", "scene": "s"}]}      # noqa: E731
+        got = ci.make(api, "1", good, bad, why, ask=ask)
+        self.assertEqual((got["from"], len(got["ideas"])), (["나", "가"], 1))
+        now = dt.datetime.now(dt.timezone.utc)
+        self.assertEqual(ci.make(api, "1", good, bad, why, at=now.isoformat()), {"keep": True}, "일주일 안이면 다시 쓰지 않음")
+        self.assertFalse(ci.fresh((now - dt.timedelta(days=8)).isoformat()))
+        rep2 = {}
+        with mock.patch.object(run.copy_ideas, "pick", side_effect=ValueError), contextlib_redirect():
+            run.add_ideas(api, "1", rep2)
+        self.assertEqual(rep2["ideas"], {"keep": True}, "실패해도 지난 제안은 남김")
+
+    def test_restart_plan(self):
+        now = dt.datetime(2026, 12, 20, tzinfo=dt.timezone.utc)
+        rows = [_row(ad="1", conv=10), _row(ad="2", conv=40), _row(ad="3", conv=2)]
+        px = [{"last_fired_time": "2026-12-19T10:00:00+0900"}]
+        p = rs.plan({"account_status": 1, "currency": "KRW"}, rows, px, now=now)
+        self.assertEqual([x["id"] for x in p["best"]], ["2", "1"], "적게 팔린 소재는 빼고 싼 순서")
+        self.assertTrue(all(c["ok"] for c in p["checks"]))
+        self.assertAlmostEqual(p["budget"]["perDay"], p["budget"]["cpr"] * 50 / 7, delta=600)
+        bad = rs.plan({"account_status": 3}, [], [], now=now)
+        self.assertEqual(([c["ok"] for c in bad["checks"]], bad["best"], bad["budget"]), ([False, False], [], None))
+        self.assertIn("요즘", rs.checks({"account_status": 1}, [{"last_fired_time": "2026-10-01T10:00:00+0900"}], "sale", now)[1]["title"])
+        self.assertEqual(len(rs.checks({"account_status": 1}, None, "sale", now)), 1, "못 읽은 것은 없다고 하지 않음")
+        api = mock.Mock()
+        api.window_ad_rows.return_value, api.pixels.side_effect, api.pages.return_value = rows, MetaAdsError("x", 200), iter([])
+        with contextlib_redirect():
+            got = run.restart_plan(api, "1", {"account_status": 1}, {}, _parse(["sync"]))
+            self.assertEqual((len(got["best"]), got["ideas"]), (2, None))
+            self.assertIsNone(run.restart_plan(api, "1", {}, {"startAt": got["at"]}, _parse(["sync"])))
+            api.window_ad_rows.side_effect = MetaAdsError("x", 17)
+            self.assertIsNone(run.restart_plan(api, "1", {}, {}, _parse(["sync"])))
 
 
 class RestDayTest(unittest.TestCase):
