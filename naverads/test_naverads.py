@@ -3421,7 +3421,7 @@ class BrandKeywordTest(unittest.TestCase):
         self.assertNotIn("apply", row(rep))
         got = row({**rep, "brandKeyword": {"term": "가나래빗", "adgroupId": "grp-2", "monthly": 40}})
         self.assertEqual(got["apply"], [{"op": "add_keyword", "id": "pos:grp-2|가나래빗", "label": "'가나래빗' 등록"}])
-        self.assertIn("약 40번", got["why"]); self.assertNotIn("흔한 말", got["why"])
+        self.assertIn("'가나래빗'은 네이버에서 한 달에 약 40번", got["why"]); self.assertNotIn("흔한 말", got["why"])
         self.assertIn("흔한 말", row({**rep, "brandKeyword": {"term": "내일", "adgroupId": "grp-2", "monthly": 90000}})["why"])
 
 
@@ -3451,7 +3451,7 @@ class MergeSameTest(unittest.TestCase):
         setup = {"items": [{"area": "브랜드 키워드", "status": "todo", "title": "업체명 키워드가 등록돼 있지 않음", "action": "하세요", "impact": 2}]}
         p = self.plan(expansion=self.ex(100_000, 0), positiveKeywords=self.POS, setupPlan=setup)
         self.assertEqual(len(p), 1); w = p[0]["why"]
-        self.assertIn("바다동빵집", w); self.assertIn("'가나카페'은(는) 우리 이름", w)
+        self.assertIn("바다동빵집", w); self.assertIn("'가나카페'는 우리 이름", w)
         p = self.plan(expansion=self.ex(100_000, 500), positiveKeywords=self.POS, negativeKeywords=[{"term": "바다동빵집", "cost": 500, "clk": 3, "kind": "ai"}])
         self.assertNotIn("바다동빵집", next(o["why"] for o in p if o["id"].startswith("add:")))      # 막을 말을 등록하라고 하지 않음
         p = self.plan(positiveKeywords=self.POS[1:], setupPlan=setup)
