@@ -36,6 +36,8 @@ from analyze import Item                                       # noqa: E402
 from meta_api import MetaAds, MetaAdsError, normalize, split_windows   # noqa: E402
 from report import build_html, payload, rule_comment          # noqa: E402
 import apply as applier                                        # noqa: E402
+import diagnose as dg                                          # noqa: E402
+import month_report as mr                                      # noqa: E402
 import datetime as dt                                          # noqa: E402
 
 
@@ -550,6 +552,133 @@ class TokenFallbackTest(unittest.TestCase):
         self.assertEqual(self.pick(190, {"META_ACCESS_TOKEN": "new"}), "new")
         self.assertEqual(self.pick(190, {}), "old")
         self.assertEqual(self.pick(17, {"META_ACCESS_TOKEN": "new"}), "old")      # 호출 한도는 만료가 아님
+
+
+def _row(ad="1", spend=100000, imp=100000, clk=1000, conv=20, lead=0, obj="OUTCOME_SALES", adset="s1", camp="c1", **kw):
+    return {"date": "2026-11-01", "campaign_id": camp, "campaign": camp, "adset_id": adset, "adset": adset, "ad_id": ad, "ad": "소재" + ad, "objective": obj,
+            "spend": spend, "imp": imp, "reach": imp, "freq": 1.0, "link_clk": clk, "conv_click": conv, "conv_view": 0, "value_click": conv * 50000,
+            "value_view": 0, "lead_click": lead, "lead_view": 0, **kw}
+
+
+class DiagnoseTest(unittest.TestCase):
+    """왜 그런지: 숫자가 충분할 때만, 움직인 것 하나를 짚음."""
+
+    def test_each_cause(self):
+        base = [_row()]
+        for now, main in (([_row(imp=60000, clk=600, conv=12)], "cpm"), ([_row(clk=500, conv=10)], "ctr"), ([_row(conv=11)], "cvr")):
+            c = dg.cause(now, base)
+            self.assertEqual((c["main"], c["worse"]), (main, True))
+        self.assertAlmostEqual(dg.cause([_row(conv=10)], base)["change"], 1.0)
+        good = dg.cause([_row(conv=40)], base)
+        self.assertFalse(good["worse"])
+        self.assertIn("50% 내렸습니다 (5,500원 → 2,750원)", dg.cause_text(good)["title"])       # 부가세 포함
+
+    def test_small_or_flat_says_nothing(self):
+        self.assertIsNone(dg.cause([_row(conv=9)], [_row()]))
+        self.assertIsNone(dg.cause([], [_row()]))
+        self.assertIsNone(dg.cause_text(dg.cause([_row(conv=19)], [_row()])))
+
+    def test_mixed_objectives_are_kept_apart(self):
+        rows = [_row(), _row(ad="2", conv=0, obj="OUTCOME_AWARENESS", spend=9e6), _row(ad="3", conv=0, lead=30, obj="OUTCOME_LEADS", camp="c2")]
+        rep = analyze(rows, [], [], Settings(margin=40))
+        self.assertEqual([r["ad_id"] for r in dg.rows_of(rows, rep, "sale")], ["1"])
+        self.assertEqual([r["ad_id"] for r in dg.rows_of(rows, rep, "lead")], ["3"])
+        place = [{**r, "publisher_platform": "instagram", "platform_position": "feed"} for r in rows]
+        self.assertEqual([r["ad_id"] for r in dg.segment_rows(place, rep, "sale")], ["1"])
+        self.assertEqual([r["ad_id"] for r in dg.segment_rows(place, rep, "lead")], ["3"])
+
+    def test_learning_quality_solo(self):
+        rows = [_row(ad="1", adset="s1"), _row(ad="2", adset="s2"), _row(ad="3", adset="s3")]
+        rep = analyze(rows, [], [], Settings(margin=40))
+        states = [{"id": "s1", "effective_status": "ACTIVE", "learning_stage_info": {"status": "FAIL"}},
+                  {"id": "s2", "effective_status": "ACTIVE", "learning_stage_info": {"status": "FAIL"}},
+                  {"id": "s3", "effective_status": "PAUSED", "learning_stage_info": {"status": "FAIL"}}]
+        ranks = [{"ad_id": "1", "impressions": "400", "quality_ranking": "BELOW_AVERAGE_10"},
+                 {"ad_id": "2", "impressions": "9000", "quality_ranking": "BELOW_AVERAGE_35", "conversion_rate_ranking": "UNKNOWN"}]
+        d = dg.diagnose(rep, rows, rows, states=states, ranks=ranks)
+        kinds = {x["type"]: x for x in d["todo"]}
+        self.assertIn("2개", kinds["learning"]["title"])
+        self.assertIn("합치면", kinds["learning"]["how"])
+        rep["adsets"][0]["verdict"] = "중단 검토"
+        self.assertNotIn(rep["adsets"][0]["id"], [x["id"] for x in dg.learning(rep, states, 28)], "손해 나는 세트는 결과를 더 모으라고 하지 않음")
+        self.assertEqual([x["id"] for x in d["quality"]], ["2"], "노출 500 미만은 등급을 믿지 않음")
+        self.assertIn("3개", kinds["solo"]["title"])
+        self.assertNotIn("cause", kinds)
+
+    def test_tracking_suspect_hides_cause(self):
+        rows, old = [_row(conv=10)], [_row(conv=40)]
+        rep = analyze(rows, [], [], Settings(margin=40))
+        self.assertTrue(dg.diagnose(rep, rows, old)["cause"]["worse"])
+        rep["tracking"] = {"suspect": True}
+        self.assertIsNone(dg.diagnose(rep, rows, old)["cause"])
+
+    def test_one_failed_read_keeps_report(self):
+        rows = [_row()]
+        rep = analyze(rows, [], [], Settings(margin=40))
+        api = mock.Mock()
+        api.adset_states.side_effect = MetaAdsError("x", 200)
+        api.ad_rankings.return_value = []
+        api.segment_rows.side_effect = lambda a, s, u, b: [{**_row(), "publisher_platform": "instagram", "platform_position": "instagram_reels", "age": "25-34", "gender": "female"}]
+        with contextlib_redirect():
+            run.add_diagnosis(api, "1", rep, rows, rows, run.periods(dt.date(2026, 12, 13)), _parse(["sync"]))
+        self.assertEqual(rep["diagnosis"]["place"][0]["name"], "인스타그램 릴스")
+        self.assertEqual(rep["diagnosis"]["people"][0]["name"], "여성 25-34세")
+        self.assertIn("100%", rep["diagnosis"]["placeNote"])
+        self.assertIn("전문가진단", payload(rep))
+
+    def test_learning_set_budget_untouched(self):
+        rep = {"adsets": [{"id": "1", "name": "a", "verdict": "증액", "realRoas": 5}, {"id": "2", "name": "b", "verdict": "중단 검토", "realRoas": 0}], "ads": []}
+        live = {i: {"id": i, "status": "ACTIVE", "effective_status": "ACTIVE", "daily_budget": "10000", "learning_stage_info": {"status": "LEARNING"}} for i in "12"}
+        plan = {x["id"]: x for x in applier.build_plan(rep, live)}
+        self.assertIn("학습 중", plan["1"]["skip"])
+        self.assertIsNone(plan["2"]["skip"], "계속 손해인 세트를 끄는 것은 그대로")
+
+
+class MonthTest(unittest.TestCase):
+    def test_due(self):
+        d = dt.date
+        self.assertEqual(mr.due(d(2026, 12, 20), ""), "2026-11")
+        self.assertIsNone(mr.due(d(2026, 12, 20), "2026-11"))
+        self.assertEqual(mr.due(d(2026, 12, 8), "2026-11"), "2026-11", "숫자가 굳기 전에는 다시")
+        self.assertEqual(mr.due(d(2027, 1, 9), "2026-11"), "2026-12")
+        self.assertEqual(mr.span("2028-02")[1].day, 29)
+
+    def build(self, known=True):
+        s = Settings(margin=40)
+        s.margin_confirmed = known
+        now = [_row(ad="1", conv=20), _row(ad="2", conv=1, adset="s2")]
+        return mr.build("2026-11", now, now, [_row(ad="1", conv=50)], s, todo=[{"type": "solo", "title": "t", "why": "w", "how": "h"}])
+
+    def test_build(self):
+        m = self.build()
+        self.assertEqual((m["month"], m["period"]["days"], m["prevMonth"]["month"], m["prevMonth"]["days"]), ("2026-11", 30, "2026-10", 31))
+        self.assertEqual(m["totals"]["conv"], 21)
+        self.assertEqual([x["name"] for x in m["good"]], ["소재1"])
+        self.assertEqual([x["name"] for x in m["weak"]], ["소재2"])
+        self.assertIn("지난달", m["cause"]["why"])
+        self.assertEqual([x["title"] for x in m["next"]], ["누른 뒤 화면부터 점검하기", "t"], "비용이 오른 원인이 맨 앞")
+        self.assertNotIn("margin", json.dumps(m["settings"]).replace("marginConfirmed", ""), "마진율은 광고주 자료에 싣지 않음")
+        self.assertIsNone(mr.build("2026-11", [], [], [], Settings()))
+
+    def test_unknown_margin_has_no_profit_anywhere(self):
+        m = self.build(False)
+        self.assertNotIn("profit", json.dumps({k: v for k, v in m.items() if k != "mode"}))
+        self.assertFalse(any("남았" in x or "손해" in x for x in m["summary"]))
+        self.assertEqual(m["weak"], [])
+
+    def test_sync_monthly_only_when_due_and_safe(self):
+        dash, api = mock.Mock(), mock.Mock()
+        dash.put_monthly.return_value = {"ok": True}
+        api.daily_ad_rows.return_value = [_row()]
+        api.window_ad_rows.return_value = [_row()]
+        api.segment_rows.side_effect = MetaAdsError("x", 200)
+        a, day = _parse(["sync"]), dt.date(2026, 12, 20)
+        with contextlib_redirect(), mock.patch("ai.ai_ready", return_value=False):
+            self.assertTrue(run.add_monthly(api, dash, "1", {}, {}, a, day))
+            self.assertEqual(dash.put_monthly.call_args[0][:2], ("1", "2026-11"))
+            self.assertFalse(run.add_monthly(api, dash, "1", {}, {"month": "2026-11"}, a, day))
+            api.daily_ad_rows.side_effect = MetaAdsError("x", 17)
+            self.assertFalse(run.add_monthly(api, dash, "1", {}, {}, a, day))
 
 
 class SyncTest(unittest.TestCase):

@@ -134,7 +134,8 @@ class MetaAds:
             for k in range(0, len(ids), 50):
                 flt = json.dumps([{"field": "id", "operator": "IN", "value": ids[k:k + 50]}])
                 for o in self.pages(f"{account_path(account_id)}/{edge}",
-                                    {"fields": fields, "filtering": flt, "limit": 200}):
+                                    {"fields": fields + (",learning_stage_info" if edge == "adsets" else ""),     # 학습 상태는 광고세트에만 있음
+                                     "filtering": flt, "limit": 200}):
                     out[o["id"]] = o
         return out
 
@@ -199,6 +200,27 @@ class MetaAds:
         raw = self._insights(account_id, {"time_range": json.dumps({"since": since, "until": until})})
         return [normalize(r) for r in raw]
 
+
+    # ───── 전문가 진단용 (읽기만) ─────
+    def adset_states(self, account_id: str) -> list[dict]:
+        """광고세트마다 학습 상태 (LEARNING 학습 중 · SUCCESS 끝남 · FAIL 결과가 모자람)."""
+        return list(self.pages(f"{account_path(account_id)}/adsets", {
+            "fields": "id,name,effective_status,optimization_goal,learning_stage_info", "limit": 200,
+            "effective_status": json.dumps(["ACTIVE"])}))
+
+    def ad_rankings(self, account_id: str, since: str, until: str) -> list[dict]:
+        """소재마다 품질 · 반응 · 전환 등급 (경쟁 광고와 견준 값). 노출이 적으면 UNKNOWN."""
+        return list(self.pages(f"{account_path(account_id)}/insights", {
+            "level": "ad", "fields": "ad_id,impressions,quality_ranking,engagement_rate_ranking,conversion_rate_ranking",
+            "time_range": json.dumps({"since": since, "until": until}), "limit": 500}))
+
+    def segment_rows(self, account_id: str, since: str, until: str, breakdowns: str) -> list[dict]:
+        """캠페인별로 노출 위치 또는 나이 · 성별로 나눈 합계. 묶음 통계라 개인 정보는 없음."""
+        keys = breakdowns.split(",")
+        raw = self._insights(account_id, {"level": "campaign", "breakdowns": breakdowns,
+                                          "fields": "campaign_id,campaign_name,objective,spend,impressions,inline_link_clicks,actions,action_values",
+                                          "time_range": json.dumps({"since": since, "until": until})})
+        return [{**normalize(r), **{k: r.get(k, "") for k in keys}} for r in raw]
 
     def object_window(self, obj_id: str, since: str, until: str, basis: str = "click") -> dict:
         """광고세트 · 소재 하나의 기간 합계 {cost, sales, clk} (적용 효과 재기용)."""
