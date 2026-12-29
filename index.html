@@ -1664,8 +1664,6 @@ function daily(force) {
         }
 
         // ----- 자동 인사말: 보내는(복사하는) 순간의 한국 시간 기준 -----
-        const SEASON_GREETING = ['따뜻한 겨울 보내세요.', '포근한 봄 보내세요.', '시원한 여름 보내세요.', '풍성한 가을 보내세요.'];
-
         // 음력 날짜로 설(1월 1일) · 추석(8월 15일)을 찾음 → 해마다 날짜를 고칠 필요 없음
         function lunarHoliday(date) {
             try {
@@ -1682,7 +1680,7 @@ function daily(force) {
                     if (k === '1/1') return '설';
                     if (k === '8/15') return '추석';
                 }
-            } catch (e) { /* 음력을 모르는 브라우저는 계절 인사로 */ }
+            } catch (e) { /* 음력을 모르는 브라우저는 시간대 인사로 */ }
             return '';
         }
 
@@ -1690,19 +1688,18 @@ function daily(force) {
             const kst = new Date(date.getTime() + 9 * 3600000);
             const h = kst.getUTCHours(), m = kst.getUTCMonth() + 1, d = kst.getUTCDate();
 
-            const time = h >= 5 && h < 11 ? '좋은 아침입니다!'
-                       : h >= 11 && h < 13 ? '점심 식사 맛있게 하세요!'
-                       : h >= 13 && h < 18 ? '좋은 오후입니다!'
-                       : h >= 18 && h < 22 ? '좋은 저녁입니다!'
-                       : '늦은 시간에 연락드려 죄송합니다.';
-
+            // 인사는 하나만: 명절 · 연말 · 새해면 그 인사, 평소에는 시간대 인사
             const holiday = lunarHoliday(date);
-            const season = holiday === '설' ? '즐거운 설 명절 보내세요.'
-                         : holiday === '추석' ? '즐거운 추석 명절 보내세요.'
-                         : m === 12 && d >= 20 ? '따뜻한 연말 보내세요.'
-                         : m === 1 && d <= 15 ? '새해 복 많이 받으세요.'
-                         : SEASON_GREETING[Math.floor(m % 12 / 3)];
-            return time + ' ' + season;
+            if (holiday === '설') return '즐거운 설 명절 보내세요!';
+            if (holiday === '추석') return '즐거운 추석 명절 보내세요!';
+            if (m === 12 && d >= 20) return '따뜻한 연말 보내고 계신가요?';
+            if (m === 1 && d <= 15) return '새해 복 많이 받으세요!';
+
+            return h >= 5 && h < 11 ? '좋은 아침입니다!'
+                 : h >= 11 && h < 13 ? '점심 식사 맛있게 하세요!'
+                 : h >= 13 && h < 18 ? '좋은 오후입니다!'
+                 : h >= 18 && h < 22 ? '좋은 저녁입니다!'
+                 : '늦은 시간에 연락드려 죄송합니다.';
         }
 
         // 이 달에 이 회사로 처음 보내는 안내인지. 같은 날 다시 복사하는 것은 처음으로 봄(복사만 하고 못 보낸 경우)
