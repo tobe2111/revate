@@ -1220,6 +1220,22 @@ class InsightsTest(unittest.TestCase):
         self.assertTrue(rep([], extra=3)["adCopy"][0]["slotsFull"])
         self.assertTrue(rep([], extra=1, tp="RSA_AD")["adCopy"][0]["slotsFull"])
 
+    def test_lost_headlines_reach_the_copy_writer(self):
+        """네이버에 꺼진 채 남은 문구 · 홈페이지가 알려 준 지운 문구가 AI 글쓰기까지 전달됨."""
+        from unittest import mock
+        import collect
+
+        class Api(FakeAPI):
+            def ads(self, cid, gid):
+                rows = [dict(a) for a in super().ads(cid, gid)]
+                return rows + [{**rows[0], "nccAdId": "nad-lost", "userLock": True, "ad": {**rows[0]["ad"], "headline": "꺼진 제목"}}] if gid == "grp-1" else rows
+        got = []
+        with mock.patch.object(collect, "suggest_ad_copy", lambda cands, winners=None: got.extend(cands) or {}):
+            build_report(Api(), {"id": "1", "name": "샵"}, Settings(margin=25, tried_copy={"grp-1": ["지운 제목"]}), dt.date(2026, 11, 30), use_ai=True, creative_ai=True)
+        c = next(x for x in got if x["adgroupId"] == "grp-1")
+        self.assertEqual(c["tried"], ["꺼진 제목", "지운 제목"])
+        self.assertIn(c["headline"], c["used"])
+
     def test_one_odd_cell_does_not_stop_the_whole_report(self):
         # 이름 칸이 비거나, 목록에 빈 줄이 섞이거나, 같은 줄이 두 번 와도 리포트는 나가고 숫자는 그대로
         from naver_api import tidy
@@ -1324,6 +1340,34 @@ class InsightsTest(unittest.TestCase):
             res = ai.suggest_ad_copy([{"adId": "nad-a2", "campaign": "c", "adgroup": "g", "headline": "h",
                                        "description": "d", "ctr": 0.01, "groupCtr": 0.03}])
         self.assertEqual(res, {"nad-a2": [{"headline": "스텐 텀블러 판매", "description": "각인 가능한 스텐 텀블러"}]})
+
+    def test_ad_copy_never_repeats_live_or_lost_headline(self):
+        """이미 켜져 있는 제목 · 겨뤄서 진 제목은 AI 에게 알려 주고, 그래도 또 쓰면 버림."""
+        import types
+        from unittest import mock
+        import ai
+        from collect import known_heads
+        ads = [{"adId": "nad-1", "adgroupId": "g1", "headline": "스텐 텀블러", "off": ["각인 텀블러", "스텐 텀블러"]},
+               {"adId": "nad-2", "adgroupId": "g1", "headline": "스텐컵", "headlines": ["스텐컵", "선물 텀블러"]},
+               {"adId": "nad-3", "adgroupId": "g2", "headline": "다른 그룹"}]
+        used, tried = known_heads(ads[0], ads, {"g1": ["보온 텀블러", "각인텀블러!"], "g2": ["남의 것"]})
+        self.assertEqual(used, ["스텐 텀블러", "스텐컵", "선물 텀블러"])
+        self.assertEqual(sorted(ai.same_text(t) for t in tried), ["각인텀블러", "보온텀블러"])
+        out = json.dumps({"ads": [{"adId": "nad-1", "suggestions": [{"headline": h, "description": "스텐 텀블러입니다"} for h in
+                         ("선물텀블러", "보온 텀블러!", "매일 쓰는 텀블러", "매일쓰는 텀블러")]}]})
+        asked = []
+        fake = types.SimpleNamespace(beta=types.SimpleNamespace(messages=types.SimpleNamespace(
+            create=lambda **kw: asked.append(kw["messages"][0]["content"]) or types.SimpleNamespace(
+                stop_reason="end_turn", content=[types.SimpleNamespace(type="text", text=out)]))))
+        cand = {**ads[0], "campaign": "c", "adgroup": "g", "description": "d", "ctr": 0.01, "groupCtr": 0.03, "used": used, "tried": tried}
+        with mock.patch.dict("os.environ", {"ANTHROPIC_API_KEY": "x"}), mock.patch("anthropic.Anthropic", return_value=fake):
+            res = ai.suggest_ad_copy([cand])
+        self.assertEqual([x["headline"] for x in res["nad-1"]], ["매일 쓰는 텀블러"])
+        self.assertIn("전에 졌거나 끈 제목", asked[0])
+        self.assertIn("보온 텀블러", asked[0])
+        s = Settings.from_dict({"restGroups": {"tried": {"g1": ["가", None, 3, " "], "g2": "x"}}})
+        self.assertEqual(s.tried_copy, {"g1": ["가"]})
+        self.assertEqual(Settings.from_dict({"restGroups": {"tried": ["x"]}}).tried_copy, {})
 
 
 class ChannelsTest(unittest.TestCase):

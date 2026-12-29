@@ -310,6 +310,11 @@ def _say_dropped(what: str, n: int) -> None:
         print(f"  {what}: 업체 문구에 없는 약속 · 숫자가 있어 {n}개 버림", flush=True)
 
 
+def same_text(t: str) -> str:
+    """띄어쓰기 · 문장부호만 다른 제목은 같은 제목으로 봄."""
+    return re.sub(r"[\W_]+", "", str(t or "")).lower() or str(t or "").strip()
+
+
 AD_COPY_SYSTEM = """당신은 네이버 파워링크 광고 문구를 쓰는 카피라이터입니다.
 클릭률이 낮은 광고 문구마다 더 잘 눌릴 대안을 2개씩 씁니다.
 규칙
@@ -319,6 +324,7 @@ AD_COPY_SYSTEM = """당신은 네이버 파워링크 광고 문구를 쓰는 카
 - 검색한 사람이 바로 이해하는 구체적인 표현을 씁니다.
 - '주요 키워드'가 있으면 제목에 그중 하나를 자연스럽게 넣습니다 (검색어와 맞으면 굵게 보이고 네이버 품질 점수에도 도움이 됩니다).
 - '이 계정에서 잘 눌린 문구'가 있으면 그 말투 · 구성 · 강조점을 참고합니다 (내용을 베끼지 말고, 이 광고의 사실로 씁니다).
+- '전에 졌거나 끈 제목'이 있으면 그 제목을 다시 쓰지 않고, 말만 바꾼 비슷한 제목도 피해 다른 각도로 씁니다 (이미 실제 손님에게 덜 눌린 문구입니다).
 - 두 대안은 서로 다른 각도로 씁니다 (예: 하나는 혜택, 하나는 구체적 상황·용도). 그래야 겨뤄 볼 의미가 있습니다."""
 
 AD_COPY_SCHEMA = {
@@ -352,7 +358,9 @@ def suggest_ad_copy(candidates: list[dict], winners: list[dict] | None = None) -
               "제목": c["headline"], "설명": c["description"],
               "클릭률": f"{c['ctr'] * 100:.2f}%", "그룹 평균 클릭률": f"{c['groupCtr'] * 100:.2f}%",
               **({"주요 키워드": c["keywords"]} if c.get("keywords") else {}),
-              **({"이미 있는 제목 (겹치지 않게)": c["headlines"][:15], "이미 있는 설명": c.get("descriptions", [])[:4]} if c.get("headlines") else {})}
+              **({"이미 있는 제목 (겹치지 않게)": used} if len(used := (c.get("used") or c.get("headlines") or [])[:20]) > 1 else {}),
+              **({"이미 있는 설명": c["descriptions"][:4]} if c.get("descriptions") else {}),
+              **({"전에 졌거나 끈 제목": c["tried"][:20]} if c.get("tried") else {})}
              for c in candidates]
     examples = [{"제목": w["headline"], "설명": w["description"], "클릭률": f"{w['ctr'] * 100:.2f}%"} for w in (winners or [])[:5]]
     try:
@@ -371,7 +379,7 @@ def suggest_ad_copy(candidates: list[dict], winners: list[dict] | None = None) -
         print(f"  광고 문구 제안 실패: {_why(e)}", flush=True)
         return {}
     valid_ids = {c["adId"]: c for c in candidates}
-    dropped = 0
+    dropped = again = 0
     out: dict[str, list[dict]] = {}
     for ad in data.get("ads", []):
         if ad.get("adId") not in valid_ids:
@@ -383,9 +391,18 @@ def suggest_ad_copy(candidates: list[dict], winners: list[dict] | None = None) -
         facts = [c["headline"], c["description"], *c.get("headlines", []), *c.get("descriptions", [])]
         true = [x for x in ok if not made_up(x["headline"] + " " + x["description"], facts, c.get("keywords"))]
         dropped += len(ok) - len(true)
-        if true:
-            out[ad["adId"]] = true[:3]
+        # 이미 있는 제목 · 전에 진 제목을 그대로 쓴 제안은 버림: 네이버에 넣을 것이 없거나, 진 문구로 4주를 다시 겨루게 됨 (12-30)
+        seen, new = {same_text(h) for h in [c["headline"], *c.get("headlines", []), *c.get("used", []), *c.get("tried", [])]}, []
+        for x in true:
+            if same_text(x["headline"]) not in seen:
+                seen.add(same_text(x["headline"]))
+                new.append(x)
+        again += len(true) - len(new)
+        if new:
+            out[ad["adId"]] = new[:3]
     _say_dropped("AI 새 문구", dropped)
+    if again:
+        print(f"  AI 새 문구: 이미 있거나 전에 진 제목과 같아 {again}개 버림", flush=True)
     return out
 
 

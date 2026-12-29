@@ -6,7 +6,7 @@ import datetime as dt
 import json
 
 from alerts import find_alerts, holiday_hint, rest_note, tracking_note
-from ai import (classify_search_terms, explain_alert, extension_ideas, suggest_ad_copy,
+from ai import (same_text, classify_search_terms, explain_alert, extension_ideas, suggest_ad_copy,
                 suggest_keywords)
 from analyze import (TARGET_CPC_SHARE, Item, bid_in_range, Settings, analyze, evaluate, has_conversion_data, judge_efficiency, margin_guess, margin_proof, now_lines, rule_summary, set_verdict, shrink_and_judge,
                      verdict_summary, won)
@@ -453,6 +453,18 @@ def soft_run(diagnostics: list[str], label: str, fn, default=None):
         return default
 
 
+def heads_of(t: dict) -> list[str]:
+    return [h for h in (t.get("headlines") or [t.get("headline", "")]) if h]
+
+
+def known_heads(c: dict, text_ads: list[dict], tried: dict) -> tuple[list[str], list[str]]:
+    """그 광고그룹에서 (지금 켜져 있는 제목들, 전에 써 봤지만 지금은 안 쓰는 제목들: 진 것 · 끈 것 · 반려 · 지운 것)."""
+    gid = c.get("adgroupId", "")
+    now = list(dict.fromkeys(h for a in [c, *(a for a in text_ads if gid and a.get("adgroupId") == gid)] for h in heads_of(a)))
+    live = {same_text(h) for h in now}
+    return now, list({same_text(h): h for h in [*c.get("off", []), *tried.get(gid, [])] if same_text(h) not in live}.values())
+
+
 def _extras(api, cid, s, result, daily, camp_name, group_names, product_items, text_ads,
             since: str, until: str, until_date: dt.date, use_ai: bool, diagnostics: list[str],
             campaigns: list[dict] | None = None, conv=None, camp_items=None, do_backtest: bool = False,
@@ -632,6 +644,7 @@ def _extras(api, cid, s, result, daily, camp_name, group_names, product_items, t
                 top = [i.name for i in sorted(kws.get(c.get("adgroupId", ""), []), key=lambda i: -i.clk)]
                 low = weak.get(c.get("adgroupId", ""), [])
                 c["keywords"] = (low + [n for n in top if n not in low])[:3]
+                c["used"], c["tried"] = known_heads(c, text_ads, s.tried_copy)
             winners = winning_ads(text_ads)
             # AI 새 문구는 확장 운영이 켜진 업체만 (직접 운영하지 않는 업체는 아무도 쓰지 않아 AI 비용만 나감, 사용자 결정 12-12)
             sugg = suggest_ad_copy([c for c in cands if not slots_full(c.get("slots"), c.get("rsa"))], winners) if use_ai and creative_ai else {}
@@ -1468,6 +1481,7 @@ def build_report(api: NaverAds, client: dict, s: Settings, today: dt.date, *,
     group_names: dict[str, tuple[str, str]] = {}
     product_items: list[Item] = []
     text_ads: list[dict] = []
+    off_heads: dict[str, list[str]] = {}
     ad_slots: dict[str, list[int]] = {}   # 광고그룹마다 문구가 차지한 자리 [단일형, 반응형] (꺼 둔 것 · 검수 보류도 자리를 차지함)
     landing_urls: list[str] = []
     exp_groups: set[str] = set()
@@ -1507,6 +1521,9 @@ def build_report(api: NaverAds, client: dict, s: Settings, today: dt.date, *,
                         ad_kinds[kind_] = ad_kinds.get(kind_, 0) + 1
                         if "SHOPPING" not in str(a.get("type", "")).upper() and not text_of(a):
                             ad_shape.setdefault(str(a.get("type") or "?"), f"ad={_keys(a.get('ad'))} assets={_keys(a.get('assets'))} 칸={','.join(sorted(map(str, a)))}")
+                        # 끈 문구(겨뤄서 진 것 포함) · 반려된 문구의 제목: AI 가 같은 문구를 또 쓰지 않게 (12-30)
+                        if (a.get("userLock") or review_block(a)) and text_of(a):
+                            off_heads.setdefault(g["nccAdgroupId"], []).extend(heads_of(text_of(a)))
                         if not _active(a):
                             continue
                         ad, ref = a.get("ad") or {}, a.get("referenceData") or {}
@@ -1770,6 +1787,7 @@ def build_report(api: NaverAds, client: dict, s: Settings, today: dt.date, *,
     if kind == "daily":
         for a in text_ads:
             a["slots"] = ad_slots.get(a["adgroupId"])
+            a["off"] = off_heads.get(a["adgroupId"], [])
         if ads_failed:
             diagnostics.append("소재 목록 일부를 못 가져옴")
         tracking: dict = {}
