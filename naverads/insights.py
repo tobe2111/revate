@@ -306,7 +306,7 @@ def ad_profile(ads: list[dict], weak: int, curve_ok: bool) -> str:
     one = [sum(v) for v in groups.values() if len(v) == 1]
     top = max(sum(v) for v in groups.values())
     clk = sum(a.get("clk") or 0 for a in ads)
-    return (f"광고 {len(ads)}개 · 광고그룹 {len(groups)}곳 · 문구 하나뿐인 그룹 {len(one)}곳(노출의 {sum(one) / tot * 100:.0f}%) · "
+    return (f"광고 {len(ads)}개 · 등록일 읽음 {sum(1 for a in ads if a.get('regTm'))}개 · 광고그룹 {len(groups)}곳 · 문구 하나뿐인 그룹 {len(one)}곳(노출의 {sum(one) / tot * 100:.0f}%) · "
             f"노출 1,000 넘는 광고 {sum(1 for a in ads if (a.get('imp') or 0) >= 1000)}개 · 가장 큰 그룹이 노출의 {top / tot * 100:.0f}% · "
             f"전체 클릭률 {clk / tot * 100:.2f}% · 순위별 기준 {'있음' if curve_ok else '없음'} · 약한 그룹 {weak}곳")
 

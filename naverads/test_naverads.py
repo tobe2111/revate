@@ -11,6 +11,7 @@ import hashlib
 import hmac
 import io
 import json
+import math
 import os
 import re
 import socket
@@ -1832,6 +1833,54 @@ class OptimizeTest(unittest.TestCase):
         self.assertIn("1개", out[0]["title"])
         self.assertIn("'경쟁' 2.0위→4.0위", out[0]["detail"])
         self.assertEqual(competition_alert([items[1], items[2]]), [])
+
+    def test_ab_tests_compare_only_the_days_both_ran(self):
+        """새 문구의 며칠과 기존 문구의 4주를 비교하지 않음 · 7일 전에는 판정하지 않음 · 모두 끄라고 하지 않음."""
+        from optimize import AB_LINE, ab_tests, ab_windows
+        until = dt.date(2026, 11, 30)
+        ad = lambda i, reg, imp=9000, clk=300: {"adId": i, "adgroupId": "g1", "adgroup": "g", "campaign": "c", "headline": i, "imp": imp, "clk": clk, "regTm": reg}
+        asked = []
+
+        def fetch(clicks):
+            return lambda ids, start: asked.append((ids, start)) or {i: {"impCnt": 6000, "clkCnt": clicks[i]} for i in ids}
+        old, new = ad("old", "2025-01-01T00:00:00.000Z", 28000, 1400), ad("new", "2026-11-14T16:00:00.000Z", 6000, 180)      # 한국 시간 11-15 등록
+        run = lambda ads, clicks: ab_tests(ads, until, ab_windows(ads, until, fetch(clicks)))
+        # 4주 통산으로는 5.0% 대 3.0% 라 '새 문구가 졌음'이지만, 함께 나간 11-16 부터는 둘 다 3% 안팎
+        self.assertEqual([t["loserAdId"] for t in ab_tests([old, new])], ["new"])
+        self.assertEqual(run([old, new], {"old": 185, "new": 180}), [])
+        self.assertEqual(asked, [(["new", "old"], "2026-11-16")])
+        t = run([old, new], {"old": 300, "new": 180})[0]
+        self.assertEqual((t["loserAdId"], t["winnerCtr"], t["loserCtr"]), ("new", 0.05, 0.03))
+        self.assertGreater(t["confidence"], 0.95)
+        # 함께 나간 지 7일이 안 되면 묻지도 판정하지도 않음 · 등록일을 모르면 최근 12주
+        asked.clear()
+        self.assertEqual(run([old, ad("new", "2026-11-26T00:00:00.000Z")], {"old": 600, "new": 60}), [])
+        self.assertEqual(asked, [])
+        run([old, ad("new", "")], {"old": 180, "new": 180})
+        self.assertEqual(asked[0][1], "2026-09-08")
+        # 한 번 볼 때의 95%(z 1.96)를 겨우 넘는 차이는 아직 모르는 것 (매일 보면 똑같은 문구도 네 번에 한 번 넘음)
+        self.assertEqual(ab_tests([ad("a", "", 6000, 240), ad("b", "", 6000, 195)]), [])
+        self.assertGreater(AB_LINE[3], AB_LINE[2])
+        # 기간이 달라 돌고 돌며 지는 경우: 그 그룹의 문구를 모두 끄지 않음
+        three = [ad("a", ""), ad("b", "2026-10-01T00:00:00Z"), ad("c", "2026-11-01T00:00:00Z")]
+        w = {"2026-10-02": {"a": (9000, 450), "b": (9000, 250), "c": (0, 0)}, "2026-11-02": {"a": (9000, 100), "b": (9000, 450), "c": (9000, 270)}}
+        win = {k: {i: {"imp": n, "clk": c, "conv": 0, "sales": 0} for i, (n, c) in v.items()} for k, v in w.items()}
+        self.assertLess(len(ab_tests(three, until, win)), 3)
+
+    def test_ab_tests_rarely_kill_an_equal_ad(self):
+        """똑같은 두 문구를 6주 동안 매일 판정: 예전 기준은 셋에 하나꼴로 하나를 껐음."""
+        import random
+        from optimize import ab_tests
+        rng, killed = random.Random(3), 0
+        for _ in range(150):
+            n, x = 0, [0.0, 0.0]
+            for day in range(1, 43):
+                n += 700
+                x = [v + max(0.0, rng.gauss(21, math.sqrt(21))) for v in x]
+                if day >= 7 and ab_tests([{"adId": i, "adgroupId": "g", "adgroup": "g", "campaign": "c", "headline": i, "imp": n, "clk": v} for i, v in zip("ab", x)]):
+                    killed += 1
+                    break
+        self.assertLess(killed / 150, 0.08)
 
     def test_ab_tests_do_not_mix_same_named_groups(self):
         from optimize import ab_tests
@@ -7241,7 +7290,7 @@ class HeldProfileTest(unittest.TestCase):
         from insights import ad_profile
         ads = [{"adgroupId": "a", "imp": 1500, "clk": 30}, {"adgroupId": "b", "imp": 250, "clk": 0}, {"adgroupId": "b", "imp": 250, "clk": 0}]
         p = ad_profile(ads, 1, True)
-        assert "광고 3개 · 광고그룹 2곳 · 문구 하나뿐인 그룹 1곳(노출의 75%)" in p and "1,000 넘는 광고 1개" in p and "1.50%" in p
+        assert "광고 3개 · 등록일 읽음 0개 · 광고그룹 2곳 · 문구 하나뿐인 그룹 1곳(노출의 75%)" in p and "1,000 넘는 광고 1개" in p and "1.50%" in p
         assert "노출 없음" in ad_profile([{"adgroupId": "a"}], 0, False)
 
     def test_exposure_and_trials(self):

@@ -632,32 +632,82 @@ def _sells_better(lose: dict, win: dict) -> bool:
     return lv / lose["imp"] >= wv / win["imp"]
 
 
-def ab_tests(ads: list[dict]) -> list[dict]:
-    """같은 광고그룹의 문구끼리 클릭률을 비교 (두 비율 z 검정, 95% 신뢰). 확실히 진 문구는 끄기 추천."""
+AB_DAYS, AB_MIN_DAYS, AB_MIN_IMP, AB_READS = 84, 7, 500, 12
+# 판정 기준선 (그룹의 문구 수별). 한 번만 볼 때의 95% 는 1.96 이지만, 매일 들여다보고 문구도 여럿이면 우연히 넘는 날이 생김.
+# 똑같은 문구끼리 28일 겨루게 한 시험: 1.96 이면 2개일 때 21~28%, 4개일 때 57% 가 '졌다'며 꺼졌음 → 이 선이면 3~4% (12-30)
+AB_LINE = {2: 2.8, 3: 3.0}
+AB_LINE_MANY = 3.2
+
+
+def ab_start(ad: dict, until: dt.date) -> str:
+    """이 문구의 성적을 셀 첫날: 등록 다음 날, 오래된 문구 · 등록일을 모르는 문구는 최근 12주."""
+    cap, day = until - dt.timedelta(days=AB_DAYS - 1), _kst_day(ad.get("regTm") or "")
+    return max(cap, dt.date.fromisoformat(day) + dt.timedelta(days=1)).isoformat() if day else cap.isoformat()
+
+
+def ab_windows(ads: list[dict], until: dt.date, fetch) -> dict[str, dict[str, dict]]:
+    """{시작일: {adId: 성적}}. 두 문구는 '함께 나간 기간'만 비교: 예전엔 새 문구의 며칠과 기존 문구의 4주를 비교해 계절 · 순위 변화가 섞였음 (12-30).
+    fetch(ids, 시작일) → 네이버 성과. 시작일이 많으면 늦은 것부터 12번까지만 (나머지는 그 뒤에 비교)."""
+    need: dict[str, set] = {}
+    for rows in _ab_groups(ads):
+        for a in rows:
+            for b in rows:
+                if a is not b:
+                    need.setdefault(max(ab_start(a, until), ab_start(b, until)), set()).update((a["adId"], b["adId"]))
+    last = (until - dt.timedelta(days=AB_MIN_DAYS - 1)).isoformat()
+    out = {}
+    for start in sorted((x for x in need if x <= last), reverse=True)[:AB_READS]:
+        got = fetch(sorted(need[start]), start) or {}
+        out[start] = {i: {"imp": to_num(r.get("impCnt")), "clk": to_num(r.get("clkCnt")), "conv": to_num(r.get("ccnt")), "sales": to_num(r.get("convAmt"))}
+                      for i, r in got.items() if isinstance(r, dict)}
+    return out
+
+
+def _ab_groups(ads: list[dict]) -> list[list[dict]]:
     by: dict[str, list[dict]] = {}
     for a in ads:
         if a.get("imp", 0) > 0:
             by.setdefault(a.get("adgroupId") or a["adgroup"], []).append(a)
+    return [rows for rows in by.values() if len(rows) >= 2]
+
+
+def ab_tests(ads: list[dict], until: dt.date | None = None, windows: dict | None = None) -> list[dict]:
+    """같은 광고그룹의 문구끼리, 함께 나간 기간의 클릭률을 비교 (두 비율 z 검정, 기준은 AB_LINE). 확실히 진 문구는 끄기 추천.
+    windows(ab_windows 의 결과)가 없으면 ads 에 든 성적을 그대로 비교."""
     out = []
-    for g, rows in by.items():
-        if len(rows) < 2:
-            continue
-        rows = sorted(rows, key=lambda a: a["clk"] / a["imp"], reverse=True)
-        win = rows[0]
-        for lose in rows[1:]:
-            n1, n2, x1, x2 = win["imp"], lose["imp"], win["clk"], lose["clk"]
-            p = (x1 + x2) / (n1 + n2)
-            se = math.sqrt(p * (1 - p) * (1 / n1 + 1 / n2)) if 0 < p < 1 else 0
-            z = (x1 / n1 - x2 / n2) / se if se else 0
-            # 클릭률만 보면 '눌리기만 하고 안 팔리는' 자극적인 문구가 이김. 진 문구가 노출당 전환(매출)이
-            # 같거나 더 많으면 끄지 않음, 목표는 클릭이 아니라 이익.
-            if _sells_better(lose, win):
+    for rows in _ab_groups(ads):
+        line = AB_LINE.get(len(rows), AB_LINE_MANY)
+        beaten: dict[str, list] = {}
+        for lose in rows:
+            for win in rows:
+                if win is lose:
+                    continue
+                w, l = win, lose
+                if windows is not None:
+                    got = windows.get(max(ab_start(win, until), ab_start(lose, until))) or {}
+                    w, l = got.get(win["adId"]), got.get(lose["adId"])
+                    if not w or not l:
+                        continue
+                n1, n2, x1, x2 = w["imp"], l["imp"], w["clk"], l["clk"]
+                if min(n1, n2) < AB_MIN_IMP:
+                    continue
+                p = (x1 + x2) / (n1 + n2)
+                se = math.sqrt(p * (1 - p) * (1 / n1 + 1 / n2)) if 0 < p < 1 else 0
+                z = (x1 / n1 - x2 / n2) / se if se else 0
+                # 클릭률만 보면 '눌리기만 하고 안 팔리는' 자극적인 문구가 이김. 진 문구가 노출당 전환(매출)이
+                # 같거나 더 많으면 끄지 않음, 목표는 클릭이 아니라 이익.
+                if z >= line and not _sells_better(l, w):
+                    beaten.setdefault(lose["adId"], []).append((x1 / n1, x2 / n2, z, win, lose))
+        for lost in beaten.values():
+            # 이긴 문구가 살아남는 것이어야 함: 기간이 서로 달라 돌고 돌며 지면 그룹의 문구가 모두 꺼질 수 있음
+            alive = [x for x in lost if x[3]["adId"] not in beaten]
+            if not alive:
                 continue
-            if z >= 1.96 and n2 >= 500:
-                out.append({"adgroup": win["adgroup"], "adgroupId": win.get("adgroupId", ""), "campaign": win["campaign"], "winner": win["headline"],
-                            "winnerCtr": round(x1 / n1, 4), "loserAdId": lose["adId"], "loser": lose["headline"],
-                            "loserCtr": round(x2 / n2, 4), "confidence": round(min(0.999, 0.5 * (1 + math.erf(z / math.sqrt(2)))), 3),
-                            "action": "진 문구 끄고, 이긴 문구를 바탕으로 새 문구 1개 추가"})
+            r1, r2, z, win, lose = max(alive, key=lambda x: x[0])
+            out.append({"adgroup": win["adgroup"], "adgroupId": win.get("adgroupId", ""), "campaign": win["campaign"], "winner": win["headline"],
+                        "winnerCtr": round(r1, 4), "loserAdId": lose["adId"], "loser": lose["headline"], "loserCtr": round(r2, 4),
+                        "confidence": round(min(0.999, 0.5 * (1 + math.erf((z - line + 1.645) / math.sqrt(2)))), 3),      # 여러 번 본 것을 감안한 확실도 (기준선 = 95%)
+                        "action": "진 문구 끄고, 이긴 문구를 바탕으로 새 문구 1개 추가"})
     return out
 
 
