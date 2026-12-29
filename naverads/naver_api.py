@@ -116,7 +116,7 @@ class NaverAdsError(RuntimeError):
         try:
             c = json.loads(message).get("code")
             self.code = str(c) if isinstance(c, (int, str)) and str(c).isdigit() else ""
-        except (ValueError, AttributeError):
+        except (ValueError, AttributeError, TypeError):
             pass
 
 
@@ -129,6 +129,57 @@ def signature(secret: str, timestamp: str, method: str, uri: str) -> str:
     """X-Signature = base64(HMAC-SHA256(secret, "{timestamp}.{METHOD}.{uri}")), uri 는 물음표 앞 경로만."""
     msg = f"{timestamp}.{method}.{uri}".encode()
     return base64.b64encode(hmac.new(secret.encode(), msg, hashlib.sha256).digest()).decode()
+
+
+# 네이버 응답을 들어오는 자리에서 한 번 다듬음. 예전엔 이름 칸 하나가 비었거나(null) 목록에 빈 줄이 하나 섞여도
+# 그 고객의 아침 리포트가 통째로 안 나왔음 (12-30, 이상한 자료를 섞은 시험에서 발견). 쓰는 곳마다 막지 않고 입구에서 막음.
+_TEXT = {"name", "keyword", "status", "statusReason", "inspectStatus", "campaignTp", "adgroupType", "type", "headline", "description", "productName",
+         "relKeyword", "compIdx", "final", "text", "regTm", "editTm", "clientLoginId", "clientName", "linkType", "ownerId"}
+_DICT = {"ad", "adAttr", "referenceData", "nccQi", "pc", "mobile", "assetData"}      # adExtension · target 은 종류에 따라 목록이기도 해서 뺌
+_LIST = {"breakdowns", "assets", "estimate", "estiamte", "keywordList"}
+_ROW_ID = {"/ncc/campaigns": "nccCampaignId", "/ncc/adgroups": "nccAdgroupId", "/ncc/keywords": "nccKeywordId", "/ncc/ads": "nccAdId"}
+
+
+def _tidy(o):
+    if isinstance(o, dict):
+        out = {}
+        for k, v in o.items():
+            if v is None or (isinstance(v, float) and not math.isfinite(v)):
+                continue                                     # 빈 칸은 '없는 칸'과 같게 (읽는 쪽의 기본값이 쓰임)
+            if (k in _DICT and not isinstance(v, dict)) or (k in _LIST and not isinstance(v, list)):
+                continue
+            if k in _TEXT and not isinstance(v, str):
+                if isinstance(v, (dict, list, bool)):
+                    continue
+                v = str(v)
+            out[k] = _tidy(v)
+        return out
+    if isinstance(o, list):
+        rows = [x for x in o if isinstance(x, dict)]
+        return [_tidy(x) for x in (rows or o)]                # 줄 목록에 섞인 빈 줄은 뺌
+    return o
+
+
+def tidy(path: str, res):
+    """응답 다듬기. 줄 하나가 이상하면 그 줄만 빼고, 목록 자체가 목록이 아니면 (빈 계정으로 잘못 보지 않게) 오류로 냄."""
+    key = _ROW_ID.get(path)
+    data = res.get("data") if path == "/stats" and isinstance(res, dict) else res
+    if (key or path == "/stats") and data and not isinstance(data, list):
+        raise NaverAdsError(0, "네이버 응답이 목록 모양이 아님", f"GET {path}")
+    res = _tidy(res)
+    if key and res:
+        seen, rows = set(), []
+        for x in res:
+            i = x.get(key) if isinstance(x, dict) else None
+            if isinstance(i, str) and i and i not in seen:      # 번호 없는 줄 · 두 번 온 줄은 뺌 (두 번 세면 광고비가 두 배)
+                seen.add(i)
+                rows.append(x)
+        return rows
+    if path == "/stats":
+        rows = res.get("data") if isinstance(res, dict) else res
+        ok = [x for x in rows or [] if isinstance(x, dict) and (x.get("id") is None or isinstance(x["id"], str))]
+        return {**res, "data": ok} if isinstance(res, dict) else ok
+    return res
 
 
 def _split_rows(row: dict, breakdown: str) -> list[tuple[str, dict]]:
@@ -198,7 +249,7 @@ class NaverAds:
             try:
                 with self._open(req, timeout=60) as resp:
                     raw = resp.read().decode("utf-8")
-                    return json.loads(raw) if raw else None
+                    return tidy(path, json.loads(raw)) if raw else None
             except urllib.error.HTTPError as e:
                 msg = e.read().decode("utf-8", "replace")[:300]
                 # 429(호출 과다)·5xx 는 잠깐 쉬고 다시
@@ -539,7 +590,7 @@ class NaverAds:
                            body={"device": device, "keywordplus": False, "key": keyword_id, "bids": bids}) or {}
         rows = res.get("estimate") or res.get("estiamte") or []
         return [{"bid": to_num(r.get("bid")), "clicks": to_num(r.get("clicks")), "cost": to_num(r.get("cost")),
-                 "impressions": to_num(r.get("impressions"))} for r in rows]
+                 "impressions": to_num(r.get("impressions"))} for r in rows if isinstance(r, dict)]
 
     def stats_breakdown_by_id(self, cid: str, ids: list[str], since: str, until: str, breakdown: str,
                               fields: list[str] = STAT_FIELDS) -> dict[str, dict[str, dict]]:
