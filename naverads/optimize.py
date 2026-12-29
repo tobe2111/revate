@@ -90,7 +90,8 @@ def optimize_bids(api, cid: str, items: list[Item], s: Settings, diagnostics: li
             est = api.performance(cid, it.id, bids, it.extra.get("device") or "MOBILE")
         except NaverAdsError:
             continue
-        rows = [e for e in est if e["bid"] > 0 and e["clicks"] >= 0]
+        # 물어본 범위(±30%) 밖의 입찰가가 섞여 오면 버림: 추천 입찰가가 5원 · 1조 원이 될 수 있었음 (12-30, 이상한 자료 시험)
+        rows = [e for e in est if bids[0] <= e["bid"] <= bids[-1] and e["clicks"] >= 0]
         if len(rows) < 3:
             continue
         if SMOOTH_ESTIMATES:
@@ -202,7 +203,7 @@ def efficiency_bids(api, cid: str, items: list[Item], s: Settings, diagnostics: 
             est = api.performance(cid, it.id, bids, it.extra.get("device") or "MOBILE")
         except NaverAdsError:
             continue
-        rows = sorted((e for e in est if e["bid"] > 0 and e["clicks"] >= 0), key=lambda e: e["bid"])
+        rows = sorted((e for e in est if bids[0] <= e["bid"] <= bids[-1] and e["clicks"] >= 0), key=lambda e: e["bid"])
         if len(rows) < 3:
             continue
         best = rows[0]

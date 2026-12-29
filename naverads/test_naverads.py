@@ -12,6 +12,7 @@ import hmac
 import io
 import json
 import os
+import re
 import socket
 import sys
 import types
@@ -609,8 +610,9 @@ class AlertTest(unittest.TestCase):
             run.log("클릭률 9.87%")
             run.log_counts({"heldProfile": "클릭 30+ 2개(36%)", "adProfile": "전체 클릭률 1.64%", "diagnostics": ["성과 메모 클릭 분포: 36%"],
                             "extEffect": [{"verdict": "up", "ctrBefore": .01, "ctrAfter": .02, "days": 14}]}, {"autopilot": True})
+        text = re.sub(r"(?m)^\[\d\d:\d\d:\d\d\]", "", out.getvalue())      # 줄 앞의 시각은 뺌 (예전엔 36분 · 36초에 돌면 실패했음)
         for w in ("9.87", "36", "1.64", "2.00"):
-            self.assertNotIn(w, out.getvalue())
+            self.assertNotIn(w, text)
         self.assertIn("성과 메모: 1줄", out.getvalue())
 
     def test_period_days_stays_number(self):
@@ -1217,6 +1219,47 @@ class InsightsTest(unittest.TestCase):
         self.assertEqual((a["groupAds"], a["slotsFull"]), (2, False))
         self.assertTrue(rep([], extra=3)["adCopy"][0]["slotsFull"])
         self.assertTrue(rep([], extra=1, tp="RSA_AD")["adCopy"][0]["slotsFull"])
+
+    def test_one_odd_cell_does_not_stop_the_whole_report(self):
+        # 이름 칸이 비거나, 목록에 빈 줄이 섞이거나, 같은 줄이 두 번 와도 리포트는 나가고 숫자는 그대로
+        from naver_api import tidy
+
+        def odd(path, rows):
+            rows = [dict(x) for x in rows]
+            for x in rows[:1]:
+                x.update({k: None for k in ("name", "status", "statusReason", "type") if k in x or k == "status"})
+            return tidy(path, rows + [None, "x", {}, {"name": "번호 없는 줄"}] + rows[:1])
+
+        class Api(FakeAPI):
+            def get(self, path, customer_id=None, **params):
+                v = super().get(path, customer_id, **params)
+                if path == "/stats":
+                    return tidy(path, {"data": [None, {"id": None, "clkCnt": 5}] + v["data"]})
+                return odd(path, v) if isinstance(v, list) and path.startswith("/ncc/") else v
+        run = lambda api: build_report(api, {"id": "1", "name": "샵"}, Settings(margin=25), dt.date(2026, 11, 30), use_ai=False)
+        a, b = run(FakeAPI()), run(Api())
+        self.assertEqual(a["totals"], b["totals"])
+        self.assertEqual([(i["id"], i["verdict"]) for i in a["items"]], [(i["id"], i["verdict"]) for i in b["items"]])
+
+    def test_tidy(self):
+        from naver_api import NaverAdsError, tidy
+        self.assertEqual(tidy("/ncc/keywords", [{"nccKeywordId": "k1", "keyword": 365, "nccQi": "x", "bidAmt": float("nan"), "a": None}]),
+                         [{"nccKeywordId": "k1", "keyword": "365"}])
+        self.assertEqual(tidy("/ncc/targets", [{"targetTp": "TIME", "target": [{"a": 1}]}]), [{"targetTp": "TIME", "target": [{"a": 1}]}])
+        self.assertEqual(tidy("/keywordstool", {"keywordList": None}), {})
+        self.assertIsNone(tidy("/ncc/campaigns", None))
+        for path, v in (("/ncc/campaigns", {"error": 1}), ("/ncc/keywords", "x"), ("/stats", {"data": "x"})):      # 빈 계정으로 잘못 보지 않게 오류로
+            with self.assertRaises(NaverAdsError):
+                tidy(path, v)
+
+    def test_estimate_outside_asked_bids_is_ignored(self):
+        class Api(FakeAPI):
+            def performance(self, cid, keyword_id, bids, device="MOBILE"):
+                return super().performance(cid, keyword_id, bids, device) + [
+                    {"bid": 5.0, "clicks": 1e6, "cost": 0.0, "impressions": 1}, {"bid": 1e12, "clicks": 1e9, "cost": 0.0, "impressions": 1}]
+        run = lambda api: build_report(api, {"id": "1", "name": "샵"}, Settings(margin=25), dt.date(2026, 11, 30), use_ai=False)
+        bid = lambda r: [(i["id"], i["suggestedBid"]) for i in r["items"]]
+        self.assertEqual(bid(run(Api())), bid(run(FakeAPI())))
 
     def test_report_tells_switched_off_keywords_and_budgets(self):
         # 홈페이지가 '꺼진 키워드는 건드리지 않기' · '사람이 직접 바꾼 예산 알아보기'에 씀
