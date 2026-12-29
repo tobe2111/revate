@@ -164,6 +164,7 @@ jobs:
       - name: 테스트
         if: steps.done.outputs.cache-hit != 'true'
         continue-on-error: true
+        timeout-minutes: 3
         run: python -m unittest naverads/test_naverads.py
 
       # AI 답 보관함 (키워드 · 검색어 뜻은 날마다 안 바뀜, 30일 보관해 같은 질문을 매일 다시 묻지 않음)

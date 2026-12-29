@@ -32,6 +32,23 @@ jobs:
       - name: 시험
         run: python -m unittest naverads/test_naverads.py
 
+  # 날짜가 지나면 깨지는 시험을 합치기 전에 찾음: 40일 뒤 새벽 · 저녁의 시계로 같은 시험을 한 번 더
+  future:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install --quiet -r naverads/requirements.txt
+      - run: sudo apt-get update -qq && sudo apt-get install -y -qq faketime
+      - name: 40일 뒤 날짜로 시험
+        run: |
+          for h in 17:00 08:00; do
+            faketime "$(date -u -d '+40 days' +%F) $h:00" python -m unittest naverads/test_naverads.py
+          done
+
   sim-gate:
     runs-on: ubuntu-latest
     timeout-minutes: 20

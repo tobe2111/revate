@@ -12,6 +12,7 @@ import hmac
 import io
 import json
 import os
+import socket
 import sys
 import types
 import unittest
@@ -41,8 +42,31 @@ from tracking import assess                                           # noqa: E4
 import urllib.error                                                   # noqa: E402
 
 
+# 시험은 인터넷에 나가지 않음. 12-29: 가짜 계정 하나가 진짜 네이버 서버에 물어보고 있었음(답이 늦거나 끊기면 다시 묻고 쉬느라
+# 시험이 몇십 분 걸리고, 아침 리포트 앞의 시험 단계도 함께 늦어짐). 나가려 하면 바로 막고, 다 끝난 뒤 실패로 알림
+_NET, _NET_REAL = [], socket.getaddrinfo
+
+
+def _no_net(host, *a, **k):
+    _NET.append(str(host))
+    raise RuntimeError("시험 중에는 인터넷에 나가지 않음")
+
+
+def setUpModule():
+    socket.getaddrinfo = _no_net
+
+
+def tearDownModule():
+    socket.getaddrinfo = _NET_REAL
+    if _NET:
+        raise AssertionError(f"시험이 인터넷에 나가려 함 {len(_NET)}번: {sorted(set(_NET))[:3]}")
+
+
 class FakeAPI(NaverAds):
     """네이버 API 대신 정해진 데이터를 돌려줍니다."""
+
+    def position_bids_kw(self, cid, targets, device="MOBILE", chunk=50):
+        return {k: 300.0 for k in targets}
 
     def __init__(self):
         super().__init__("k", "s", "1", min_interval=0)
