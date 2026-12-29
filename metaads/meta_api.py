@@ -29,6 +29,10 @@ BASE = "https://graph.facebook.com"
 PURCHASE_TYPES = ("omni_purchase", "purchase", "offsite_conversion.fb_pixel_purchase", "onsite_web_purchase")
 # 상담 신청(잠재 고객 양식 · 홈페이지 신청). 'lead' 가 합계라 먼저, 없으면 양식 · 픽셀 각각
 LEAD_TYPES = ("lead", "onsite_conversion.lead_grouped", "offsite_conversion.fb_pixel_lead", "onsite_conversion.lead")
+# 누른 뒤의 단계 (journey.py). omni_ 는 웹 · 앱 · 가게를 합친 값이라 먼저
+STEP_TYPES = {"landing": ("omni_landing_page_view", "landing_page_view"),
+              "cart": ("omni_add_to_cart", "add_to_cart", "offsite_conversion.fb_pixel_add_to_cart"),
+              "checkout": ("omni_initiated_checkout", "initiate_checkout", "offsite_conversion.fb_pixel_initiate_checkout")}
 CLICK_WINDOW = "7d_click"     # 광고를 '누르고' 7일 안에 산 것 — 우리가 인정하는 전환
 VIEW_WINDOW = "1d_view"       # 광고를 '보기만' 하고 하루 안에 산 것 — 메타 기본 집계에 섞여 있음
 INSIGHT_FIELDS = ("campaign_id,campaign_name,adset_id,adset_name,ad_id,ad_name,objective,"
@@ -287,4 +291,5 @@ def normalize(r: dict) -> dict:
         "freq": _num(r.get("frequency")), "link_clk": _num(r.get("inline_link_clicks")),
         "conv_click": conv_c, "conv_view": conv_v, "value_click": val_c, "value_view": val_v,
         "lead_click": lead_c, "lead_view": lead_v,
+        **{k: split_windows(r.get("actions"), t)[0] for k, t in STEP_TYPES.items()},
     }
