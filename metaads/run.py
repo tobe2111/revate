@@ -329,7 +329,7 @@ def cmd_demo(args) -> int:
     daily, recent, prior, acct = demo_data.generate(until=dt.date.today() - dt.timedelta(days=1))
     rep = analyze(daily, recent, prior, settings(args), basis=args.basis, account=acct)
     rep["pages"] = demo_data.PAGES
-    rep["diagnosis"] = diagnose.diagnose(rep, recent, prior, basis=args.basis, vat=settings(args).vat, **demo_data.expert(daily))
+    rep["diagnosis"] = diagnose.diagnose(rep, recent, prior, basis=args.basis, vat=settings(args).vat, daily=daily, **demo_data.expert(daily))
     rep["ideas"] = {**demo_data.IDEAS, "at": dt.datetime.now(dt.timezone.utc).isoformat()}
     if args.push:
         dash = Dashboard.from_env()
@@ -495,11 +495,11 @@ def fetch_report(api: MetaAds, acct_id: str, args):
                   since=p["since"].isoformat(), until=p["until"].isoformat(),
                   account={"id": info.get("id"), "name": info.get("name", ""), "currency": info.get("currency")})
     rep["pages"] = account_pages(api, acct_id)
-    add_diagnosis(api, acct_id, rep, recent, prior, p, args)
+    add_diagnosis(api, acct_id, rep, recent, prior, p, args, daily)
     return rep, info
 
 
-def add_diagnosis(api: MetaAds, acct_id: str, rep: dict, recent: list[dict], prior: list[dict], p: dict, args) -> None:
+def add_diagnosis(api: MetaAds, acct_id: str, rep: dict, recent: list[dict], prior: list[dict], p: dict, args, daily: list[dict] = ()) -> None:
     """왜 그런지 · 무엇부터 할지 (diagnose.py). 읽기 넷 중 하나가 실패해도 나머지로 만들고, 리포트는 늘 올림."""
     def soft(f, *x):
         try:
@@ -509,7 +509,7 @@ def add_diagnosis(api: MetaAds, acct_id: str, rep: dict, recent: list[dict], pri
     since, until, r = p["since"].isoformat(), p["until"].isoformat(), [d.isoformat() for d in p["recent"]]
     try:
         rep["diagnosis"] = diagnose.diagnose(
-            rep, recent, prior, basis=args.basis, vat=settings(args).vat, states=soft(api.adset_states, acct_id), ranks=soft(api.ad_rankings, acct_id, *r),
+            rep, recent, prior, basis=args.basis, vat=settings(args).vat, daily=daily, states=soft(api.adset_states, acct_id), ranks=soft(api.ad_rankings, acct_id, *r),
             place=soft(api.segment_rows, acct_id, since, until, "publisher_platform,platform_position"),
             people=soft(api.segment_rows, acct_id, since, until, "age,gender"))
     except Exception as e:     # noqa: BLE001

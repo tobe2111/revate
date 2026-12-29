@@ -38,6 +38,7 @@ from report import build_html, payload, rule_comment          # noqa: E402
 import apply as applier                                        # noqa: E402
 import copy_ideas as ci                                        # noqa: E402
 import diagnose as dg                                          # noqa: E402
+import journey as jn                                           # noqa: E402
 import restart as rs                                           # noqa: E402
 import month_report as mr                                      # noqa: E402
 import datetime as dt                                          # noqa: E402
@@ -564,6 +565,54 @@ class MarginUnknown(unittest.TestCase):
             self.assertEqual(api.ad_accounts(), [{"id": "act_1"}], "성과를 못 읽으면 목록만")
         with mock.patch.object(api, "pages", side_effect=MetaAdsError("x", 190)), self.assertRaises(MetaAdsError):
             api.ad_accounts()
+
+
+class JourneyTest(unittest.TestCase):
+    """누른 뒤 어디서 빠지는지 · 새 소재 판정."""
+
+    @staticmethod
+    def days(n=28, ad="1", start=0, **kw):
+        d0 = dt.date(2026, 11, 1)
+        return [_row(ad=ad, **{k: (v(i) if callable(v) else v) for k, v in kw.items()}) | {"date": (d0 + dt.timedelta(days=i)).isoformat()} for i in range(start, n)]
+
+    def test_funnel(self):
+        ok = dict(clk=100, landing=80, cart=20, checkout=10, conv=5)
+        f = jn.funnel(self.days(**ok))
+        self.assertEqual(([s["n"] for s in f["steps"]], f["todo"]), ([2800, 2240, 560, 280, 140], None))
+        bad = jn.funnel(self.days(**{**ok, "cart": lambda i: 8 if i >= 21 else 20, "checkout": 8}))
+        self.assertIn("장바구니에 담지 않는", bad["todo"]["title"])
+        self.assertIn("25.0%에서 최근 7일 10.0%", bad["todo"]["why"])
+        slow = jn.funnel(self.days(**{**ok, "landing": 40}))
+        self.assertIn("40%만", slow["todo"]["title"])
+        self.assertEqual(jn.funnel(self.days(clk=100, conv=5)), {}, "도착 기록이 없으면 말하지 않음")
+        self.assertEqual([s["key"] for s in jn.funnel(self.days(clk=100, landing=80, conv=5))["steps"]], ["link_clk", "landing", "conv_click"])
+        mixed = self.days(**ok) + self.days(ad="2", start=21, clk=500, landing=400, cart=2, checkout=0, conv=0)
+        self.assertIsNone(jn.funnel(mixed)["todo"], "새 광고가 섞인 것을 홈페이지 탓으로 돌리지 않음")
+
+    def test_trials(self):
+        old = self.days(spend=100000, conv=5)
+        t = lambda **kw: jn.trials(old + self.days(ad="2", start=14, **kw), "2026-11-01", set())      # noqa: E731
+        self.assertEqual(t(spend=50000, conv=6)[0]["state"], "win")
+        self.assertEqual(t(spend=50000, conv=0)[0]["state"], "lose")
+        w = t(spend=5000, conv=0)[0]
+        self.assertEqual((w["state"], w["cpr"], w["days"]), ("wait", None, 14))
+        self.assertIn("143,000원 더", w["note"])      # 2만원 × 10건 - 7만원, 부가세 포함
+        self.assertIn("뚜렷한 차이가 없습니다", t(spend=50000, conv=2.5)[0]["note"])
+        self.assertEqual(jn.trials(old, "2026-11-01", set()), [], "처음부터 있던 소재는 시험이 아님")
+        self.assertEqual(jn.trials(self.days(ad="2", start=14), "2026-11-01", set()), [], "견줄 소재가 없으면 말하지 않음")
+        tests = [{"id": "2", "state": "wait"}, {"id": "3", "state": "lose"}, {"id": "4", "state": "win"}]
+        self.assertEqual([x["id"] for x in jn.agree(tests, [{"id": "2", "verdict": "중단 검토"}, {"id": "3", "verdict": "증액"}, {"id": "4", "verdict": "유지"}])], ["4"])
+
+    def test_steps_are_read_and_used(self):
+        r = normalize({"actions": [{"action_type": "landing_page_view", "value": "9", "7d_click": "8", "1d_view": "1"}, {"action_type": "omni_add_to_cart", "value": "3"}]})
+        self.assertEqual((r["landing"], r["cart"], r["checkout"]), (8, 3, 0))
+        d, rec, pri, acct = demo.generate(until=dt.date(2026, 12, 28))
+        rep = analyze(d, rec, pri, Settings(margin=40), account=acct)
+        x = dg.diagnose(rep, rec, pri, daily=d)
+        self.assertEqual((len(x["funnel"]), x["trials"][0]["state"]), (5, "win"))
+        rep["diagnosis"] = x
+        self.assertEqual(payload(rep)["전문가진단"]["새소재시험"][0]["판정"], "이김")
+        self.assertEqual(dg.diagnose({**rep, "tracking": {"suspect": True}}, rec, pri, daily=d)["trials"], [], "추적 고장이면 판정하지 않음")
 
 
 class BetterResultsTest(unittest.TestCase):

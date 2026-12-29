@@ -6,7 +6,8 @@
   3. 소재 등급   같은 사람을 두고 겨룬 다른 광고와 견준 품질 · 반응 · 전환 등급 (노출 500 이상만 나옴)
   4. 자리 · 사람 노출 위치, 나이 · 성별마다 어디서 팔렸는지
   5. 소재 수     광고비가 도는 세트에 소재가 하나뿐인지
-  6. 목표        구매(신청)가 필요한데 '클릭'을 목표로 돌고 있는지
+  6. 누른 뒤    어느 단계에서 빠지는지, 새 소재를 키울지 끌지 (journey.py)
+  7. 목표        구매(신청)가 필요한데 '클릭'을 목표로 돌고 있는지
 
 지키는 것
   - 숫자가 적으면 말하지 않음 (우연을 원인이라고 부르지 않게).
@@ -18,6 +19,8 @@
 from __future__ import annotations
 
 import math
+
+import journey
 
 MIN_RESULTS = 10          # 두 기간 모두 결과가 이만큼은 있어야 비용 원인을 말함
 MIN_CHANGE = 0.15         # 1건 비용이 이만큼은 바뀌어야 이야기함
@@ -257,7 +260,7 @@ def segment_rows(raw: list[dict], rep: dict, kind: str) -> list[dict]:
     return leadish if kind == "lead" else rows_of([r for r in raw if r not in leadish], rep, "sale")
 
 
-def diagnose(rep: dict, recent: list[dict], prior: list[dict], *, states=(), ranks=(), place=(), people=(), basis: str = "click", vat: bool = True) -> dict:
+def diagnose(rep: dict, recent: list[dict], prior: list[dict], *, states=(), ranks=(), place=(), people=(), daily=(), basis: str = "click", vat: bool = True) -> dict:
     """리포트 → {todo, cause, learning, quality, place, people, placeNote, peopleNote}. 자료가 없는 칸은 빔."""
     f, kind = (1.1 if vat else 1.0), kind_of(rep)
     suspect = bool((rep.get("tracking") or {}).get("suspect"))
@@ -265,7 +268,12 @@ def diagnose(rep: dict, recent: list[dict], prior: list[dict], *, states=(), ran
     learn, qual = learning(rep, list(states), rep["period"]["days"]), quality(rep, list(ranks))
     pl = segments(segment_rows(list(place), rep, kind), kind, basis, f, place_label)
     pe = segments(segment_rows(list(people), rep, kind), kind, basis, f, people_label)
-    todo = [x for x in (goal_todo(rep, list(states), kind), cause_text(c) if c and c.get("worse") else None, quality_todo(qual), learning_todo(learn), solo_todo(rep, recent)) if x]
+    sale = rows_of(list(daily), rep, "sale")
+    flow = journey.funnel(sale) if sale and not suspect else {}
+    lead_ids = {a["id"] for a in rep.get("ads") or [] if a.get("isLead")}
+    tests = journey.trials(sale + rows_of(list(daily), rep, "lead"), rep["period"]["since"], lead_ids, basis, f) if daily and not suspect else []
+    tests = journey.agree(tests, rep.get("ads") or [])
+    todo = [x for x in (goal_todo(rep, list(states), kind), flow.get("todo"), cause_text(c) if c and c.get("worse") else None, quality_todo(qual), learning_todo(learn), solo_todo(rep, recent)) if x]
     good = cause_text(c) if c and c.get("changed") and not c.get("worse") else None
     return {"kind": kind, "cause": c, "good": good, "todo": todo, "learning": learn, "quality": qual,
-            "place": pl, "people": pe, "placeNote": segment_note(pl), "peopleNote": segment_note(pe)}
+            "funnel": flow.get("steps") or [], "trials": tests, "place": pl, "people": pe, "placeNote": segment_note(pl), "peopleNote": segment_note(pe)}

@@ -24,6 +24,7 @@ PROFILES = [
     ("봄 신상 판매", "관심사_4050여성", "카드뉴스_사이즈팁", 35_000, 7_500, 0.016, 0.006, 0.20, False, 0),
     ("봄 신상 판매", "리타겟팅_장바구니", "장바구니_리마인드", 25_000, 14_000, 0.020, 0.065, 1.40, False, 0),
     ("어드밴티지+ 쇼핑", "어드밴티지+_전체", "카탈로그_자동", 70_000, 8_500, 0.012, 0.035, 0.45, False, 0),
+    ("봄 신상 판매", "관심사_2030여성", "영상_사이즈비교", 45_000, 8_500, 0.020, 0.090, 0.60, False, 14),
     ("어드밴티지+ 쇼핑", "어드밴티지+_전체", "UGC_고객후기", 6_000, 8_500, 0.017, 0.020, 0.30, False, 26),
     ("브랜드 알리기", "넓은타겟_전국", "브랜드영상_30초", 40_000, 4_000, 0.010, 0.000, 0.00, False, 0),
 ]
@@ -66,6 +67,7 @@ def generate(until: dt.date | None = None, days: int = 28, seed: int = 7) -> tup
                 "value_click": round(buys * AOV * rnd.uniform(0.9, 1.1)),
                 "value_view": round(view_buys * AOV * rnd.uniform(0.9, 1.1)),
                 "lead_click": 0, "lead_view": 0,
+                "landing": round(clicks * 0.78), "cart": round(clicks * 0.78 * 0.16 * (0.6 if n >= days - 7 else 1)), "checkout": round(buys * 1.7),
             })
     for camp, adset, ad, budget, cpm, ctr, lead_rate in LEAD_PROFILES:
         for n in range(days):
