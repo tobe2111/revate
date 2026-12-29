@@ -926,11 +926,23 @@ class MonthTest(unittest.TestCase):
         s = Settings.from_dict({"margin": 35, "marginConfirmed": True, **kw})
         return self.mg.build("2026-12", now or self.now, self.old if old is None else old, s, daily=self.now["daily"], plan=self.plan)
 
+    def test_settle(self):
+        d, f = dt.date, self.mg.settle
+        def m(conv=3, ym="2026-12"):
+            return {"month": ym, "totals": {"conv": conv}, "next": ["새"]}
+        self.assertEqual(f(m(), d(2027, 1, 1), ["전"]), {**m(), "settleOn": "2027-01-08"})
+        self.assertEqual(f(m(), d(2027, 1, 8), ["전"]), {**m(), "next": ["전"], "settledOn": "2027-01-08"})
+        self.assertEqual(f(m(), d(2027, 1, 20))["next"], ["새"])            # 늦게 처음 만든 것
+        self.assertEqual(f(m(0), d(2027, 1, 1)), m(0))                     # 셀 것이 없으면 바뀔 숫자도 없음
+        self.assertEqual(f(m(ym="2027-02"), d(2027, 3, 1))["settleOn"], "2027-03-08")
+
     def test_due(self):
         d = dt.date
         self.assertEqual(self.mg.due(d(2027, 1, 1), ""), "2026-12")
         self.assertEqual(self.mg.due(d(2027, 1, 8), "2026-12"), "2026-12")
-        self.assertIsNone(self.mg.due(d(2027, 1, 9), "2026-12"))
+        self.assertEqual(self.mg.due(d(2027, 1, 9), "2026-12"), "2026-12")
+        for day in (2, 7, 10):
+            self.assertIsNone(self.mg.due(d(2027, 1, day), "2026-12"), "이미 드린 보고서를 날마다 바꾸지 않음")
         self.assertEqual(self.mg.due(d(2027, 1, 20), "2026-11"), "2026-12")
 
     def test_numbers_are_google_raw(self):
@@ -1006,7 +1018,14 @@ class MonthTest(unittest.TestCase):
         self.assertEqual(dash.put_monthly.call_args[0][:2], ("1", "2026-12"))
         dash.put_monthly.reset_mock()
         self.assertFalse(run.add_monthly(api, dash, "1", {}, s, {}, day))                         # 홈페이지가 아직 받지 못하는 판
-        self.assertFalse(run.add_monthly(api, dash, "1", {"month": "2026-12"}, s, {}, dt.date(2027, 1, 9)))
+        self.assertFalse(run.add_monthly(api, dash, "1", {"month": "2026-12"}, s, {}, dt.date(2027, 1, 7)))
+        sent = [{"title": "이미 드린 할 일", "why": "", "how": ""}]
+        self.assertTrue(run.add_monthly(api, dash, "1", {"month": "2026-12", "monthNext": sent}, s, {}, dt.date(2027, 1, 8)))
+        m = dash.put_monthly.call_args[0][2]
+        self.assertEqual((m["next"], m["settledOn"]), (sent, "2027-01-08"))
+        self.assertTrue(run.add_monthly(api, dash, "1", {"month": "2026-11", "monthNext": sent}, s, {}, dt.date(2027, 1, 8)))
+        self.assertNotEqual(dash.put_monthly.call_args[0][2]["next"], sent, "앞선 달의 할 일을 옮겨 오지 않음")
+        dash.put_monthly.reset_mock()
         api.purchase_values = mock.Mock(side_effect=RuntimeError("x"))
         with contextlib.redirect_stdout(io.StringIO()):
             self.assertFalse(run.add_monthly(api, dash, "1", {"month": ""}, s, {}, day))          # 구매를 못 읽으면 만들지 않음

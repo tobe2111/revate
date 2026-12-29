@@ -761,7 +761,9 @@ class MonthTest(unittest.TestCase):
         d = dt.date
         self.assertEqual(mr.due(d(2026, 12, 20), ""), "2026-11")
         self.assertIsNone(mr.due(d(2026, 12, 20), "2026-11"))
-        self.assertEqual(mr.due(d(2026, 12, 8), "2026-11"), "2026-11", "숫자가 굳기 전에는 다시")
+        self.assertEqual(mr.due(d(2026, 12, 8), "2026-11"), "2026-11", "숫자를 다시 맞추는 날")
+        for day in (2, 7, 10):
+            self.assertIsNone(mr.due(d(2026, 12, day), "2026-11"), "이미 드린 보고서를 날마다 바꾸지 않음")
         self.assertEqual(mr.due(d(2027, 1, 9), "2026-11"), "2026-12")
         self.assertEqual(mr.span("2028-02")[1].day, 29)
 
@@ -799,6 +801,11 @@ class MonthTest(unittest.TestCase):
             self.assertTrue(run.add_monthly(api, dash, "1", {}, {}, a, day))
             self.assertEqual(dash.put_monthly.call_args[0][:2], ("1", "2026-11"))
             self.assertFalse(run.add_monthly(api, dash, "1", {}, {"month": "2026-11"}, a, day))
+            sent = [{"title": "이미 드린 할 일", "why": "", "how": ""}]
+            for x, on, key in ((sent, dt.date(2026, 12, 8), "settledOn"), (None, dt.date(2026, 12, 1), "settleOn")):
+                self.assertTrue(run.add_monthly(api, dash, "1", {}, {"month": "2026-11" if x else "", "monthNext": x}, a, on))
+                m = dash.put_monthly.call_args[0][2]
+                self.assertEqual((m["next"] == sent, m[key]), (bool(x), "2026-12-08"))
             api.daily_ad_rows.side_effect = MetaAdsError("x", 17)
             self.assertFalse(run.add_monthly(api, dash, "1", {}, {}, a, day))
 

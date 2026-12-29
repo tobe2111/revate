@@ -1,7 +1,7 @@
 """구글 월간 보고서 자료: 지난 한 달을 통째로 다시 읽어 전달과 견주고, 다음 달 할 일까지.
 
 광고주에게 그대로 드리는 문서라 마진율 · 내부 판정 기준은 싣지 않음. 마진율을 모르면 남은 돈도 말하지 않음.
-구매는 광고를 누른 뒤 며칠 늦게 잡히므로, 다음 달 8일까지는 매일 다시 만들어 숫자를 맞춤 (메타와 같은 방식).
+구매는 광고를 누른 뒤 며칠 늦게 잡히므로, 다음 달 8일에 한 번 더 만들어 숫자를 맞춤 (네이버 · 메타와 같은 날).
 """
 
 from __future__ import annotations
@@ -43,9 +43,20 @@ def span(ym: str) -> tuple[dt.date, dt.date]:
 
 
 def due(today: dt.date, have: str) -> str | None:
-    """지금 만들어야 할 달. 아직 없거나, 숫자가 굳기 전(8일까지)이면 다시."""
+    """지금 만들어야 할 달. 아직 없거나, 늦게 잡힌 구매까지 넣어 다시 맞추는 날(8일, 실패하면 9일)."""
     ym = last_month(today)
-    return ym if have != ym or today.day <= SETTLE_DAY else None
+    return ym if have != ym or today.day in (SETTLE_DAY, SETTLE_DAY + 1) else None
+
+
+def settle(m: dict, today: dt.date, sent_next=None) -> dict:
+    """언제 숫자를 다시 맞추는지(settleOn) · 맞췄는지(settledOn)를 적고, 다시 맞출 때는 이미 드린 '다음 달 할 일'을 그대로 둠.
+    고객이 받은 보고서의 할 일과 요약이 날마다 달라지지 않게 (예전엔 1~8일에 매일 새로 썼음)."""
+    on = span(m["month"])[1] + dt.timedelta(days=SETTLE_DAY)
+    if today >= on and isinstance(sent_next, list) and sent_next:
+        m["next"] = sent_next
+    if m["totals"].get("conv"):
+        m.update({"settledOn": today.isoformat()} if today >= on else {"settleOn": on.isoformat()})
+    return m
 
 
 def won(n: float) -> str:
