@@ -526,6 +526,25 @@ class MarginUnknown(unittest.TestCase):
             self.assertEqual(run.cmd_sync(_parse(["sync"])), 0)
         self.assertEqual(got, [[{"id": "1234567", "name": "가게", "status": 1, "currency": "KRW"}]])
 
+class RestDayTest(unittest.TestCase):
+    """늘 쉬는 요일 · 주말에 쉬는 가게의 공휴일은 멈춤이 아니고, 연휴 뒤 다시 켜진 날은 급증이 아님."""
+    def types(self, clicks):
+        import datetime as dt
+        from analyze_meta import find_alerts
+        day = lambda i: (dt.date(2026, 12, 14) + dt.timedelta(days=i)).isoformat()
+        rows = [{"date": day(i), "spend": c * 1000, "link_clk": c} for i, c in enumerate(clicks) if c]        # 0원인 날은 행이 없음
+        return [a["type"] for a in find_alerts(rows, day(len(clicks) - 1))]
+
+    def test_rest_days(self):
+        wk = [30] * 5 + [0, 0]                                             # 2026-12-14 월요일부터
+        self.assertEqual(self.types(wk + [30] * 5 + [0]), [])                 # 토요일
+        self.assertEqual(self.types(wk * 2 + [30] * 4 + [0, 0, 0]), [])       # 1/1(금) · 토 · 일
+        self.assertEqual(self.types(wk * 2 + [30] * 4 + [0, 0, 0, 0]), ["stopped"])      # 월요일에도 안 나감
+        self.assertEqual(self.types(wk * 2 + [30] * 2 + [0]), ["stopped"])    # 평일에 멈춤
+        self.assertEqual(self.types([30] * 18 + [0]), ["stopped"])            # 주말에도 켜던 가게의 1/1 은 알림
+        self.assertEqual(self.types([30] * 14 + [0] * 5 + [30]), [])          # 닷새 쉬고 다시 켠 날
+        self.assertEqual(self.types([30] * 14 + [0] * 5 + [90]), ["spike"])   # 진짜 급증은 그대로
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -24,6 +24,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from analyze import won                                      # noqa: E402
+from calendar_kr import day_off                              # noqa: E402
 from mailer import Mailer, message, stop_url                 # noqa: E402
 from naver_api import NaverAds, NaverAdsError, to_num         # noqa: E402
 from run import KST, Dashboard, env, is_managed, log         # noqa: E402
@@ -99,14 +100,15 @@ def check_client(api: NaverAds, cid: str, now: dt.datetime, profile: dict | None
     except NaverAdsError:
         hourly = {}
     days = run_days = 7
-    off_today = False
+    off_today, red = False, day_off(today)
     # 네이버 /stats 시간대 나눔이 비거나 거절되면(12월 실측: 모든 계정) 아침 리포트가 상세 보고서로 만든 평소 값을 씀.
     # 예전엔 여기서 빈 값을 받아 '광고비 급증' · '클릭 0' 경보가 조용히 꺼져 있었음
     if hours_read(hourly) < MIN_HOURS_READ and profile and profile.get("hour") \
             and str(profile.get("until", "")) >= (today - dt.timedelta(days=4)).isoformat():
         hourly, days = profile["hour"], int(profile.get("days") or 14)
         run_days = int(profile.get("runDays") or days)      # 광고비는 '광고가 나간 날'끼리 비교, 쉬던 광고가 다시 켜진 날은 급증이 아님
-        off_today = today.weekday() in (profile.get("offWeekdays") or [])      # 늘 쉬는 요일의 클릭 0 은 사고가 아님
+        off_week = profile.get("offWeekdays") or []
+        off_today = today.weekday() in off_week or bool(red and {5, 6} & set(off_week))      # 늘 쉬는 요일 · 주말에 쉬는 가게의 공휴일 클릭 0 은 사고가 아님
     by_hour = hours_read(hourly) >= MIN_HOURS_READ
     avg_cost, _ = typical_until(hourly, hour, run_days)
     # 클릭 0 은 성과가 늦게 쌓이는 것을 감안해 '한 시간 전까지'의 평소 클릭과 비교 (밤에 광고를 끄는 곳은 그 시간 평소 클릭이 0이라 자연히 빠짐)
@@ -123,6 +125,7 @@ def check_client(api: NaverAds, cid: str, now: dt.datetime, profile: dict | None
     if by_hour and not off_today and avg_clk >= STOP_MIN_CLICKS and clk == 0:
         out.append({"type": "stopped", "level": "높음", "title": f"오늘 {hour}시까지 클릭 0",
                     "detail": f"평소 {hour - STATS_DELAY_HOURS}시까지 클릭이 {round(avg_clk)}번 나는데 오늘은 없습니다. "
+                              + (f"오늘은 공휴일({red})입니다. 일부러 쉬시는 것이면 그대로 두셔도 됩니다. 아니라면 " if red else "") +
                               "비즈머니 소진·검수 보류·캠페인 중지를 확인하세요."})
     full_day = sum(to_num(v.get("salesAmt")) for v in hourly.values()) / run_days      # 예전엔 14일 합도 7로 나눠 잔액 경보가 두 배 일찍 울림
     if biz is not None and full_day > 0 and biz < full_day * 0.5:

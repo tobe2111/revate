@@ -10,6 +10,7 @@ import datetime as dt
 import math
 
 from analyze import Settings, pct, won
+from calendar_kr import day_off
 from naver_api import to_num
 
 WEEKDAYS = ["월", "화", "수", "목", "금", "토", "일"]
@@ -399,7 +400,7 @@ CTR_DROP_MIN = 10         # 평소대로면 최근 사흘에 이만큼은 눌렸
 def ctr_drops(ad_days: dict[str, list[list[str]]], names: dict[str, str] | None = None) -> list[dict]:
     """갑자기 클릭률이 떨어진 광고그룹과 그 까닭 (상세 보고서만 씀, 네이버를 더 부르지 않음).
     12-26 한 고객: 노출이 가장 많은 그룹의 클릭률이 사흘 새 3분의 1이 됐는데 아무 알림이 없어 사람이 손으로 찾음."""
-    days = sorted(ad_days or {})
+    days = [d for d in sorted(ad_days or {}) if not day_off(d)]      # 공휴일은 찾는 사람부터 달라 견주지 않음 (성탄절 하루 때문에 '떨어짐'으로 나온 적 있음)
     if len(days) < CTR_DROP_DAYS + 7:
         return []
     recent = set(days[-CTR_DROP_DAYS:])

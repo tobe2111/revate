@@ -44,6 +44,41 @@ def events_of(year: int) -> list[tuple[str, dt.date]]:
     return sorted(out, key=lambda x: x[1])
 
 
+RED = (("신정", 1, 1), ("삼일절", 3, 1), ("노동절", 5, 1), ("어린이날", 5, 5), ("현충일", 6, 6), ("제헌절", 7, 17),
+       ("광복절", 8, 15), ("개천절", 10, 3), ("한글날", 10, 9), ("크리스마스", 12, 25))      # 제헌절은 2026년부터 다시 쉬는 날
+NO_SUB = ("신정", "현충일")      # 주말과 겹쳐도 대체공휴일이 없는 날
+
+
+def _red_days(year: int) -> dict[dt.date, str]:
+    """그 해에 많은 가게가 쉬는 날 (대체공휴일 포함). 임시공휴일은 미리 알 수 없어 빠짐."""
+    out: dict[dt.date, str] = {}
+    one = dt.timedelta(days=1)
+    lunar = {n: dt.date.fromisoformat(v) for n, v in LUNAR.get(year, {}).items()}
+    spans = [(n, [d - one, d, d + one] if n in ("설날", "추석") else [d]) for n, d in lunar.items()]
+    spans += [(n, [dt.date(year, m, d)]) for n, m, d in RED]
+    for name, ds in spans:
+        for d in ds:
+            out.setdefault(d, name)
+    for name, ds in sorted(spans, key=lambda x: x[1][0]):
+        # 설 · 추석은 일요일과, 나머지는 토 · 일요일과 겹치면 다음 평일에 하루 더 쉼
+        if name in NO_SUB or not any(d.weekday() == 6 or (d.weekday() == 5 and len(ds) == 1) for d in ds):
+            continue
+        d = ds[-1] + one
+        while d.weekday() >= 5 or d in out:
+            d += one
+        out[d] = f"{name} 대체공휴일"
+    return out
+
+
+def day_off(d) -> str:
+    """공휴일이면 그 이름, 아니면 ''. 날짜 또는 'YYYY-MM-DD'."""
+    try:
+        d = d if isinstance(d, dt.date) else dt.date.fromisoformat(str(d)[:10])
+    except ValueError:
+        return ""
+    return _red_days(d.year).get(d, "")
+
+
 def upcoming(today: dt.date, days: int = AHEAD_DAYS) -> list[tuple[str, dt.date]]:
     return [(n, d) for y in (today.year, today.year + 1) for n, d in events_of(y) if 0 <= (d - today).days <= days]
 
