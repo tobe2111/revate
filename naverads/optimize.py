@@ -704,6 +704,25 @@ def ab_windows(ads: list[dict], until: dt.date, fetch) -> dict[str, dict[str, di
     return out
 
 
+def ab_week_z(win: str, lose: str, start: str, until: dt.date, week) -> float:
+    """주마다 따로 견준 차이를 합친 z (코크란 · 맨텔 · 헨젤). start 뒤의 온전한 7일 토막만, 토막은 until 에서 거꾸로 셈. 셀 것이 모자라면 0.
+    week(첫날, 끝날) → {adId: 네이버 성과}."""
+    d = v = 0.0
+    imps = [0.0, 0.0]
+    end = until
+    while (first := end - dt.timedelta(days=6)).isoformat() >= start:
+        got = week(first.isoformat(), end.isoformat()) or {}
+        a, b = got.get(win) or {}, got.get(lose) or {}
+        n1, n2, m = to_num(a.get("impCnt")), to_num(b.get("impCnt")), to_num(a.get("clkCnt")) + to_num(b.get("clkCnt"))
+        n = n1 + n2
+        if n1 > 0 and n2 > 0 and n > 1:
+            d += to_num(a.get("clkCnt")) - m * n1 / n
+            v += n1 * n2 * m * max(0.0, n - m) / (n * n * (n - 1))
+        imps = [imps[0] + n1, imps[1] + n2]
+        end = first - dt.timedelta(days=1)
+    return d / math.sqrt(v) if v > 0 and min(imps) >= AB_MIN_IMP else 0.0
+
+
 def _ab_groups(ads: list[dict]) -> list[list[dict]]:
     by: dict[str, list[dict]] = {}
     for a in ads:
@@ -712,10 +731,12 @@ def _ab_groups(ads: list[dict]) -> list[list[dict]]:
     return [rows for rows in by.values() if len(rows) >= 2]
 
 
-def ab_tests(ads: list[dict], until: dt.date | None = None, windows: dict | None = None) -> list[dict]:
+def ab_tests(ads: list[dict], until: dt.date | None = None, windows: dict | None = None, fetch_week=None) -> list[dict]:
     """같은 광고그룹의 문구끼리, 함께 나간 기간의 클릭률을 비교 (두 비율 z 검정, 기준은 AB_LINE). 확실히 진 문구는 끄기 추천.
-    windows(ab_windows 의 결과)가 없으면 ads 에 든 성적을 그대로 비교."""
-    out = []
+    windows(ab_windows 의 결과)가 없으면 ads 에 든 성적을 그대로 비교.
+    fetch_week(ids, 첫날, 끝날)을 주면 주마다 따로 견줘도 졌을 때만 진 것으로 봄 (12-30): 네이버가 두 문구를 보여 주는 몫이 바뀌는 때에
+    순위 · 연휴로 클릭률까지 움직이면, 합친 숫자에서는 똑같은 문구도 짐. 모의 시험(하루 노출 1000 · 8주)에서 순위가 한 번 바뀌면 12.5% → 3.4%."""
+    out, found = [], []
     for rows in _ab_groups(ads):
         line = AB_LINE.get(len(rows), AB_LINE_MANY)
         beaten: dict[str, list] = {}
@@ -742,9 +763,20 @@ def ab_tests(ads: list[dict], until: dt.date | None = None, windows: dict | None
         for lost in beaten.values():
             # 이긴 문구가 살아남는 것이어야 함: 기간이 서로 달라 돌고 돌며 지면 그룹의 문구가 모두 꺼질 수 있음
             alive = [x for x in lost if x[3]["adId"] not in beaten]
-            if not alive:
-                continue
-            r1, r2, z, win, lose = max(alive, key=lambda x: x[0])
+            if alive:
+                found.append((line, sorted(alive, key=lambda x: -x[0])))
+    if fetch_week and until and found:
+        ids = sorted({x[k]["adId"] for _, alive in found for x in alive for k in (3, 4)})
+        memo: dict[str, dict] = {}
+
+        def week(a: str, b: str) -> dict:      # 겨룬 문구를 한 번에 물어 주마다 한 번, 많아도 12번
+            if a not in memo:
+                memo[a] = fetch_week(ids, a, b) or {}
+            return memo[a]
+        found = [(line, [x for x in alive if ab_week_z(x[3]["adId"], x[4]["adId"], max(ab_start(x[3], until), ab_start(x[4], until)), until, week) >= line])
+                 for line, alive in found]
+    for line, alive in found:
+        for r1, r2, z, win, lose in alive[:1]:
             out.append({"adgroup": win["adgroup"], "adgroupId": win.get("adgroupId", ""), "campaign": win["campaign"], "winner": win["headline"],
                         "winnerCtr": round(r1, 4), "loserAdId": lose["adId"], "loser": lose["headline"], "loserCtr": round(r2, 4),
                         "confidence": round(min(0.999, 0.5 * (1 + math.erf((z - line + 1.645) / math.sqrt(2)))), 3),      # 여러 번 본 것을 감안한 확실도 (기준선 = 95%)

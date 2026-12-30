@@ -767,7 +767,8 @@ def _extras(api, cid, s, result, daily, camp_name, group_names, product_items, t
                                    f"예) {', '.join(n['term'] for n in neg[:3])}"})
     # 광고 문구 A/B (같은 그룹 문구끼리 클릭률 비교)
     if text_ads and all("imp" in a for a in text_ads):
-        tests = soft("문구 승패", lambda: ab_tests(text_ads, until_date, ab_windows(text_ads, until_date, lambda ids, start: api.stats(cid, ids, start, until))))
+        tests = soft("문구 승패", lambda: ab_tests(text_ads, until_date, ab_windows(text_ads, until_date, lambda ids, start: api.stats(cid, ids, start, until)),
+                                                   fetch_week=lambda ids, a, b: api.stats(cid, ids, a, b)))
         if tests:
             out["adTests"] = tests
             insights.append({"type": "adcopy", "title": f"확실히 덜 눌리는 문구 {len(tests)}개",
