@@ -1874,6 +1874,33 @@ class OptimizeTest(unittest.TestCase):
         self.assertEqual([reg_read(ad_profile(x, 0, True)) for x in (ads, ads[:1], ads[1:])], ["일부", "모두", "없음"])
         self.assertEqual((reg_read(""), reg_read(None)), ("", ""))
 
+    def test_ab_loser_must_also_lose_week_by_week(self):
+        import datetime as dt
+        from optimize import ab_tests, ab_windows
+        until = dt.date(2026, 11, 29)
+        ads = [{"adId": i, "adgroupId": "g", "adgroup": "g", "campaign": "c", "headline": i, "imp": 1, "clk": 0, "regTm": "2026-11-01T00:00:00Z"} for i in ("old", "new")]
+        def judge(weeks):      # weeks: 오래된 주부터 {adId: (노출, 클릭)}, 함께 나간 4주
+            calls = []
+            def fetch(ids, a, b=until.isoformat()):
+                lo, hi = ((until - dt.date.fromisoformat(x)).days for x in (b, a))
+                if b != until.isoformat() or hi - lo == 6:
+                    calls.append((a, b))
+                w = [weeks[3 - k] for k in range(4) if lo <= k * 7 and k * 7 + 6 <= hi]
+                return {i: {"impCnt": sum(x[i][0] for x in w), "clkCnt": sum(x[i][1] for x in w)} for i in ids}
+            out = ab_tests(ads, until, ab_windows(ads, until, fetch), fetch)
+            return [t["loserAdId"] for t in out], calls
+        # 두 문구는 매주 클릭률이 똑같음: 클릭률이 낮은 앞 두 주에는 old 가, 높은 뒤 두 주에는 new 가 많이 나갔을 뿐
+        same = [{"old": (4000, 80), "new": (1000, 20)}] * 2 + [{"old": (1000, 40), "new": (4000, 160)}] * 2
+        lost, calls = judge(same)
+        self.assertEqual(lost, [])
+        self.assertEqual(calls, [("2026-11-23", "2026-11-29"), ("2026-11-16", "2026-11-22"), ("2026-11-09", "2026-11-15"), ("2026-11-02", "2026-11-08")])
+        pooled = [{**a, "imp": sum(w[a["adId"]][0] for w in same), "clk": sum(w[a["adId"]][1] for w in same)} for a in ads]
+        self.assertEqual([t["loserAdId"] for t in ab_tests(pooled)], ["old"])      # 합친 숫자로만 보면 졌다고 나옴
+        # 매주 정말로 덜 눌린 문구는 그대로 짐
+        self.assertEqual(judge([{"old": (2500, 60), "new": (2500, 100)}] * 4)[0], ["old"])
+        # 진 문구가 없으면 더 묻지 않음
+        self.assertEqual(judge([{"old": (2500, 100), "new": (2500, 100)}] * 4), ([], []))
+
     def test_ab_tests_rarely_kill_an_equal_ad(self):
         """똑같은 두 문구를 6주 동안 매일 판정: 예전 기준은 셋에 하나꼴로 하나를 껐음."""
         import random
