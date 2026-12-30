@@ -259,6 +259,14 @@ def pulse_line(pulse: dict | None) -> str:
             + " · " + " ".join(f"{x.get('name')} {x.get('n')}/{x.get('of')}" + "," for x in pulse["list"]).rstrip(","))
 
 
+def fail_why(e: BaseException) -> str:
+    """고객 한 곳이 실패한 까닭: key(열쇠 · 권한) · busy(네이버가 바쁨 · 응답 늦음) · other. 홈페이지 콘솔에 고객 이름과 함께 보임 (공개 로그에는 안 남김)."""
+    status = e.status if isinstance(e, NaverAdsError) else 0
+    if status in (401, 403):
+        return "key"
+    return "busy" if status == 429 or status >= 500 or isinstance(e, TimeoutError) else "other"
+
+
 def is_managed(conf: dict) -> bool:
     """'AI 관리'(매일 아침 분석 · 자동 운영 대상). 홈페이지가 아직 이 칸을 안 주면(예전 판) 메일 발송 켜짐으로 대신."""
     conf = conf or {}
@@ -307,6 +315,7 @@ def main() -> None:
 
     dash = None
     configs: dict[str, dict] = {}
+    no_key: list[dict] = []          # 열 열쇠가 없어 시작도 못 하는 고객
     manual_ids: set[str] = set()     # 홈페이지에서 직접 추가한 계정 (대행사 키로 못 열 수도 있음)
     if mode != "dry-run":
         dash = Dashboard(env("DASHBOARD_URL"), env("DASHBOARD_TOKEN"))
@@ -322,6 +331,7 @@ def main() -> None:
             log(f"직접 추가한 광고 계정 {len(manual)}곳도 대행사 키로 봅니다")
         elif manual:
             log(f"직접 추가한 광고 계정 {len(manual)}곳은 키가 없어 건너뜀, 고객 링크 ⚙ 설정에서 그 계정의 키를 넣어 주세요")
+            no_key = [{"id": cid, "why": "key"} for cid in manual if is_managed(configs[cid])]
         # 시험 실행은 발송을 켜지 않은 고객까지 모두 (메일은 전부 REPORT_TO 로만, 광고는 안 바꿈), 발송부터 켜지 않아도 미리 보게
         # 매일 아침은 'AI 관리'가 켜진 모든 고객을 분석 · 자동 운영, 메일은 '리포트 · 메일 발송'이 켜진 고객에게만
         targets = clients if mode == "test" else [c for c in clients if is_managed(configs.get(c["id"], {}))]
@@ -362,6 +372,7 @@ def main() -> None:
     if month:
         log(f"월말 보고서도 만듭니다: {month[0]}-{month[1]:02d}")
     results = []
+    fails: list[dict] = []      # 분석하지 못한 고객과 까닭 (건너뜀도 넣음: 권한이 끊긴 고객이 아무 데도 안 보이던 것)
     failed = 0
     done_n = auto_n = skip_n = 0
     failed_partial = 0      # 일일 처리는 됐지만 일부(월간 보고서)가 실패
@@ -618,6 +629,7 @@ def main() -> None:
                     and not f.filename.endswith("naver_api.py")]
             at = f"{ours[-1].filename.rsplit('/', 1)[-1]}:{ours[-1].lineno}" if ours else ""   # 어느 단계에서 (코드 위치만)
             where = " · ".join(x for x in (e.where if naver else "", f"네이버 코드 {e.code}" if naver and e.code else "", at) if x)
+            fails.append({"id": client["id"], "why": fail_why(e)})
             if client["id"] in manual_ids and status in (401, 403):
                 # 직접 추가한 계정을 대행사 키로 열 수 없음, 매일 실패로 세어 예비 실행을 반복시키지 않게 '건너뜀'으로
                 results.append(f"{n}번째: 건너뜀, 대행사 키로 열 수 없는 계정 (그 계정 주인이 만든 키를 고객 설정에 넣어 주세요)")
@@ -632,7 +644,7 @@ def main() -> None:
     if mode == "send" and dash and not only:
         try:
             dash.put_run_summary({"date": today.isoformat(), "shard": shard, "shards": shards, "total": total_targets,
-                                  "targets": len(targets), "ok": done_n, "failed": failed, "auto": auto_n, "skipped": skip_n})
+                                  "targets": len(targets), "ok": done_n, "failed": failed, "auto": auto_n, "skipped": skip_n, "fails": (fails + (no_key if shard == 0 else []))[:200]})
         except Exception as e:  # noqa: BLE001
             log(f"실행 결과 알리기 실패 ({type(e).__name__})")
     try:                                     # 보관함 저장이 실패해도 리포트는 그대로 (다음 날 다시 받을 뿐)

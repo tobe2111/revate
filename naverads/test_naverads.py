@@ -905,6 +905,47 @@ class FrequencyMonthlyTest(unittest.TestCase):
                 pass
         self.assertEqual([x for x in sent if "님 ·" in x], [])            # 고객 메일은 한 통도 안 나감
 
+    def test_failed_client_is_reported_with_reason(self):
+        """권한이 끊겨 '건너뜀'이 된 고객도 까닭과 함께 홈페이지에 알림, 공개 로그에는 번호를 남기지 않음."""
+        import run
+        from unittest import mock
+        got, logs = [], []
+
+        class FakeDash:
+            url = "https://site"
+            def __init__(self, *a): pass
+            def sync_clients(self, clients, *_a, **_k):
+                return {"added": 0, "clients": {"111": {"managed": True}, "98765": {"managed": True}}}
+            def put_report(self, cid, rep): pass
+            def put_monthly(self, cid, m, rep): pass
+            def mark_sent(self, cid, day): pass
+            def put_run_summary(self, data): got.append(data)
+
+        class FakeMailer:
+            def __init__(self, *a): pass
+            def send(self, msg, to): pass
+            def close(self): pass
+        envs = {"MODE": "send", "NAVER_API_KEY": "k", "NAVER_SECRET_KEY": "s", "NAVER_CUSTOMER_ID": "1",
+                "DASHBOARD_URL": "u", "DASHBOARD_TOKEN": "t", "SMTP_USER": "u", "SMTP_PASS": "p",
+                "REPORT_TO": "", "MONTH": "", "MONTHLY": "", "ONLY": "", "ANTHROPIC_API_KEY": ""}
+        real = run.build_report
+
+        def build(api, client, *a, **k):
+            if client["id"] == "98765":
+                raise run.NaverAdsError(403, "{}")
+            return real(api, client, *a, **k)
+        with mock.patch.dict("os.environ", envs), mock.patch.object(run, "NaverAds", lambda *a, **k: FakeAPI()), \
+                mock.patch.object(run, "Dashboard", FakeDash), mock.patch.object(run, "Mailer", FakeMailer), \
+                mock.patch.object(run, "build_report", build), mock.patch.object(run.time, "sleep", lambda s: None), \
+                mock.patch("builtins.print", lambda *a, **k: logs.append(" ".join(map(str, a)))):
+            try:
+                run.main()
+            except SystemExit:
+                pass
+        self.assertEqual(got[-1]["fails"], [{"id": "98765", "why": "key"}])
+        self.assertNotIn("98765", "\n".join(logs))
+        self.assertEqual([run.fail_why(x) for x in (run.NaverAdsError(401, ""), run.NaverAdsError(503, ""), TimeoutError(), KeyError("x"))], ["key", "busy", "busy", "other"])
+
     def test_full_run_with_monthly(self):
         """실행 전체: 주기·월말 보고서가 업로드·메일까지 이어지는지 (가짜 네이버·홈페이지·메일)."""
         import run
