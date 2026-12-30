@@ -6041,6 +6041,32 @@ class ExpansionAuditTest(unittest.TestCase):
 
 
 class ReachTest(unittest.TestCase):
+    def test_weak_signs_are_not_called_facts(self):
+        """클릭 몇 번 차이 · 전환 몇 건 없음은 우연일 수 있음 (12-30)."""
+        from consult import media_leak
+        from insights import low_ctr_ads
+        ad = lambda i, imp, clk: {"adId": i, "adgroup": "g", "imp": imp, "clk": clk}
+        few = low_ctr_ads([ad("a", 1000, 2), ad("b", 1000, 6), ad("c", 1000, 6)])
+        self.assertEqual([(x["adId"], x["sure"]) for x in few], [("a", False)])          # 새 문구는 시험해 보되 단정하지 않음
+        many = low_ctr_ads([ad("a", 20000, 40), ad("b", 20000, 120), ad("c", 20000, 120)])
+        self.assertEqual([(x["adId"], x["sure"]) for x in many], [("a", True)])
+        row = lambda clk, conv: {"salesAmt": clk * 500, "clkCnt": clk, "ccnt": conv, "convAmt": conv * 50000}
+        s = Settings(margin=40)
+        self.assertEqual(media_leak({"네이버 통합검색": row(1000, 10), "콘텐츠 블로그": row(60, 0)}, s), [])
+        self.assertEqual(len(media_leak({"네이버 통합검색": row(1000, 10), "콘텐츠 블로그": row(450, 0)}, s)), 1)
+
+    def test_halted_days_are_not_averaged_in(self):
+        from collect import halted_count, proof_lines
+        days = lambda on: [{"date": f"2026-11-{d:02d}", "cost": 1000 if d in on else 0, "clk": 1 if d in on else 0} for d in range(1, 15)]
+        self.assertEqual(halted_count(days(range(1, 15)), "2026-11-01", "2026-11-14"), 0)
+        self.assertEqual(halted_count(days([d for d in range(1, 15) if d % 7 not in (0, 6)]), "2026-11-01", "2026-11-14"), 0)      # 주말 쉼은 평소 모습
+        self.assertEqual(halted_count(days(range(1, 10)), "2026-11-01", "2026-11-14"), 5)
+        self.assertEqual(halted_count(days(range(1, 10))[:9], "2026-11-01", "2026-11-14"), 5)      # 멈춘 날의 줄이 아예 없어도
+        self.assertEqual(halted_count([], "2026-11-01", "2026-11-14"), 0)                          # 날짜별 자료가 없으면 모름
+        lines = proof_lines({"mode": "efficiency", "baseline": {"perDay": {"cost": 50000, "clk": 50}},
+                             "recentPerDay": {"cost": 30000, "clk": 32}, "recentHalted": 5})
+        self.assertIn("5일은 광고가 멈춰", lines[-1])
+
     def test_good_keyword_seen_by_few_searchers(self):
         from collect import impression_share
         items = [Item(id="k1", name="강남 꽃집", level="keyword", adgroup="g", adgroup_id="grp-1", imp=1000, clk=50, cost=50000, rank=5.2, verdict="유지"),

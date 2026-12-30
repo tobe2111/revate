@@ -285,6 +285,26 @@ def code_faults(report: dict) -> list[str]:
     return out
 
 
+HALT_DAYS = 3             # 광고비가 이만큼 이어서 0원이면 '멈춘 날' (홈페이지 STOP_DAYS 와 같음). 주말 이틀 쉬는 것은 평소 모습이라 세지 않음
+
+
+def halted_count(daily: list[dict], since: str, until: str) -> int:
+    """기간 가운데 광고가 통째로 멈춘 날 수 (사흘 넘게 이어진 0원). 멈춘 날까지 넣어 하루 평균을 내면 실제보다 적어 보임."""
+    ran = {d.get("date") for d in daily if to_num(d.get("cost")) > 0 or to_num(d.get("clk")) > 0}
+    if not ran:
+        return 0
+    out = run = 0
+    day, end = dt.date.fromisoformat(since), dt.date.fromisoformat(until)
+    while day <= end:
+        if day.isoformat() in ran:
+            run = 0
+        else:
+            run += 1
+            out += HALT_DAYS if run == HALT_DAYS else 1 if run > HALT_DAYS else 0
+        day += dt.timedelta(days=1)
+    return out
+
+
 def add_baseline(api: NaverAds, report: dict, started_at: str, s: Settings) -> None:
     """성과 증명: 서비스 시작 전 30일 하루 평균 vs 최근 기간 하루 평균."""
     try:
@@ -298,6 +318,9 @@ def add_baseline(api: NaverAds, report: dict, started_at: str, s: Settings) -> N
     # 서비스 전 기준값과 같은 기준으로 비교: 둘 다 '네이버 표시'(모든 전환, 지연 보정 없음) 숫자
     ns = report.get("naverShown") or {"cost": t["cost"], "sales": t["sales"], "clk": t["clk"]}
     report["recentPerDay"] = {k: round(ns[k] / days) for k in ("cost", "sales", "clk")}
+    off = halted_count(report.get("daily") or [], p["since"], p["until"]) if p.get("since") and p.get("until") else 0
+    if off:
+        report["recentHalted"] = off
     raw_cost = ns["cost"] / (1.1 if s.vat else 1)
     report["recentPerDay"]["profit"] = (0 if not naver_profit(report)
                                         else round(daily_profit(raw_cost, ns["sales"], s) / days))
@@ -332,6 +355,8 @@ def proof_lines(report: dict) -> list[str]:
             out.append(f"같은 광고비로 받는 클릭 약 {cpc_b / cpc_r - 1:.0%} 더")
     ck = (r["clk"] - b["clk"]) / b["clk"]
     out.append(f"하루 클릭 {b['clk']:,}번 → {r['clk']:,}번 ({abs(ck):.0%} {'늘어남' if ck >= 0 else '줄어듦'})")
+    if report.get("recentHalted"):
+        out.append(f"이 기간 중 {report['recentHalted']}일은 광고가 멈춰 있어 하루 클릭이 실제보다 적게 나옵니다")
     if naver_profit(report) and b.get("sales") is not None and b["cost"] and r["cost"]:
         vf = 1.1 if (report.get("settings") or {}).get("vat") else 1      # 네이버 화면과 같게 부가세 빼고
         rb, rr = b["sales"] / b["cost"] * vf, r["sales"] / r["cost"] * vf
@@ -643,7 +668,7 @@ def _extras(api, cid, s, result, daily, camp_name, group_names, product_items, t
                         continue
                     a = max(grp, key=lambda x: x["imp"])
                     ctr = a["clk"] / a["imp"] if a["imp"] else 0
-                    cands.append({**a, "ctr": round(ctr, 4), "groupCtr": round(ctr, 4), "weak": True})
+                    cands.append({**a, "ctr": round(ctr, 4), "groupCtr": round(ctr, 4), "weak": True, "sure": True})
             cands = copy_targets(cands, lambda c: slots_full(c.get("slots"), c.get("rsa")), n_ads, s.rest_copy)
             # 문구를 더 잘 쓰게: 그 광고그룹에서 클릭이 많은 키워드(제목에 넣으면 품질지수↑)와 이 계정에서 잘 눌린 문구.
             # 순위에 비해 덜 눌리는 키워드가 있으면 그 키워드를 먼저 (문구에 그 말이 없어 안 눌리는 경우가 많음)
@@ -665,13 +690,16 @@ def _extras(api, cid, s, result, daily, camp_name, group_names, product_items, t
             return [{k: c.get(k, "") for k in ("adId", "adgroupId", "campaign", "adgroup", "headline", "description", "ctr", "groupCtr")}
                     | ({"why": "순위를 감안해도 이 광고그룹 키워드가 덜 눌림: " + ", ".join(weak.get(c.get("adgroupId", ""), [])[:3])} if c.get("weak") else {})
                     | {"suggestions": sugg.get(c["adId"], []), "groupAds": per_group.get(c.get("adgroupId", ""), 0),
-                       "slotsFull": slots_full(c.get("slots"), c.get("rsa"))}
+                       "slotsFull": slots_full(c.get("slots"), c.get("rsa")), "sure": bool(c.get("sure"))}
                     for c in cands]
         ad_copy = soft("광고 문구 분석", copy) or []
         if ad_copy:
             out["adCopy"] = ad_copy
-            insights.append({"type": "adcopy", "title": f"클릭률이 낮은 광고 문구 {len(ad_copy)}개",
-                             "detail": "같은 광고그룹 평균보다 30% 이상 덜 눌립니다. 새 문구 제안을 확인해보세요."})
+            low = [a for a in ad_copy if a.get("sure")]
+            insights.append({"type": "adcopy", "title": f"클릭률이 낮은 광고 문구 {len(low)}개",
+                             "detail": "다른 광고보다 확실히 덜 눌립니다. 새 문구 제안을 확인해보세요."} if low else
+                            {"type": "adcopy", "title": f"새 문구를 시험해 볼 광고 {len(ad_copy)}개",
+                             "detail": "덜 눌리는 편이지만 아직 노출이 적어 우연일 수 있습니다. 지금 문구는 그대로 두고 새 문구를 함께 띄워 비교해 보세요."})
 
     # 검색어 → 제외 키워드 후보 (어제·그제 검색어 보고서)
     terms: list[dict] = []
@@ -733,7 +761,8 @@ def _extras(api, cid, s, result, daily, camp_name, group_names, product_items, t
             out["expansion"] = ex
             insights.append({"type": "structure", "title": ex["title"], "detail": ex["detail"]})
     # 노출 점유율, 잘 되는 키워드가 실제 검색의 몇 %에만 보이는지 (입찰가 · 예산에 막혀 놓치는 손님)
-    reach = soft("노출 점유율", lambda: impression_share(api, cid, result["items"], max(1, (until_date - dt.date.fromisoformat(since)).days + 1)))
+    reach = soft("노출 점유율", lambda: impression_share(api, cid, result["items"], max(1, (until_date - dt.date.fromisoformat(since)).days + 1
+                                                                                         - halted_count(daily, since, until_date.isoformat()))))
     if reach:
         out["reach"] = reach
         insights.append({"type": "reach", "title": f"검색의 일부에만 보이는 잘 되는 키워드 {len(reach)}개",
