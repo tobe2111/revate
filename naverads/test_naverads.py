@@ -5132,68 +5132,118 @@ class IndustrySeedTest(unittest.TestCase):
 
 
 class DemandForecastTest(unittest.TestCase):
-    def test_seasonal_rise_from_last_year(self):
-        from demand import forecast
-        today = dt.date(2026, 12, 1)
-        vals = [50.0] * 104
-        for k in range(52, 56):            # 작년 이맘때 다음 4주 50% 상승
-            vals[k] = 75.0
-        series = [(f"w{i}", v) for i, v in enumerate(vals)]
-        f = forecast(series, today)
-        self.assertGreaterEqual(f["next4"], 0.2)
-        self.assertIn("늘었습니다", f["advice"])
+    """네이버 데이터랩 검색 수요: 키워드 하나씩, 지난 2년이 같은 쪽일 때만, 튀는 숫자는 거름."""
+    DAY = dt.date(2026, 12, 2)                                             # 수요일, 끝난 주는 11-29(일)까지
+    ENV = {"NAVER_DATALAB_ID": "hid-1234", "NAVER_DATALAB_SECRET": "hsec-5678", "NAVER_DATALAB_HUB": "1"}
+
+    @staticmethod
+    def weeks(last=1.0, before=1.0, base=50.0):
+        """112주. last · before: 1년 전 · 2년 전 이맘때 다음 4주의 배수."""
+        v = [base] * 112
+        for back, x in ((52, last), (104, before)):
+            for k in range(112 - back, 116 - back):
+                v[k] = base * x
+        return v
+
+    def opener(self, table, seen=None):
+        first = dt.date(2026, 11, 29) - dt.timedelta(days=112 * 7 - 1)
+
+        def call(req, timeout=0):
+            body = json.loads(req.data.decode())
+            if seen is not None:
+                seen.append({"url": req.full_url, "headers": {k.lower(): v for k, v in req.header_items()}, "body": body})
+            res = mock.MagicMock()
+            res.__enter__.return_value.read.return_value = json.dumps({"results": [
+                {"title": g["groupName"], "data": [{"period": (first + dt.timedelta(weeks=n)).isoformat(), "ratio": v}
+                                                   for n, v in enumerate(table[g["keywords"][0]]) if v > 0]}
+                for g in body["keywordGroups"]]}).encode()
+            return res
+        return call
+
+    def ask(self, table, items, env=None):
+        from demand import demand_for
+        with mock.patch.dict(os.environ, env or self.ENV):
+            return demand_for({"items": [{"level": "keyword", **i} for i in items]}, self.DAY, self.opener(table))
+
+    def test_each_keyword_on_its_own_and_weighted_by_cost(self):
+        d = self.ask({"우산": self.weeks(1.5, 1.4), "부채": self.weeks(0.6, 0.5)}, [{"name": "우산", "cost": 300}, {"name": "부채", "cost": 100}])
+        by = {r["name"]: r for r in d["keywords"]}
+        self.assertEqual(by["우산"]["next4"], 0.4)                          # 두 해 중 작은 쪽
+        self.assertEqual(by["부채"]["next4"], -0.4)
+        self.assertEqual(d["next4"], 0.2)                                  # (0.4×300 - 0.4×100) ÷ 400
+        self.assertIn("늘 키워드: '우산' +40%", d["advice"]); self.assertIn("줄 키워드: '부채' -40%", d["advice"])
+        self.assertNotIn("\u2014", d["advice"])
+
+    def test_one_year_only_is_not_a_season(self):
+        d = self.ask({"a": self.weeks(1.8, 0.9)}, [{"name": "a", "cost": 1}])
+        self.assertEqual(d["next4"], 0.0); self.assertNotIn("advice", d)
+
+    def test_spikes_shaky_and_empty_are_held_and_never_widen_the_limit(self):
+        import random
+        r = random.Random(7)
+        shaky = [r.choice([1, 2, 3, 6]) * x for x in self.weeks(1.5, 1.5, 1.0)]
+        empty = [0.0] * 60 + [50.0] * 52                                   # 2년 전 자료 없음
+        d = self.ask({"뜀": self.weeks(4, 4), "적음": shaky, "빔": empty, "정상": self.weeks(1.5, 1.5)},
+                     [{"name": "뜀", "cost": 30}, {"name": "적음", "cost": 30}, {"name": "빔", "cost": 30}, {"name": "정상", "cost": 10}])
+        held = {x["name"]: x.get("held") for x in d["keywords"]}
+        self.assertEqual(held, {"뜀": "갑자기 뜀", "적음": "검색이 적어 흔들림", "빔": "자료 부족", "정상": None})
+        self.assertIsNone(d["next4"]); self.assertEqual(d["cover"], 0.1)    # 믿을 만한 몫이 절반이 안 됨 → 한도에 안 씀
+        self.assertIn("'정상' +50%", d["advice"])                           # 키워드 안내는 함
+
+    def test_brand_left_out_and_same_keyword_merged(self):
+        seen, table = [], {f"k{n}": self.weeks() for n in range(12)}
+        from demand import demand_for
+        items = [{"level": "keyword", "name": f"k{n}", "cost": 100 - n} for n in range(12)]
+        items += [{"level": "keyword", "name": "우리가게", "cost": 999, "brand": True}, {"level": "keyword", "name": "k11", "cost": 500},
+                  {"level": "product", "name": "상품", "cost": 999}, {"level": "keyword", "name": "안씀", "cost": 0}]
+        with mock.patch.dict(os.environ, self.ENV):
+            d = demand_for({"items": items}, self.DAY, self.opener(table, seen))
+        self.assertEqual([len(x["body"]["keywordGroups"]) for x in seen], [5, 5])          # 한 번에 5개까지
+        self.assertEqual([r["name"] for r in d["keywords"]], ["k11"] + [f"k{n}" for n in range(9)])
+
+    def test_unfinished_week_left_out_and_days_line_up(self):
+        from demand import fetch_series
+        for day in (dt.date(2026, 11, 30), dt.date(2026, 12, 2), dt.date(2026, 12, 6)):   # 월 · 수 · 일
+            seen = []
+            with mock.patch.dict(os.environ, self.ENV):
+                got = fetch_series(["a"], day, self.opener({"a": [0.0] * 111 + [42.5]}, seen))
+            self.assertEqual(seen[0]["body"]["endDate"], "2026-11-29"); self.assertEqual(seen[0]["body"]["timeUnit"], "week")
+            self.assertEqual(dt.date.fromisoformat(seen[0]["body"]["startDate"]).weekday(), 0)
+            self.assertEqual(got["a"][-2:], [0.0, 42.5]); self.assertEqual(len(got["a"]), 112)
 
     def test_no_key_no_call(self):
-        from demand import fetch_weekly
+        from demand import fetch_series, demand_for
         with mock.patch.dict(os.environ, {"NAVER_DATALAB_ID": "", "NAVER_DATALAB_SECRET": ""}):
-            self.assertEqual(fetch_weekly(["a"], dt.date(2026, 12, 1), opener=lambda *a, **k: 1 / 0), [])
+            self.assertEqual(fetch_series(["a"], self.DAY, opener=lambda *a, **k: 1 / 0), {})
+            self.assertIsNone(demand_for({"items": [{"level": "keyword", "name": "a", "cost": 1}]}, self.DAY, lambda *a, **k: 1 / 0))
+        with mock.patch.dict(os.environ, self.ENV):
+            self.assertIsNone(demand_for({"items": []}, self.DAY, lambda *a, **k: 1 / 0))
 
-    def _ask(self, env):
-        from demand import fetch_weekly
-        seen = {}
-
-        class Res:
-            def __enter__(self): return self
-            def __exit__(self, *a): return False
-            def read(self): return json.dumps({"results": [{"data": [{"period": "2026-11-23", "ratio": 42.5}]}]}).encode()
-
-        def opener(req, timeout=0):
-            seen.update(url=req.full_url, headers={k.lower(): v for k, v in req.header_items()}, body=json.loads(req.data.decode()))
-            return Res()
-        with mock.patch.dict(os.environ, env):
-            if "NAVER_DATALAB_HUB" not in env:
-                os.environ.pop("NAVER_DATALAB_HUB", None)
-            rows = fetch_weekly(["a"], dt.date(2026, 12, 1), opener=opener)
-        self.assertEqual(rows, [("2026-11-23", 42.5)])
-        self.assertEqual(seen["body"]["timeUnit"], "week")
-        return seen
-
-    def test_hub_key_uses_new_address_and_headers(self):
-        seen = self._ask({"NAVER_DATALAB_ID": "hid", "NAVER_DATALAB_SECRET": "hsec", "NAVER_DATALAB_HUB": "1"})
-        self.assertEqual(seen["url"], "https://naverapihub.apigw.ntruss.com/search-trend/v1/search")
-        self.assertEqual(seen["headers"]["x-ncp-apigw-api-key-id"], "hid")
-        self.assertEqual(seen["headers"]["x-ncp-apigw-api-key"], "hsec")
-        self.assertNotIn("x-naver-client-id", seen["headers"])
+    def test_new_and_old_key_use_their_own_address(self):
+        from demand import fetch_series
+        seen = []
+        with mock.patch.dict(os.environ, self.ENV):
+            fetch_series(["a"], self.DAY, self.opener({"a": self.weeks()}, seen))
+            os.environ.pop("NAVER_DATALAB_HUB")
+            fetch_series(["a"], self.DAY, self.opener({"a": self.weeks()}, seen))
+        new, old = seen
+        self.assertEqual(new["url"], "https://naverapihub.apigw.ntruss.com/search-trend/v1/search")
+        self.assertEqual((new["headers"]["x-ncp-apigw-api-key-id"], new["headers"]["x-ncp-apigw-api-key"]), ("hid-1234", "hsec-5678"))
+        self.assertNotIn("x-naver-client-id", new["headers"])
+        self.assertEqual(old["url"], "https://openapi.naver.com/v1/datalab/search")
+        self.assertEqual(old["headers"]["x-naver-client-id"], "hid-1234")
 
     def test_check_line_says_only_whether_the_key_works(self):
         from demand import check_line
-        day, env = dt.date(2026, 12, 1), {"NAVER_DATALAB_ID": "hid-1234", "NAVER_DATALAB_SECRET": "hsec-5678", "NAVER_DATALAB_HUB": "1"}
-        rows = [{"period": f"w{i}", "ratio": 50} for i in range(104)]
-        ok = mock.MagicMock()
-        ok.return_value.__enter__.return_value.read.return_value = json.dumps({"results": [{"data": rows}]}).encode()
+        ok = self.opener({"우산": self.weeks(), "텀블러": self.weeks()})
         no = mock.Mock(side_effect=urllib.error.HTTPError("u", 401, "x", None, None))
-        with mock.patch.dict(os.environ, env):
-            self.assertEqual(check_line(day, ok), "검색 수요 열쇠(새 방식): 통함, 104주치 받음")
-            self.assertEqual(check_line(day, no), "검색 수요 열쇠(새 방식): 안 통함 (HTTPError 401)")
-            for line in (check_line(day, ok), check_line(day, no)):
+        with mock.patch.dict(os.environ, self.ENV):
+            self.assertEqual(check_line(self.DAY, ok), "검색 수요 열쇠(새 방식): 통함, 112주치 받음")
+            self.assertEqual(check_line(self.DAY, no), "검색 수요 열쇠(새 방식): 안 통함 (HTTPError 401)")
+            for line in (check_line(self.DAY, ok), check_line(self.DAY, no)):
                 self.assertNotIn("hid-1234", line); self.assertNotIn("hsec-5678", line)
         with mock.patch.dict(os.environ, {"NAVER_DATALAB_ID": ""}):
-            self.assertEqual(check_line(day, no), "검색 수요 열쇠: 없음")
-
-    def test_old_key_keeps_old_address(self):
-        seen = self._ask({"NAVER_DATALAB_ID": "oid", "NAVER_DATALAB_SECRET": "osec"})
-        self.assertEqual(seen["url"], "https://openapi.naver.com/v1/datalab/search")
-        self.assertEqual(seen["headers"]["x-naver-client-id"], "oid")
+            self.assertEqual(check_line(self.DAY, no), "검색 수요 열쇠: 없음")
 
 
 class TargetRoasTest(unittest.TestCase):
