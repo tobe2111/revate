@@ -149,7 +149,8 @@ UNSUB_WORDS = ("수신거부", "수신 거부", "거부합니다", "보내지 �
 FOLLOWUP_AFTER_DAYS = 3         # 첫 메일 후 며칠 지나면 보낼지
 FOLLOWUP_MAX_DAYS = 10          # 이보다 오래된 첫 메일에는 보내지 않음
 FOLLOWUP_FROM = "2026-12-08"    # 이 날짜 이후 첫 메일만 대상 (고객사 제외 목록이 들어간 뒤부터)
-FOLLOWUP_SHARE = 1.0            # 후속 메일은 새 업체 발송량과 별도. 하루 최대 (새 업체 한도 × 이 값)통
+# 12/30 요청: 전에 한 번이라도 보낸 곳에는 다시 보내지 않음 → 후속 메일 끔(0). 되돌리려면 1.0
+FOLLOWUP_SHARE = 0.0            # 후속 메일은 새 업체 발송량과 별도. 하루 최대 (새 업체 한도 × 이 값)통
 FOLLOWUP_TEXT = """안녕하세요, 대표님.
 유어팀 정지원입니다.
 
@@ -416,6 +417,15 @@ def unsuitable_address(addr: str) -> str:
     if FOREIGN_TLD_RE.search(dom):
         return "해외 주소"
     return ""
+
+
+def drop_already_mailed(targets: list[dict], prior_checked: bool) -> tuple[list[dict], str]:
+    """전에 보낸 곳을 뺀 대상과, 오늘 보내면 안 되는 까닭(없으면 '')을 돌려줌.
+    'R행번호' 는 예전 발송 명단에서 온 곳이라 언제나 뺌.
+    시트 코드가 예전 발송 명단과 대조했다는 표시(priorSentExcluded)를 주지 않으면 겹치는지 알 수 없으므로 아무 데도 보내지 않음."""
+    if not prior_checked:
+        return [], "예전 발송 명단과 대조하지 못해 보내지 않음 (시트 Apps Script 새 버전 배포 필요)"
+    return [t for t in targets if not re.match(r"R\d+$", str(t.get("id", "")))], ""
 
 
 # ───────── 구글 메일 서버 ─────────
@@ -914,12 +924,17 @@ def main() -> None:
     targets, remaining = res["targets"], res["remaining"]
     log(f"오늘 목표 {limit}통 · 받아온 대상 {len(targets)}곳 · 남은 전체 대상 {remaining}곳")
     if "resendRemaining" in res:
-        log(f"  └ 최우선(파워링크 광고주) {res.get('priorityRemaining', 0)}곳 · 파트너 풀 {res.get('poolRemaining', 0)}곳 · 예전 발송 명단 {res['resendRemaining']}곳")
+        log(f"  └ 최우선(파워링크 광고주) {res.get('priorityRemaining', 0)}곳 · 파트너 풀 {res.get('poolRemaining', 0)}곳 · 예전 발송 명단 대조 {'함' if res.get('priorSentExcluded') else '못 함'}")
+    # 12/30 요청: 전에 보낸 곳에는 다시 보내지 않음
+    targets, held = drop_already_mailed(targets, bool(res.get("priorSentExcluded")))
+    if held:
+        log(held)
     fups: list[dict] = []
-    try:
-        fups = followup_targets(smtp_user, smtp_pass, found)
-    except Exception as e:  # noqa: BLE001
-        log(f"후속 메일 대상 확인은 건너뜀: {type(e).__name__}")
+    if FOLLOWUP_SHARE > 0:
+        try:
+            fups = followup_targets(smtp_user, smtp_pass, found)
+        except Exception as e:  # noqa: BLE001
+            log(f"후속 메일 대상 확인은 건너뜀: {type(e).__name__}")
     fup_cap = int(limit * FOLLOWUP_SHARE)
     log(f"후속 메일 대상 {len(fups)}곳 (오늘 최대 {fup_cap}통)")
     if mode == "dry-run":
@@ -933,9 +948,6 @@ def main() -> None:
         log(f"[배포 확인] 파워링크 업체 {len(pri)}곳 · 그중 키워드 있음 {len(kws)}곳"
             + (" → 시트 연결 코드 최신 버전 배포됨" if kws else
                (" → 키워드가 안 넘어옴: Apps Script 새 버전 배포 필요" if pri else " → 파워링크 업체가 없음(우선 발송 코드 배포 전이거나 다 보냄)")))
-        for t in targets[:5]:
-            log(f"  예시: {t.get('name', '')} <{t['email']}> 본문{BODY_FILES[body_of(t['email'])][0]} "
-                f"키워드={t.get('kw') or '-'}")
         log("dry-run 이라 발송하지 않았습니다.")
         return
 
@@ -945,7 +957,7 @@ def main() -> None:
     pending: list[dict] = []
     ok = fail = 0
     consecutive = 0
-    stop_reason = ""
+    stop_reason = held
     gap = delay_range(min(limit, len(targets)) + min(fup_cap, len(fups)))
     skipped = 0
     fup_ok = 0
