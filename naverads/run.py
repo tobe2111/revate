@@ -334,7 +334,8 @@ def main() -> None:
             no_key = [{"id": cid, "why": "key"} for cid in manual if is_managed(configs[cid])]
         # 시험 실행은 발송을 켜지 않은 고객까지 모두 (메일은 전부 REPORT_TO 로만, 광고는 안 바꿈), 발송부터 켜지 않아도 미리 보게
         # 매일 아침은 'AI 관리'가 켜진 모든 고객을 분석 · 자동 운영, 메일은 '리포트 · 메일 발송'이 켜진 고객에게만
-        targets = clients if mode == "test" else [c for c in clients if is_managed(configs.get(c["id"], {}))]
+        # 콘솔에서 삭제한 고객은 네이버 목록에 남아 있어도 설정이 오지 않음, 시험 실행에서도 뺌
+        targets = [c for c in clients if c["id"] in configs] if mode == "test" else [c for c in clients if is_managed(configs.get(c["id"], {}))]
     else:
         targets = clients[:3]   # 미리보기: 앞의 3곳만 분석
 
