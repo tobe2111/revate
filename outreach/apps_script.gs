@@ -10,7 +10,7 @@
  *  - [제외 업체] 탭(우리 고객사 등)에 적힌 업체명·이메일·도메인은 어떤 명단에서도 보내지 않음
  *  - 수신거부 / 반송된 주소를 "수신거부" 탭에 모아서 다음부터 제외
  *  - 매일 "파워링크 광고주 DB"의 [이메일 있는 업체] 탭을 가장 먼저 보냄(새로 쌓이는 업체도 다음 날 자동 포함)
- *  - 파트너 풀 대상을 다 보내면 "예전 발송 명단" 시트(RESEND_SHEET_ID)에서 이어서 고름
+ *  - "예전 발송 명단" 시트(RESEND_SHEET_ID)와 [발송기록] 탭에 있는 주소는 어떤 명단에서도 다시 보내지 않음 (12/30 요청)
  *
  * 메일을 직접 보내지는 않습니다(발송은 GitHub 에서 구글 워크스페이스 메일 서버로 함).
  */
@@ -34,8 +34,8 @@ const AGENCY_TYPE = '대행사';
 const AGENCY_NAME_RE = /마케팅|광고|애드|바이럴|에이전시|대행|브랜딩|퍼포먼스|홍보|미디어|marketing|agency|media/i;
 const EMAIL_RE = /^[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}$/;
 
-// 파트너 풀을 다 쓴 뒤 이어서 보낼 "예전 발송 명단" (회사명,이메일 저장본 DB (발송 완료 유무))
-// 첫 탭 A열 업체명, B열 이메일. 이 명단에서 보낸 곳은 로그에 pool ID 대신 "R행번호" 로 기록됨.
+// 전에 이미 보낸 "예전 발송 명단" (회사명,이메일 저장본 DB (발송 완료 유무)). 첫 탭 A열 업체명, B열 이메일.
+// 12/30 요청: 여기 있는 주소에는 다시 보내지 않음(대조용으로만 읽음). 읽지 못하면 그날은 아무 데도 보내지 않음.
 const RESEND_SHEET_ID = '1UXRpxDOkq_10uT4_wRLyYCk9nEwCztkGb9AU0dRTaKk';
 const RESEND_SKIP_DOMAINS = ['smartstore.naver.com'];   // 실제 메일함이 아닌 주소
 
@@ -70,7 +70,7 @@ function setup() {
 /** 미리보기: 오늘 보낼 대상 수와 앞 10곳을 실행 로그에 보여줍니다(메일은 안 보냄). */
 function preview() {
   const r = computeTargets_(10);
-  Logger.log('남은 전체 대상: ' + r.remaining + '곳 (최우선 ' + r.priorityRemaining + ' · 파트너 풀 ' + r.poolRemaining + ' · 예전 명단 ' + r.resendRemaining + ')');
+  Logger.log('남은 전체 대상: ' + r.remaining + '곳 (최우선 ' + r.priorityRemaining + ' · 파트너 풀 ' + r.poolRemaining + ')');
   r.targets.forEach(function (t, i) { Logger.log((i + 1) + '. ' + t.name + ' <' + t.email + '>' + (t.kw ? ' · 키워드: ' + t.kw : '')); });
 }
 
@@ -144,6 +144,11 @@ function computeTargets_(limit) {
     });
   }
 
+  // 전에 보낸 주소: [발송기록] 탭 + 예전 발송 명단. 못 읽으면 오류가 나서 그날은 보내지 않음
+  const sentTab = ss.getSheetByName(TAB_SENT);
+  if (sentTab) addEmails_(sentTab, 1, doneEmails);
+  addEmails_(SpreadsheetApp.openById(RESEND_SHEET_ID).getSheets()[0], 2, doneEmails);
+
   // 우리 고객사 등 제외 업체
   const ex = loadExclusions_(ss);
 
@@ -180,10 +185,8 @@ function computeTargets_(limit) {
     if (AGENCY_NAME_RE.test(name)) continue;
     if (cands.some(function (x) { return agEmails.has(x.toLowerCase()); })) continue;
     if (agNames.has(normName_(name))) continue;
-    const pick = cands.filter(function (x) {
-      const l = x.toLowerCase();
-      return !doneEmails.has(l) && !picked.has(l);
-    })[0];
+    if (cands.some(function (x) { return doneEmails.has(x.toLowerCase()); })) continue;   // 주소가 여러 개면 하나라도 보냈으면 뺌
+    const pick = cands.filter(function (x) { return !picked.has(x.toLowerCase()); })[0];
     if (!pick) continue;
     if (isExcluded_(ex, [name], pick)) continue;
     picked.add(pick.toLowerCase());
@@ -191,15 +194,19 @@ function computeTargets_(limit) {
     if (targets.length < limit) targets.push({ id: id, name: name, email: pick });
   }
 
-  // 파트너 풀이 모자라면 예전 발송 명단에서 이어서 고름
-  let resendRemaining = 0;
-  if (targets.length < limit && RESEND_SHEET_ID) {
-    const r = resendTargets_(limit - targets.length, doneEmails, picked, ex);
-    r.targets.forEach(function (t) { targets.push(t); });
-    resendRemaining = r.remaining;
+  return { ok: true, targets: targets, remaining: priorityRemaining + remaining,
+           priorityRemaining: priorityRemaining, poolRemaining: remaining, resendRemaining: 0,
+           priorSentExcluded: true };
+}
+
+/** 시트 한 열의 이메일을 모두 set 에 넣음(줄이 많아 5만 줄씩 읽음) */
+function addEmails_(sh, colNo, set) {
+  const last = sh.getLastRow(), STEP = 50000;
+  for (let r = 1; r <= last; r += STEP) {
+    sh.getRange(r, colNo, Math.min(STEP, last - r + 1), 1).getValues().forEach(function (v) {
+      splitEmails_(v[0]).forEach(function (x) { set.add(x.toLowerCase()); });
+    });
   }
-  return { ok: true, targets: targets, remaining: priorityRemaining + remaining + resendRemaining,
-           priorityRemaining: priorityRemaining, poolRemaining: remaining, resendRemaining: resendRemaining };
 }
 
 function priorityTargets_(limit, doneEmails, picked, agEmails, agNames, ex) {
@@ -230,9 +237,10 @@ function priorityTargets_(limit, doneEmails, picked, agEmails, agNames, ex) {
       const cands = (cFooter >= 0 ? splitEmails_(row[cFooter]) : [])
         .concat(cEmail >= 0 ? splitEmails_(row[cEmail]) : []);
       if (cands.some(function (x) { return agEmails.has(x.toLowerCase()); })) continue;
+      if (cands.some(function (x) { return doneEmails.has(x.toLowerCase()); })) continue;   // 주소가 여러 개면 하나라도 보냈으면 뺌
       const pick = cands.map(function (x) { return x.toLowerCase(); }).filter(function (l) {
         const d = l.split('@')[1];
-        return RESEND_SKIP_DOMAINS.indexOf(d) < 0 && !BAD_DOMAIN_RE.test(d) && !doneEmails.has(l) && !picked.has(l);
+        return RESEND_SKIP_DOMAINS.indexOf(d) < 0 && !BAD_DOMAIN_RE.test(d) && !picked.has(l);
       })[0];
       if (!pick) continue;
       if (isExcluded_(ex, [name, cBiz >= 0 ? row[cBiz] : ''], pick)) continue;
@@ -242,28 +250,6 @@ function priorityTargets_(limit, doneEmails, picked, agEmails, agNames, ex) {
                                                  kw: cKw >= 0 ? bestKeyword_(row[cKw]) : '' });
     }
   });
-  return { targets: targets, remaining: remaining };
-}
-
-function resendTargets_(limit, doneEmails, picked, ex) {
-  const sh = SpreadsheetApp.openById(RESEND_SHEET_ID).getSheets()[0];
-  const n = sh.getLastRow() - 1;
-  if (n <= 0) return { targets: [], remaining: 0 };
-  const vals = sh.getRange(2, 1, n, 2).getValues();
-  const targets = [];
-  let remaining = 0;
-  for (let i = 0; i < n; i++) {
-    const em = String(vals[i][1] || '').trim().toLowerCase();
-    if (!EMAIL_RE.test(em)) continue;
-    if (RESEND_SKIP_DOMAINS.indexOf(em.split('@')[1]) >= 0) continue;
-    if (doneEmails.has(em) || picked.has(em)) continue;
-    const name = String(vals[i][0] || '');
-    if (AGENCY_NAME_RE.test(name)) continue;
-    if (isExcluded_(ex, [name], em)) continue;
-    picked.add(em);
-    remaining++;
-    if (targets.length < limit) targets.push({ id: 'R' + (i + 2), name: name, email: em });
-  }
   return { targets: targets, remaining: remaining };
 }
 
