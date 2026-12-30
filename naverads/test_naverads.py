@@ -3948,6 +3948,10 @@ class LowBalanceWordsTest(unittest.TestCase):
         self.assertEqual(s[1], "최근 28일 광고비 5원."); self.assertIn("최근 7일", s[2])
 
 
+# 아침 리포트는 naverads 폴더만 내려받음 (sparse-checkout). 영업 메일 폴더를 보는 시험은 전체를 받은 검사에서만 돎
+HAS_OUTREACH = os.path.isdir(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "outreach"))
+
+
 class HolidayTableTest(unittest.TestCase):
     """해마다 바뀌는 음력 명절 표와, 그 달력을 같이 쓰는 영업 메일 발송."""
 
@@ -3958,11 +3962,13 @@ class HolidayTableTest(unittest.TestCase):
         year = dt.date.today().year
         self.assertIn(year + 1, c.LUNAR, "내년 설날 · 부처님오신날 · 추석을 calendar_kr.LUNAR 에 추가하세요")
 
+    @unittest.skipUnless(HAS_OUTREACH, "광고 폴더만 내려받은 실행 (아침 리포트)")
     def test_outreach_checkout(self):
         """발송 작업은 필요한 폴더만 내려받음. 달력 폴더가 빠지면 발송이 시작도 못 함."""
         y = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".github", "workflows", "outreach.yml")).read()
         self.assertRegex(y, r"sparse-checkout: \|[^\n]*\n\s+outreach\n\s+naverads\n")
 
+    @unittest.skipUnless(HAS_OUTREACH, "광고 폴더만 내려받은 실행 (아침 리포트)")
     def test_outreach_rests(self):
         import importlib.util
         spec = importlib.util.spec_from_file_location("outreach_send", os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "outreach", "send.py"))
