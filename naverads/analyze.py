@@ -187,7 +187,7 @@ class Item:
             "rank": round(self.rank, 1), "bid": round(self.bid),
             "campaignId": self.campaign_id, "adgroupId": self.adgroup_id, "useGroupBid": self.use_group_bid,
             "suggestedBid": round(self.suggested_bid),
-            **{k: self.extra[k] for k in ("rawRoas", "qi", "maxCpc", "experiment", "intent", "leads", "cpl", "untracked", "brand", "reach", "soldKeep", "marginHeld", "soldBefore", "kwOff") if self.extra.get(k) is not None},
+            **{k: self.extra[k] for k in ("rawRoas", "qi", "maxCpc", "experiment", "intent", "leads", "cpl", "untracked", "brand", "reach", "soldKeep", "marginHeld", "soldBefore", "kwOff", "bidOnly") if self.extra.get(k) is not None},
             "verdict": self.verdict, "action": self.action, "note": self.note,
         }
 
@@ -484,6 +484,7 @@ def judge_efficiency(items: list[Item], s: Settings) -> None:
         it.real_roas = 0
         it.be = 1 / (s.margin / 100)
         notes = []
+        it.extra.pop("bidOnly", None)
         thin_down = bool(EFF_DOWN_MIN_CLICKS) and it.cost > 0 and EFF_DOWN_MIN_CLICKS <= jc < min_clk
         if thin_down and avg_cpc and cpc > avg_cpc * EFF_DOWN_CPC and ctr < avg_ctr:
             it.verdict = "감액"
@@ -498,6 +499,7 @@ def judge_efficiency(items: list[Item], s: Settings) -> None:
             notes.append(f"클릭당 {round(cpc):,}원 ({'같은 그룹' if it.adgroup_id in base else '계정'} 평균 {round(avg_cpc):,}원)인데 클릭률은 평균보다 낮음")
         elif it.level == "keyword" and it.rank and it.rank <= EFF_TOP_RANK and avg_cpc and cpc > avg_cpc:
             it.verdict = "감액"
+            it.extra["bidOnly"] = True      # 나쁜 키워드가 아니라 자리만 비쌈: 홈페이지가 시험 키워드를 끄지 않고 입찰가만 낮추게
             notes.append(f"평균 {it.rank:.1f}위 유지 비용이 큼 → 2~3위로 낮춰도 됨")
         elif EFF_UP and it.level == "keyword" and avg_ctr and ctr >= avg_ctr * EFF_UP_CTR and cpc <= avg_cpc \
                 and (not it.rank or it.rank > 2):
@@ -987,6 +989,8 @@ def apply_intent(items: list[Item], scores: dict[str, int], s: Settings) -> dict
         if it.extra.get("soldKeep"):
             continue           # AI 짐작보다 실제 전환이 먼저
         low_ok = it.verdict == "유지" and it.clk >= s.min_clicks
+        if sc < INTENT_LOW and avg_cpc and cpc >= avg_cpc * 0.8:
+            it.extra.pop("bidOnly", None)      # 손님이 될 검색어가 아니면 입찰가만의 문제가 아님
         if INTENT_LOW_MIN_CLICKS and it.verdict == "판단 보류" and it.clk >= INTENT_LOW_MIN_CLICKS:
             low_ok = True
         if low_ok and sc < INTENT_LOW and it.cost > 0 and avg_cpc and cpc >= avg_cpc * 0.8:
