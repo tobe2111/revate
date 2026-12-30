@@ -1100,13 +1100,18 @@ class InsightsTest(unittest.TestCase):
         from insights import segment_insights
         s = Settings(margin=25)                       # 손익분기 400%
         # 계정 전체가 손해(평균 ROAS 약 120%)여도 '모든 요일이 손해'라고 하지 않고, 평균보다 유독 나쁜 날만
-        rows = [{"key": w, "cost": 100000, "roas": r} for w, r in zip("월화수목금토일", [1.2, 1.25, 1.15, 1.2, 1.3, 0.5, 1.2])]
+        day = lambda w, r, n=40: {"key": w, "cost": 100000, "roas": r, "conv": r * n, "sales": r * 100000}
+        week = list(zip("월화수목금토일", [1.2, 1.25, 1.15, 1.2, 1.3, 0.5, 1.2]))
+        rows = [day(w, r) for w, r in week]
+        # 비율이 같아도 구매가 한 주 요일마다 몇 건뿐이면 우연일 수 있어 말하지 않음 (12-30)
+        self.assertEqual(segment_insights([day(w, r, 4) for w, r in week], "weekday", s), [])
         out = segment_insights(rows, "weekday", s)
         self.assertEqual(len(out), 1)
         self.assertIn("토요일", out[0]["title"])
         self.assertIn("토요일 50%", out[0]["detail"])           # 가중치 50% (하한)
         # 평균보다 좋아도 손익분기 아래면 '올려라'고 하지 않음
-        rows2 = [{"key": "PC", "cost": 100000, "roas": 1.0}, {"key": "모바일", "cost": 100000, "roas": 2.0}]
+        rows2 = [day("PC", 1.0), day("모바일", 2.0)]
+        self.assertTrue(segment_insights(rows2, "device", s))
         self.assertFalse([o for o in segment_insights(rows2, "device", s) if "잘 됨" in o["title"]])
 
     def test_shopping_products(self):
@@ -1669,7 +1674,7 @@ class OptimizeTest(unittest.TestCase):
         rows = []
         for h in range(24):      # 한 시간은 광고비의 약 4%, 혼자서는 8% 기준을 못 넘음
             night = h < 4
-            rows.append({"key": f"{h:02d}", "cost": 10000, "clk": 20, "conv": 0 if night else 2,
+            rows.append({"key": f"{h:02d}", "cost": 10000, "clk": 100, "conv": 0 if night else 10,
                          "sales": 0 if night else 60000})
         self.assertEqual(segment_insights([{**r, "roas": r["sales"] / r["cost"]} for r in rows], "hour", s), [])
         blocks = hour_blocks(rows, s)

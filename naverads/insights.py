@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import datetime as dt
 import math
+from statistics import NormalDist
 
 from analyze import Settings, pct, won
 from calendar_kr import day_off
@@ -76,10 +77,25 @@ def hour_blocks(rows: list[dict], s: Settings) -> list[dict]:
             for b, a in sorted(acc.items())]
 
 
+SEG_ERROR = 0.05          # 구간이 모두 똑같은 계정에서 '다르다'고 잘못 말할 확률 (한 종류 전체로)
+SEG_BASKET = 1.36         # 구매 한 건의 금액이 제각각이라 더 흔들리는 몫 (1 + 0.6²)
+
+
+def segment_sure(r: dict, cost: float, conv: float, sales: float, n: int) -> bool:
+    """이 구간의 매출이 '광고비 몫만큼'에서 우연이라 보기 어려울 만큼 벗어났나. 구간이 여럿이면(요일 7개) 그만큼 엄하게."""
+    if cost <= 0 or conv <= 0 or sales <= 0 or n < 2:
+        return False
+    share = r["cost"] / cost
+    sd = sales / conv * math.sqrt(conv * share * (1 - share) * SEG_BASKET)
+    line = NormalDist().inv_cdf(1 - SEG_ERROR / (2 * n))
+    return sd > 0 and abs(r["sales"] - share * sales) / sd >= line
+
+
 def segment_insights(rows: list[dict], kind: str, s: Settings) -> list[dict]:
     """계정 평균보다 확실히 나쁜/좋은 구간을 입찰 가중치 제안으로.
     (손익분기와 비교하면 계정 전체가 손해일 때 '모든 요일이 손해'처럼 쓸모없는 말이 나오므로, 계정 평균과 비교.
-     올리는 쪽은 그 구간이 손익분기도 넘을 때만.) 가중치는 '구간 ROAS ÷ 평균 ROAS' 를 50~150% 로 자른 값."""
+     올리는 쪽은 그 구간이 손익분기도 넘을 때만.) 구매 건수를 감안해 우연이라 보기 어려울 때만 말함: 예전엔 비율만 봐서, 요일이 모두 똑같아도
+    한 달 구매 30건인 계정의 99%에서 '○요일은 효율이 낮음'이 나왔음 (12-30 모의 시험). 가중치는 '구간 ROAS ÷ 평균 ROAS' 를 50~150% 로 자른 값."""
     total = sum(r["cost"] for r in rows)
     if total <= 0 or len(rows) < 2:
         return []
@@ -90,8 +106,11 @@ def segment_insights(rows: list[dict], kind: str, s: Settings) -> list[dict]:
     label = {"weekday": "요일", "hour": "시간대", "hourblock": "시간대", "device": "기기", "placement": "노출 지면", "media": "매체", "region": "지역", "age": "연령", "gender": "성별"}[kind]
     fmt = (lambda k: f"{k}요일") if kind == "weekday" else (lambda k: f"{k}시") if kind in ("hour", "hourblock") else (lambda k: k)
     weight = lambda r: round(max(0.5, min(1.5, r["roas"] / avg)) * 100)
-    bad = [r for r in rows if r["cost"] / total >= MIN_SHARE and r["roas"] < avg * 0.7]
-    good = [r for r in rows if r["cost"] / total >= MIN_SHARE and r["roas"] >= avg * 1.3 and r["roas"] >= be]
+    rows = [{"conv": 0, "sales": 0, **r} for r in rows]
+    conv, sales = sum(r["conv"] for r in rows), sum(r["sales"] for r in rows)
+    sure = [r for r in rows if segment_sure(r, total, conv, sales, len(rows))]
+    bad = [r for r in sure if r["cost"] / total >= MIN_SHARE and r["roas"] < avg * 0.7]
+    good = [r for r in sure if r["cost"] / total >= MIN_SHARE and r["roas"] >= avg * 1.3 and r["roas"] >= be]
     out = []
     kind = "hour" if kind == "hourblock" else kind      # 화면·메일은 '시간대' 한 종류로 다룸
     if bad:
