@@ -38,6 +38,7 @@ from analyze import Settings                       # noqa: E402
 from analyze_meta import analyze                   # noqa: E402
 import apply as applier                            # noqa: E402
 import copy_ideas                                  # noqa: E402
+import creatives                                   # noqa: E402
 import blocked                                     # noqa: E402
 import diagnose                                    # noqa: E402
 import effects                                    # noqa: E402
@@ -336,6 +337,7 @@ def cmd_demo(args) -> int:
     rep = analyze(daily, recent, prior, settings(args), basis=args.basis, account=acct)
     rep["pages"] = demo_data.PAGES
     rep["diagnosis"] = diagnose.diagnose(rep, recent, prior, basis=args.basis, vat=settings(args).vat, daily=daily, **demo_data.expert(daily))
+    add_creatives(rep, *demo_data.creative(rep))
     rep["ideas"] = {**demo_data.IDEAS, "at": dt.datetime.now(dt.timezone.utc).isoformat()}
     if args.push:
         dash = Dashboard.from_env()
@@ -533,6 +535,20 @@ def add_diagnosis(api: MetaAds, acct_id: str, rep: dict, recent: list[dict], pri
             people=soft(api.segment_rows, acct_id, since, until, "age,gender"))
     except Exception as e:     # noqa: BLE001
         summary(f"⚠️ 전문가 진단을 만들지 못해 빼고 올립니다 ({type(e).__name__})")
+        return
+    top = sorted((a for a in rep.get("ads") or [] if a.get("cost")), key=lambda a: -a["cost"])[:creatives.MAX_ADS]
+    add_creatives(rep, soft(api.creative_views, acct_id, since, until), soft(api.creative_kinds, acct_id, [str(a["id"]) for a in top]))
+
+
+def add_creatives(rep: dict, views: list[dict], made: list[dict]) -> None:
+    """소재 성적표 (creatives.py). 실패해도 진단과 리포트는 그대로."""
+    try:
+        c = creatives.build(rep, views, made)
+        if c:
+            rep["diagnosis"]["creative"] = c
+            rep["diagnosis"]["todo"] = list(rep["diagnosis"].get("todo") or []) + creatives.todo(c)
+    except Exception as e:     # noqa: BLE001
+        summary(f"⚠️ 소재 성적표 1곳을 만들지 못했습니다 ({type(e).__name__})")
 
 
 def add_ideas(api, acct: str, rep: dict, at: str = "") -> None:

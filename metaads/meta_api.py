@@ -239,6 +239,20 @@ class MetaAds:
             "level": "ad", "fields": "ad_id,impressions,quality_ranking,engagement_rate_ranking,conversion_rate_ranking",
             "time_range": json.dumps({"since": since, "until": until}), "limit": 500}))
 
+    def creative_views(self, account_id: str, since: str, until: str) -> list[dict]:
+        """소재마다 영상을 얼마나 봤는지 (creatives.py). 영상이 아니면 영상 칸이 비어 옴."""
+        return list(self.pages(f"{account_path(account_id)}/insights", {
+            "level": "ad", "fields": "ad_id,impressions,inline_link_clicks,actions,video_thruplay_watched_actions",
+            "time_range": json.dumps({"since": since, "until": until}), "limit": 500}))
+
+    def creative_kinds(self, account_id: str, ids: list[str]) -> list[dict]:
+        """소재의 모양(사진 · 영상 · 여러 장)과 만든 날."""
+        if not ids:
+            return []
+        return list(self.pages(f"{account_path(account_id)}/ads", {
+            "fields": "id,created_time,creative{object_type,video_id,object_story_spec,asset_feed_spec}", "limit": 50,
+            "filtering": json.dumps([{"field": "id", "operator": "IN", "value": ids}])}))
+
     def segment_rows(self, account_id: str, since: str, until: str, breakdowns: str) -> list[dict]:
         """캠페인별로 노출 위치 또는 나이 · 성별로 나눈 합계. 묶음 통계라 개인 정보는 없음."""
         keys = breakdowns.split(",")

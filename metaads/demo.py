@@ -141,4 +141,24 @@ def expert(daily: list[dict]) -> dict:
     }
 
 
+def creative(rep: dict) -> tuple[list[dict], list[dict]]:
+    """소재 성적표용 가상 자료: 이름에 '영상 · 릴스'가 있으면 영상으로 봄 (creatives.build 의 뒤 두 인자)."""
+    views, made = [], []
+    old = (dt.date.today() - dt.timedelta(days=41)).isoformat()
+    rates = ((0.31, 0.34), (0.12, 0.30), (0.24, 0.11), (0.23, 0.28))
+    n = 0
+    for a in rep["ads"]:
+        video = any(w in a["name"] for w in ("영상", "릴스"))
+        v = {"ad_id": a["id"], "impressions": a["imp"], "inline_link_clicks": a["clk"]}
+        if video:
+            hook, hold = rates[n % len(rates)]
+            n += 1
+            v["actions"] = [{"action_type": "video_view", "value": round(a["imp"] * hook)}]
+            v["video_thruplay_watched_actions"] = [{"action_type": "video_view", "value": round(a["imp"] * hook * hold)}]
+        views.append(v)
+        made.append({"id": a["id"], "created_time": old, "creative": {"object_type": "VIDEO"} if video else
+                     {"object_story_spec": {"link_data": {"child_attachments": [{}]} if "카드" in a["name"] else {}}, "object_type": "PHOTO"}})
+    return views, made
+
+
 SUMS = ("spend", "imp", "reach", "link_clk", "conv_click", "conv_view", "value_click", "value_view", "lead_click", "lead_view")
