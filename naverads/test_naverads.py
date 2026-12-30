@@ -3828,6 +3828,33 @@ class LowBalanceWordsTest(unittest.TestCase):
         self.assertEqual(s[1], "최근 28일 광고비 5원."); self.assertIn("최근 7일", s[2])
 
 
+class HolidayTableTest(unittest.TestCase):
+    """해마다 바뀌는 음력 명절 표와, 그 달력을 같이 쓰는 영업 메일 발송."""
+
+    def test_lunar(self):
+        import calendar_kr as c
+        self.assertEqual(c.day_off("2028-01-28"), "설날")          # 2028년 설은 1월 27일 (중국은 26일)
+        self.assertEqual(c.day_off("2028-01-25"), "")
+        year = dt.date.today().year
+        self.assertIn(year + 1, c.LUNAR, "내년 설날 · 부처님오신날 · 추석을 calendar_kr.LUNAR 에 추가하세요")
+
+    def test_outreach_checkout(self):
+        """발송 작업은 필요한 폴더만 내려받음. 달력 폴더가 빠지면 발송이 시작도 못 함."""
+        y = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".github", "workflows", "outreach.yml")).read()
+        self.assertRegex(y, r"sparse-checkout: \|[^\n]*\n\s+outreach\n\s+naverads\n")
+
+    def test_outreach_rests(self):
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("outreach_send", os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "outreach", "send.py"))
+        m = importlib.util.module_from_spec(spec)
+        sys.modules["outreach_send"] = m
+        spec.loader.exec_module(m)
+        for d in ("2027-01-01", "2027-02-08", "2027-02-09", "2027-03-01", "2027-05-03", "2027-09-14", "2027-09-16", "2027-01-02", "2026-11-27"):
+            self.assertTrue(m.rest_day(dt.date.fromisoformat(d)), d)
+        for d in ("2027-01-04", "2027-02-05", "2027-02-10", "2027-05-14"):
+            self.assertEqual(m.rest_day(dt.date.fromisoformat(d)), "", d)
+
+
 if __name__ == "__main__":
     unittest.main()
 

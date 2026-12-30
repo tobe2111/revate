@@ -49,6 +49,9 @@ from email.utils import format_datetime, make_msgid, parseaddr
 from html import escape as html_escape
 from pathlib import Path
 
+sys.path.append(str(Path(__file__).resolve().parent.parent / "naverads"))
+from calendar_kr import day_off   # noqa: E402
+
 HERE = Path(__file__).resolve().parent
 KST = dt.timezone(dt.timedelta(hours=9))
 
@@ -105,13 +108,21 @@ WARMUP_STEPS = [
     (1, 1950),   # 14주차부터 계속
 ]
 
-# 자동 예약 실행은 평일(월~금)에만. 아래 날짜도 쉼 (공휴일·쉬고 싶은 날을 "YYYY-MM-DD" 로 추가)
+# 자동 예약 실행은 평일(월~금)에만. 공휴일(설 · 추석 연휴와 대체공휴일 포함)은 광고 쪽 달력(naverads/calendar_kr.py)을 같이 씀.
+# 아래에는 그 밖에 쉬고 싶은 날과 임시공휴일만 "YYYY-MM-DD" 로 추가
 OFF_DATES = {
     "2026-11-27",  # 요청: 이날은 보내지 않음
-    "2026-12-25",  # 성탄절
-    "2027-01-01",  # 신정
-    "2027-03-01",  # 삼일절
 }
+
+
+def rest_day(d: dt.date) -> str:
+    """자동 발송을 쉬는 날이면 까닭, 아니면 ''."""
+    if d.weekday() >= 5:
+        return "주말"
+    if d.isoformat() in OFF_DATES:
+        return "쉬기로 한 날"
+    return day_off(d)
+
 
 MAX_DELAY = 60.0                # 메일 사이 평균 쉬는 시간(초) 상한, 적게 보내는 날은 띄엄띄엄
 # 하루 발송을 이 시간 안에 끝냄. 보내는 계정이 2개면 차례로 돌아서 GitHub 5시간 제한 안에 들도록 계정별로 나눔(SEND_WINDOW_MIN)
@@ -810,8 +821,8 @@ def main() -> None:
     mode = env("MODE", required=False, default="send").lower()
     today_kst = dt.datetime.now(KST).date()
     if mode == "send" and os.environ.get("TRIGGER") == "schedule" and (
-            today_kst.weekday() >= 5 or today_kst.isoformat() in OFF_DATES):
-        log(f"오늘({today_kst})은 주말/쉬는 날이라 자동 발송을 하지 않습니다.")
+            rest_day(today_kst)):
+        log(f"오늘({today_kst})은 쉬는 날({rest_day(today_kst)})이라 자동 발송을 하지 않습니다.")
         return
     smtp_user, smtp_pass = env("SMTP_USER"), env("SMTP_PASS")
     report_to = env("REPORT_TO")

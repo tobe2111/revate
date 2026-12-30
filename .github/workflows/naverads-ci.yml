@@ -6,10 +6,10 @@ name: 광고 분석 검사
 # 고객 계정 · 네트워크 · 비밀 값을 쓰지 않음 (가상 계정만).
 on:
   pull_request:
-    paths: [naverads/**, .github/workflows/naverads-ci.yml]
+    paths: [naverads/**, outreach/send.py, .github/workflows/outreach.yml, .github/workflows/naverads-ci.yml]
   push:
     branches: [main]
-    paths: [naverads/**, .github/workflows/naverads-ci.yml]
+    paths: [naverads/**, outreach/send.py, .github/workflows/outreach.yml, .github/workflows/naverads-ci.yml]
   workflow_dispatch:
 
 permissions:
