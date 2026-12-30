@@ -8,7 +8,9 @@ id 는 날마다 같은 제안이면 같게 만들어, 홈페이지가 '며칠�
 """
 from __future__ import annotations
 
+import math
 import re
+from statistics import NormalDist
 from alerts import LOW_BALANCE_DAYS, left_label
 
 SEARCH_TERM_DAYS = 7      # 검색어 보고서 기간 (collect.SEARCH_TERM_DAYS 와 같게)
@@ -258,7 +260,9 @@ def build_plan(report: dict) -> list[dict]:
             avg = total / clk_t
             for r in rows:
                 c, k = r.get("cost") or 0, r.get("clk") or 0
-                if k and c / total >= SEG_SHARE and c / k >= avg * SEG_CPC:
+                # 클릭 몇 번이 우연히 비쌌던 구간은 뺌 (클릭마다 값의 흔들림은 넉넉히 60%로, 구간이 여럿이면 그만큼 엄하게)
+                line = NormalDist().inv_cdf(1 - 0.05 / (2 * len(rows)))
+                if k and c / total >= SEG_SHARE and c / k >= avg * SEG_CPC and c / k * math.exp(-line * 0.6 / math.sqrt(k)) >= avg:
                     w = max(70, min(90, round(avg / (c / k) * 100 / 10) * 10))     # 한 번에 30% 넘게 내리지 않음
                     dev = DEVICE_API.get(r["key"]) if kind == "device" else None
                     targets, share = weight_targets(items, dev, w) if dev else ([], 1.0)
