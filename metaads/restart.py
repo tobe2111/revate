@@ -72,4 +72,12 @@ def fetch(api, acct_id: str, info: dict, vat: bool = True, today: dt.date | None
         px = api.pixels(acct_id)
     except Exception:      # noqa: BLE001  권한이 없으면 픽셀 이야기를 하지 않음
         px = None
-    return plan(info, rows, px, vat)
+    out = plan(info, rows, px, vat)
+    try:      # 거절된 광고 · 지출 한도도 켜기 전에 풀어야 함 (계정 상태는 위 점검에 이미 있음)
+        import blocked
+        ads = api.blocked_ads(acct_id, blocked.STATES)
+        out["checks"] += [{"ok": False, "title": x["title"], "how": f"{x['why']} {x['how']}"}
+                          for x in blocked.find({**info, "account_status": 1}, ads, recent_days=LOOK_DAYS)]
+    except Exception:      # noqa: BLE001
+        pass
+    return out

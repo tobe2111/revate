@@ -76,7 +76,7 @@ FIRST = {"cpm": "노출 단가부터 낮추기", "ctr": "새 소재부터 넣기
 def next_todos(c: dict | None, todo) -> list[dict]:
     """다음 달 할 일: 한 달 비용이 오른 가장 큰 원인을 맨 앞에. 최근 7일로 본 원인(cause)은 기간이 달라 뺌."""
     head = [{"title": FIRST[c["main"]], "why": "이번 달 1건 비용이 오른 가장 큰 원인입니다.", "how": dg.cause_text(c)["how"]}] if c and c.get("worse") else []
-    return (head + [{k: x[k] for k in ("title", "why", "how")} for x in todo if x.get("type") != "cause"])[:4]
+    return (head + [{k: x[k] for k in ("title", "why", "how")} for x in todo if x.get("type") not in ("cause", "health")])[:4]
 
 
 def summary(m: dict) -> list[str]:

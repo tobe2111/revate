@@ -38,6 +38,7 @@ from report import build_html, payload, rule_comment          # noqa: E402
 import apply as applier                                        # noqa: E402
 import copy_ideas as ci                                        # noqa: E402
 import diagnose as dg                                          # noqa: E402
+import blocked                                                 # noqa: E402
 import journey as jn                                           # noqa: E402
 import restart as rs                                           # noqa: E402
 import month_report as mr                                      # noqa: E402
@@ -375,6 +376,57 @@ class PageTest(unittest.TestCase):
             self.assertEqual(run.main(["warmup", "--calls", "9", "--interval", "0"]), 0)
         self.assertEqual(fake.me.call_count + fake.account.call_count + fake.get.call_count, 9)
         fake.post.assert_not_called()
+
+
+class HealthTest(unittest.TestCase):
+    NOW = dt.datetime(2026, 12, 13, tzinfo=dt.timezone.utc)
+    OK = {"account_status": 1, "spend_cap": "0", "amount_spent": "500", "currency": "KRW"}
+
+    def ad(self, i, state, updated="2026-12-01T00:00:00+0000", **kw):
+        return {"id": i, "name": f"광고{i}", "status": "ACTIVE", "effective_status": state, "updated_time": updated, **kw}
+
+    def titles(self, info=None, ads=(), **kw):
+        return [x["title"] for x in blocked.find({**self.OK, **(info or {})}, list(ads), now=self.NOW, **kw)]
+
+    def test_account(self):
+        self.assertEqual(self.titles(), [])
+        self.assertIn("결제 문제", self.titles({"account_status": 3})[0])
+        cap = {"spend_cap": "1000000", "amount_spent": "700000"}
+        self.assertIn("약 3일치", self.titles(cap, per_day=100000)[0])
+        self.assertIn("하루치도 안", self.titles({**cap, "amount_spent": "950000"}, per_day=100000)[0])
+        self.assertEqual(self.titles(cap, per_day=10000), [])
+        self.assertIn("다 썼습니다", self.titles({**cap, "amount_spent": "1000000"})[0])
+
+    def test_ads(self):
+        why = {"ad_review_feedback": {"global": {"Personal Attributes": "설명"}}}
+        got = blocked.find(self.OK, [self.ad("1", "DISAPPROVED", **why), self.ad("2", "DISAPPROVED", "2025-01-01T00:00:00+0000"),
+                                    {**self.ad("3", "DISAPPROVED"), "status": "PAUSED"}], now=self.NOW)
+        self.assertEqual(got[0]["title"], "메타가 거절한 광고 1개")          # 옛날 것 · 사람이 끈 것은 뺌
+        self.assertIn("Personal Attributes", got[0]["why"])
+        self.assertIn("2개", self.titles(ads=[self.ad("1", "DISAPPROVED"), self.ad("2", "DISAPPROVED", "2025-01-01T00:00:00+0000")], spent_ids=["2"])[0])
+        self.assertEqual(self.titles(ads=[self.ad("4", "PENDING_REVIEW", "2026-12-12T12:00:00+0000")]), [])
+        self.assertIn("검토 중", self.titles(ads=[self.ad("4", "PENDING_REVIEW", "2026-12-10T00:00:00+0000")])[0])
+        self.assertIn("한도 초과", blocked.find(self.OK, [self.ad("5", "WITH_ISSUES", issues_info=[{"error_summary": "한도 초과"}])], now=self.NOW)[0]["why"])
+
+    def test_attach(self):
+        rep = {"diagnosis": {"todo": [{"type": "goal", "title": "기존"}]}, "alerts": [{"type": "stopped", "detail": "멈춤."}, {"type": "spike", "detail": "급증."}]}
+        found = blocked.find({**self.OK, "account_status": 3}, [self.ad("1", "DISAPPROVED")], now=self.NOW)
+        blocked.attach(rep, found)
+        self.assertEqual([x["type"] for x in rep["diagnosis"]["todo"]], ["health", "health", "goal"])
+        self.assertIn("결제 문제", rep["alerts"][0]["detail"])
+        self.assertEqual(rep["alerts"][1]["detail"], "급증.")
+        self.assertEqual([x["title"] for x in mr.next_todos(None, [{"why": "", "how": "", **x} for x in rep["diagnosis"]["todo"]])], ["기존"])     # 월간 보고서에는 그날 고칠 일을 넣지 않음
+
+    def test_never_blocks_report(self):
+        api = mock.MagicMock()
+        api.blocked_ads.side_effect = MetaAdsError("x", 100)
+        rep = {"diagnosis": {"todo": []}, "alerts": []}
+        run.add_health(api, "1", rep, {**self.OK, "account_status": 3}, [])
+        self.assertEqual(len(rep["diagnosis"]["todo"]), 1)
+        api.window_ad_rows.return_value, api.pixels.return_value = [], []
+        self.assertEqual(len(rs.fetch(api, "1", self.OK)["checks"]), 2)
+        api.blocked_ads.side_effect, api.blocked_ads.return_value = None, [self.ad("1", "DISAPPROVED", dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S+0000"))]
+        self.assertIn("거절", rs.fetch(api, "1", self.OK)["checks"][-1]["title"])
 
 
 class ApplyTest(unittest.TestCase):

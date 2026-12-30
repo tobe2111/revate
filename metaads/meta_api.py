@@ -181,7 +181,7 @@ class MetaAds:
 
     def account(self, account_id: str) -> dict:
         return self.get(account_path(account_id),
-                        {"fields": "id,name,account_status,currency,timezone_name,amount_spent,min_daily_budget"})
+                        {"fields": "id,name,account_status,currency,timezone_name,amount_spent,spend_cap,min_daily_budget"})
 
     # ───── 페이지 ─────
     def managed_pages(self) -> list[dict]:
@@ -222,6 +222,12 @@ class MetaAds:
         return list(self.pages(f"{account_path(account_id)}/adsets", {
             "fields": "id,name,effective_status,optimization_goal,learning_stage_info", "limit": 200,
             "effective_status": json.dumps(["ACTIVE"])}))
+
+    def blocked_ads(self, account_id: str, states) -> list[dict]:
+        """거절 · 문제 · 검토 중인 광고와 메타가 적어 준 이유 (blocked.py)."""
+        return list(self.pages(f"{account_path(account_id)}/ads", {
+            "fields": "id,name,status,effective_status,updated_time,ad_review_feedback,issues_info", "limit": 100,
+            "effective_status": json.dumps(list(states))}))
 
     def pixels(self, account_id: str) -> list[dict]:
         """이 계정이 쓰는 픽셀과 마지막으로 신호를 받은 때."""

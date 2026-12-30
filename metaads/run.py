@@ -38,6 +38,7 @@ from analyze import Settings                       # noqa: E402
 from analyze_meta import analyze                   # noqa: E402
 import apply as applier                            # noqa: E402
 import copy_ideas                                  # noqa: E402
+import blocked                                     # noqa: E402
 import diagnose                                    # noqa: E402
 import effects                                    # noqa: E402
 import month_report                                # noqa: E402
@@ -501,7 +502,20 @@ def fetch_report(api: MetaAds, acct_id: str, args):
                   account={"id": info.get("id"), "name": info.get("name", ""), "currency": info.get("currency")})
     rep["pages"] = account_pages(api, acct_id)
     add_diagnosis(api, acct_id, rep, recent, prior, p, args, daily)
+    add_health(api, acct_id, rep, info, recent)
     return rep, info
+
+
+def add_health(api: MetaAds, acct_id: str, rep: dict, info: dict, recent: list[dict]) -> None:
+    """결제 · 지출 한도 · 거절된 광고 (blocked.py). 광고 상태를 못 읽어도 계정 상태는 말하고, 리포트는 늘 올림."""
+    try:
+        ads = api.blocked_ads(acct_id, blocked.STATES)
+    except Exception:      # noqa: BLE001
+        ads = []
+    try:
+        blocked.attach(rep, blocked.find(info, ads, spent_ids=[r["ad_id"] for r in recent], per_day=sum(r["spend"] for r in recent) / 7))
+    except Exception as e:     # noqa: BLE001
+        summary(f"⚠️ 거절 · 결제 점검 1곳을 만들지 못해 빼고 올립니다 ({type(e).__name__})")
 
 
 def add_diagnosis(api: MetaAds, acct_id: str, rep: dict, recent: list[dict], prior: list[dict], p: dict, args, daily: list[dict] = ()) -> None:
