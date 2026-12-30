@@ -989,7 +989,7 @@ def apply_intent(items: list[Item], scores: dict[str, int], s: Settings) -> dict
         if it.extra.get("soldKeep"):
             continue           # AI 짐작보다 실제 전환이 먼저
         low_ok = it.verdict == "유지" and it.clk >= s.min_clicks
-        if sc < INTENT_LOW and avg_cpc and cpc >= avg_cpc * 0.8:
+        if it.verdict == "감액" and sc < INTENT_LOW and avg_cpc and cpc >= avg_cpc * 0.8:
             it.extra.pop("bidOnly", None)      # 손님이 될 검색어가 아니면 입찰가만의 문제가 아님
         if INTENT_LOW_MIN_CLICKS and it.verdict == "판단 보류" and it.clk >= INTENT_LOW_MIN_CLICKS:
             low_ok = True
