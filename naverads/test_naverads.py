@@ -2260,6 +2260,18 @@ class WatchTest(unittest.TestCase):
         api.stats = lambda *a, **k: {"cmp-1": {"salesAmt": 25000, "clkCnt": 10}}
         self.assertEqual(watch.check_client(api, "1", self.now(15), off), watch.check_client(api, "1", self.now(15), prof))      # 급증 기준은 그대로
 
+    def test_stopped_alert_says_yesterday_started_late(self):
+        import watch, insights
+        idx = {"camphour": {"2026-11-28": {"c": {"9": {"impCnt": 5}}}, "2026-11-29": {"c": {"9": {"impCnt": 0}, "14": {"impCnt": 7}}, "d": {"18": {"impCnt": 3}}}}}
+        self.assertEqual(insights.last_start(idx, "2026-11-29"), 14)
+        self.assertIsNone(insights.last_start(idx, "2026-11-27"))
+        prof = {"days": 14, "runDays": 14, "until": "2026-11-29", "hour": {str(h): {"salesAmt": 14000, "clkCnt": 28} for h in range(24)}}
+        text = lambda h, **k: [x["detail"] for x in watch.check_client(self.hourly_api({}), "1", self.now(h), {**prof, **k}) if x["type"] == "stopped"]
+        self.assertIn("어제도 14시에야", text(14, lastStart=14)[0])          # 알림은 그대로, 단서만 붙임
+        for h, k in [(18, {"lastStart": 14}), (14, {"lastStart": 0}), (14, {}), (14, {"lastStart": 14, "until": "2026-11-28"})]:
+            self.assertEqual(len(text(h, **k)), 1)
+            self.assertNotIn("어제도", text(h, **k)[0])
+
     def test_profiles_file_roundtrip(self):
         import watch, run, tempfile
         d = tempfile.mkdtemp()

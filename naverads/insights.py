@@ -413,6 +413,13 @@ def off_hours(index: dict, cid: str | None = None) -> list[int]:
             and sum(d.get(h, 0) for d in old) / len(old) * OFF_DAYS >= OFF_MIN_IMP]
 
 
+def last_start(index: dict, until: str) -> int | None:
+    """어제(until) 광고가 처음 나간 시간. 어제 보고서가 없거나 안 나갔으면 None(모름)."""
+    camps = (index.get("camphour") or {}).get(until) or {}
+    hs = [int(h) for v in camps.values() for h, x in v.items() if to_num(x.get("impCnt")) > 0]
+    return min(hs) if hs else None
+
+
 def live_hours(rows: list[dict], off: list[int] | None) -> list[dict]:
     """시간대 제안에 쓸 줄: 지금은 안 나가는 시간을 뺌 (표에는 그대로 보여 줌)."""
     return [r for r in rows if int(to_num(r["key"])) not in off] if off else rows
