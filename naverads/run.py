@@ -591,9 +591,10 @@ def main() -> None:
                 if not mark_sent_safely(dash, client["id"], today.isoformat()):
                     log(f"{n}번째: 보냄 기록 실패")
 
-            if month:   # 월말 보고서, 실패해도 이 고객의 일일 처리는 성공으로 둠 (실패는 따로 세어 알림)
-                mnote = send_monthly(dash, mailer, api, client, conf, s, month, emails, stop=mode == "send", tracking=report.get("tracking"),
-                                     todos=next_todos(report, month, today), today=today)
+            due = month or missed_month(today, conf)
+            if due:   # 월말 보고서, 실패해도 이 고객의 일일 처리는 성공으로 둠 (실패는 따로 세어 알림)
+                mnote = send_monthly(dash, mailer, api, client, conf, s, due, emails, stop=mode == "send", tracking=report.get("tracking"),
+                                     todos=next_todos(report, due, today), today=today)
                 note += mnote
                 if "실패" in mnote:
                     failed_partial += 1
@@ -671,6 +672,12 @@ def customer_emails(conf: dict) -> list[str]:
 # 예전 오류로 숫자가 빠진 채 저장된 월간 보고서를 한 번 다시 만드는 날 (첫날 실패하면 다음 날 한 번 더).
 # 2026-11: 12-01 에 만들 때 파워링크 캠페인과 확장 검색에서 나간 돈이 빠졌음 (12-06 · 12-25 에 고침)
 MONTHLY_REDO = {(2026, 11): ("2026-12-26", "2026-12-27")}
+
+
+def missed_month(today: dt.date, conf: dict) -> tuple[int, int] | None:
+    """1일에 결산을 못 만든 고객: 7일까지 매일 아침 다시 만듦 (홈페이지가 noMonth 로 알려 줌). 예전엔 그날 실패하면 사람이 손으로 돌릴 때까지 없었음."""
+    y, m = previous_month(today)
+    return (y, m) if 2 <= today.day <= 7 and conf.get("noMonth") == f"{y}-{m:02d}" else None
 
 
 def redo_month(today: dt.date, conv: float = 0) -> tuple[int, int] | None:
