@@ -6705,6 +6705,34 @@ class DetailBreakdownTest(unittest.TestCase):
         self.assertEqual(c["last"], {"date": "2026-12-07", "hours": {9: 80, 16: 20}})   # 시간 설정을 바꾼 다음 날 바로 확인
         self.assertIsNone(run_times({"kwdev": {}, "camphour": {}, "days": []}, {"cmp-1": "쇼핑"}, {}))
 
+    def test_hours_turned_off_get_no_bid_advice(self):
+        from insights import off_hours, live_hours, run_times
+        from leads import segment_leads
+        from plan import build_plan
+        cell = lambda n: {"impCnt": n, "clkCnt": 1, "salesAmt": n}
+        day = lambda *hs, c="c1": {c: {str(h): cell(20) for h in hs}}
+        old = {f"2026-12-{d:02d}": day(9, 12, 20, 21) for d in range(1, 6)}
+        new = {f"2026-12-{d:02d}": day(9, 12) for d in (6, 7, 8)}
+        ix = {"camphour": {**old, **new}, "days": sorted({**old, **new})}
+        self.assertEqual(off_hours(ix), [20, 21])
+        self.assertEqual(run_times(ix, {"c1": "쇼핑"}, {})["rows"][0]["off"], [20, 21])
+        self.assertEqual(off_hours({"camphour": {**old, "2026-12-06": day(9), "2026-12-07": day(9)}}), [])      # 이틀째는 아직 모름
+        self.assertEqual(off_hours({"camphour": new}), [])                                                    # 견줄 앞 자료가 없음
+        both = {d: {**v, **day(20, 21, c="c2")} for d, v in ix["camphour"].items()}
+        self.assertEqual(off_hours({"camphour": both}), [])                                                   # 다른 캠페인이 그 시간에 나감
+        self.assertEqual(off_hours({"camphour": both}, "c1"), [20, 21])
+        rare = {d: {"c1": {**v["c1"], **({"3": cell(1)} if d < "2026-12-06" else {})}} for d, v in ix["camphour"].items()}
+        self.assertNotIn(3, off_hours({"camphour": rare}))                                                    # 원래 드문 새벽
+        self.assertEqual([r["key"] for r in live_hours([{"key": "09"}, {"key": "20"}], [20])], ["09"])
+        rows = lambda: [{"key": f"{h:02d}", "cost": 10000, "clk": 100 if h < 20 else 10, "conv": 0, "sales": 0, "roas": 0, "profit": 0} for h in (9, 12, 20)]
+        rep = {"mode": "efficiency", "period": {"days": 28}, "totals": {"cost": 30000, "clk": 210}, "items": [], "breakdown": {"hour": rows()}}
+        ids = lambda r: [p["id"] for p in build_plan(r) if p["id"].startswith("cpc:hour")]
+        self.assertEqual(ids(rep), ["cpc:hour:20~23시"])
+        self.assertEqual(ids({**rep, "offHours": [20, 21]}), [])
+        lead = {"byHour": [0] * 9 + [10] + [0] * 2 + [10] + [0] * 11}
+        self.assertIn("20~23시", segment_leads(lead, {"hour": rows()})[0]["title"])
+        self.assertFalse(any("20~23시" in x["title"] for x in segment_leads(lead, {"hour": rows()}, [20, 21])))
+
     def test_weekday_rows_count_impressions(self):
         from insights import weekday_rows
         rows = weekday_rows([{"date": "2026-12-04", "cost": 10, "clk": 1, "sales": 0, "imp": 70},

@@ -390,6 +390,34 @@ def detail_index(ad_days: dict[str, list[list[str]]]) -> dict:
     return {"kwdev": kw, "camphour": camp, "days": sorted(ad_days or {})}
 
 
+OFF_DAYS = 3              # 최근 이만큼 나간 날 내내 0번이면 지금은 안 나가는 시간으로 봄
+OFF_MIN_IMP = 10          # 평소대로면 그동안 이만큼은 노출됐어야 (원래 드문 새벽의 0번은 우연)
+
+
+def off_hours(index: dict, cid: str | None = None) -> list[int]:
+    """전에는 나갔는데 최근 사흘(나간 날) 내내 노출이 0번인 시간. cid 가 없으면 계정 전체.
+    12-30: 시간대 제안은 2주 치를 합쳐 봐서, 며칠 전에 꺼 둔 저녁에도 '입찰을 올리세요 · 내리세요'가 2주 동안 계속 나올 뻔함."""
+    days = []
+    for _, camps in sorted((index.get("camphour") or {}).items()):
+        hs: dict[int, float] = {}
+        for k, v in camps.items():
+            if cid is None or k == cid:
+                for h, x in v.items():
+                    hs[int(h)] = hs.get(int(h), 0) + to_num(x.get("impCnt"))
+        if sum(hs.values()) > 0:
+            days.append(hs)
+    old, new = days[:-OFF_DAYS], days[-OFF_DAYS:]
+    if len(old) < OFF_DAYS:
+        return []
+    return [h for h in range(24) if not any(d.get(h) for d in new)
+            and sum(d.get(h, 0) for d in old) / len(old) * OFF_DAYS >= OFF_MIN_IMP]
+
+
+def live_hours(rows: list[dict], off: list[int] | None) -> list[dict]:
+    """시간대 제안에 쓸 줄: 지금은 안 나가는 시간을 뺌 (표에는 그대로 보여 줌)."""
+    return [r for r in rows if int(to_num(r["key"])) not in off] if off else rows
+
+
 def run_times(index: dict, names: dict[str, str], budgets: dict[str, float]) -> dict | None:
     """캠페인마다 실제로 언제 나갔나: 요일별 · 시간별 노출, 하루 예산, 가장 최근 날의 시간별 노출.
     12-30 한 고객이 '주말에 나가나요? 5시 뒤에는요? 하루 예산은요?'를 물었는데 리포트 한곳에서 답할 수 없었음.
@@ -416,7 +444,8 @@ def run_times(index: dict, names: dict[str, str], budgets: dict[str, float]) -> 
                     a[i] += v[k]
         if ran:
             rows.append({"id": cid, "name": name, "budget": round(budgets.get(cid) or 0), "ranDays": ran, "dayCost": round(cost / ran),
-                         "weekday": week, "hours": {h: [round(x) for x in hours[h]] for h in sorted(hours)}, "last": last})
+                         "weekday": week, "hours": {h: [round(x) for x in hours[h]] for h in sorted(hours)}, "last": last,
+                         **({"off": off} if (off := off_hours(index, cid)) else {})})
     rows.sort(key=lambda r: -r["dayCost"] * r["ranDays"])
     return {"since": days[0], "until": days[-1], "days": len(days), "rows": rows[:12]} if rows else None
 
