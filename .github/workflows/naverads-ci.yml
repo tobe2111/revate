@@ -31,6 +31,11 @@ jobs:
       - run: pip install --quiet -r naverads/requirements.txt
       - name: 시험
         run: python -m unittest naverads/test_naverads.py
+      # 아침 리포트는 naverads 폴더만 내려받음. 다른 폴더에 기대는 시험이 들어오면 아침에야 깨지므로 같은 조건으로 한 번 더
+      - name: 아침 실행과 같은 조건으로 시험 (naverads 폴더만)
+        run: |
+          mkdir "$RUNNER_TEMP/only" && cp -r naverads "$RUNNER_TEMP/only/" && cd "$RUNNER_TEMP/only"
+          python -m unittest naverads/test_naverads.py
 
   # 날짜가 지나면 깨지는 시험을 합치기 전에 찾음: 40일 뒤 새벽 · 저녁의 시계로 같은 시험을 한 번 더
   future:
