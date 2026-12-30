@@ -224,6 +224,8 @@ def build_plan(report: dict) -> list[dict]:
         add(f"shift:{b.get('fromId')}:{b.get('toId')}", "budget", b["title"], b.get("detail", "") + " (총 광고비는 그대로)",
             "budget", "보통")
     for b in report.get("budgetLimited") or []:
+        if b.get("once"):          # 하루만 일찍 멈춘 것은 할 일이 아님 (노출 시간을 새로 정했을 수도 있음)
+            continue
         more = "늘리기보다" not in str(b.get("detail"))
         add(f"budget:{b.get('campaignId')}", "budget",
             f"'{b['campaign']}' " + ("하루 예산 늘리기" if more else "입찰가 낮춰 하루 예산 오래 쓰기") if b.get("campaign") and b.get("stopHour") else b.get("title", ""),

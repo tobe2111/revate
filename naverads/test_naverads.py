@@ -6708,6 +6708,27 @@ class DetailBreakdownTest(unittest.TestCase):
         self.assertEqual(len(run(old)), 1)                                                  # 남은 날은 밤까지 나감 = 진짜 소진
         self.assertEqual(run({**{f"2026-12-0{d}": hrs(16, 500) for d in (4, 5, 6)}, **old}), [])   # 바꾼 지 사흘이면 알아봄
 
+    def test_budget_just_lowered_or_schedule_just_set(self):
+        from optimize import budget_exhaustion, budget_shift
+        from plan import build_plan
+        hrs = lambda end, cost: {"c1": {str(h): {"impCnt": 10, "salesAmt": cost / (end - 8)} for h in range(9, end + 1)}}
+        camp = [{"nccCampaignId": "c1", "name": "쇼핑", "useDailyBudget": True, "dailyBudget": 1000}]
+        run = lambda past, spent=950, avg=900: budget_exhaustion(camp, hrs(16, spent), {"c1": spent}, {"c1": "증액"}, {"c1": avg}, "profit", past)
+        days = lambda *xs: {f"2026-12-{i + 1:02d}": hrs(*x) for i, x in enumerate(xs)}
+        self.assertEqual(run(None, 1300), [])                                   # 어제 쓴 돈이 지금 예산보다 훨씬 많음 = 그 뒤에 낮춘 것
+        self.assertEqual(len(run(None, 1100)), 1)                               # 네이버가 조금 넘겨 쓴 것은 소진
+        self.assertFalse(run(None, 950, 1300)[0]["steady"])                     # 낮추기 전 돈이 섞인 평균으로 '늘 모자람'이라 하지 않음
+        self.assertTrue(run(None)[0]["steady"])
+        first = run(days(*[(22, 900)] * 5, (16, 950)))[0]                       # 이틀 전까지 밤까지 나감
+        self.assertTrue(first["once"] and not first["steady"])
+        self.assertIn("노출 시간을 새로 정하셨다면 정상", first["detail"])
+        self.assertNotIn("추천합니다", first["detail"])
+        self.assertEqual([p for p in build_plan({"budgetLimited": [first]}) if p.get("id", "").startswith("budget:")], [])
+        self.assertEqual(run(days((22, 900), (16, 950), (16, 850), (16, 960))), [])     # 나흘째 같은 시각, 돈이 남은 날도 있음 = 시간 설정
+        real = run(days((16, 950), (16, 970), (16, 960), (16, 990)))                # 같은 시각이어도 날마다 다 씀 = 진짜 소진
+        self.assertTrue(real[0]["steady"])
+        self.assertEqual(len(run(days((15, 950), (17, 850), (16, 960)))), 1)     # 멈추는 시각이 날마다 다름 = 진짜 소진
+
     def test_index_keyword_device_and_campaign_hours(self):
         from insights import detail_index
         ix = detail_index(self.AD)

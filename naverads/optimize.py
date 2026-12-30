@@ -16,6 +16,7 @@ BID_GRID = (0.7, 0.85, 1.0, 1.15, 1.3)
 MAX_BID_OPT = 60          # 고객사당 입찰가 최적화할 키워드 수 (호출 수 제한)
 LOW_QI = 3                # 네이버 품질 점수(연관성 · 예상 클릭, 각 1~10) 이 이하면 낮음
 BUDGET_STEADY_SHARE = 0.8  # 최근 7일 하루 평균이 예산의 이 비율 이상이면 '늘 모자람'
+BUDGET_CHANGED = 1.2       # 쓴 돈이 지금 예산의 이 배를 넘으면 그 사이 예산을 낮춘 것 (네이버가 조금 넘겨 쓰는 것은 봐줌)
 BUDGET_STOP_HOUR = 21     # 이 시각 전에 광고가 멈췄으면 '예산 소진'
 
 
@@ -407,13 +408,30 @@ SCHED_DAYS = 3        # 돈이 남았는데도 같은 시각에 멈춘 날이 �
 def timed_stop(cid: str, budget: float, last: int, past: dict[str, dict] | None) -> bool:
     """돈이 남은 날(예산의 80% 미만)에도 늘 이 시각까지만 나갔으면, 예산이 떨어진 게 아니라 일부러 시간을 정해 둔 것.
     12-30 한 고객이 '오후 5시 뒤에는 끄기'를 부탁함: 그대로면 매일 '예산이 17시쯤 바닥남'이라 하고 예산 올리기까지 권함."""
-    ends = []
+    days = day_ends(cid, past)
+    ends = [e for e, cost in days if cost < budget * 0.8]
+    # 최근 것부터: 설정을 바꾸기 전 날이 섞여도 바꾼 뒤 사흘이면 알아봄
+    if len(ends) >= SCHED_DAYS and all(e <= last for e in ends[-SCHED_DAYS:]):
+        return True
+    # 예산이 빠듯해 거의 다 쓰는 곳: 어제까지 나흘이 똑같은 시각에 끝났고, 그중 돈이 남은 날(90% 미만)이 있으면 시간 설정
+    near = days[-SCHED_DAYS:]
+    return len(near) >= SCHED_DAYS and all(e == last for e, _ in near) and any(cost < budget * 0.9 for _, cost in near)
+
+
+def day_ends(cid: str, past: dict[str, dict] | None) -> list[tuple[int, float]]:
+    """지난 날마다 (마지막으로 노출된 시각, 그날 광고비), 오래된 날부터. 쉰 날 · 시간대를 못 읽은 날은 뺌."""
+    out = []
     for _, camps in sorted((past or {}).items()):
         hs = {int(to_num(h)): v for h, v in (camps.get(cid) or {}).items() if to_num(v.get("impCnt")) > 0}
-        if len(hs) >= 3 and sum(to_num(v.get("salesAmt")) for v in hs.values()) < budget * 0.8:
-            ends.append(max(hs))
-    # 최근 것부터: 설정을 바꾸기 전 날이 섞여도 바꾼 뒤 사흘이면 알아봄
-    return len(ends) >= SCHED_DAYS and all(e <= last for e in ends[-SCHED_DAYS:])
+        if len(hs) >= 3:
+            out.append((max(hs), sum(to_num(v.get("salesAmt")) for v in hs.values())))
+    return out
+
+
+def stopped_first_time(cid: str, past: dict[str, dict] | None) -> bool:
+    """최근 7번 나간 날의 절반 넘게 밤까지 나갔는지. 그렇다면 어제 일찍 멈춘 것은 '늘 모자람'이 아니라 하루 일이거나 새로 정한 노출 시간."""
+    ends = [e for e, _ in day_ends(cid, past)[-7:]]
+    return len(ends) >= SCHED_DAYS and sum(e >= BUDGET_STOP_HOUR for e in ends) * 2 > len(ends)
 
 
 def budget_exhaustion(campaigns: list[dict], hourly: dict[str, dict[str, dict]], yesterday_cost: dict[str, float],
@@ -433,6 +451,9 @@ def budget_exhaustion(campaigns: list[dict], hourly: dict[str, dict[str, dict]],
             continue
         last = hours[-1]
         spent = yesterday_cost.get(cid, 0)
+        # 어제 쓴 돈이 지금 예산을 훌쩍 넘으면 그 뒤에 예산을 낮춘 것: '하루 예산 20만원 중 25만원 사용'처럼 틀린 말을 하지 않게
+        if spent > budget * BUDGET_CHANGED:
+            continue
         if spent >= budget * 0.9 and last < BUDGET_STOP_HOUR and not timed_stop(cid, budget, last, past):
             v = camp_verdict.get(cid, "")
             if mode == "efficiency":      # 이익을 모름, 이익 · 손해를 말하지 않고 클릭 효율로
@@ -444,15 +465,19 @@ def budget_exhaustion(campaigns: list[dict], hourly: dict[str, dict[str, dict]],
                 rec = ("이 캠페인은 이익이 나고 있어 하루 예산을 늘리는 것을 추천합니다." if v in ("증액", "유지")
                        else "이익이 나지 않는 캠페인이라 예산을 늘리기보다 키워드부터 정리하세요.")
             avg = (week_avg or {}).get(cid)
-            steady = avg is not None and avg >= budget * BUDGET_STEADY_SHARE
+            first = stopped_first_time(cid, past)
+            if first:                     # 하루만 보고 예산을 올리라고 하지 않음
+                rec = ("그 전 며칠은 밤까지 나갔습니다. 노출 시간을 새로 정하셨다면 정상이니 그대로 두셔도 되고, 아니라면 며칠 더 이어지는지 본 뒤 판단하세요.")
+            # 평균이 지금 예산을 훌쩍 넘으면 예산을 낮추기 전의 돈이 섞인 것이라 '늘 모자람'의 근거가 못 됨
+            steady = avg is not None and budget * BUDGET_STEADY_SHARE <= avg <= budget * BUDGET_CHANGED and not first
             pace = pacing_plan(hourly[cid], last + 1)
             out.append({"campaignId": cid, "campaign": c.get("name", ""), "budget": round(budget),
                         "spent": round(spent), "stopHour": last + 1, "verdict": v, "steady": steady,
                         "weekAvg": round(avg) if avg is not None else None,
                         "title": f"'{c.get('name', '')}' 예산이 {last + 1}시쯤 바닥남",
                         "detail": f"하루 예산 {won(budget)} 중 {won(spent)} 사용 후 {last + 1}시 이후 광고가 꺼졌습니다. "
-                                  f"저녁 시간 손님을 놓치고 있습니다. {rec}" + (f" {pace['text']}" if pace else ""),
-                        **({"pacing": pace} if pace else {})})
+                                  + (rec if first else f"저녁 시간 손님을 놓치고 있습니다. {rec}" + (f" {pace['text']}" if pace else "")),
+                        **({"once": True} if first else {"pacing": pace} if pace else {})})
     return out
 
 
