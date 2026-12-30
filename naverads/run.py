@@ -182,6 +182,12 @@ def is_mail_day(freq: str, today: dt.date, alerts: list[dict]) -> bool:
     return freq == "weekly" and today.weekday() == 0
 
 
+def resting_now(conf: dict, report: dict) -> bool:
+    """콘솔에서 '쉬는 중'으로 표시한 고객이고 어제도 광고비가 안 나갔으면 True, 매일 '멈췄다'는 메일을 보내지 않게."""
+    daily = report.get("daily") or []
+    return bool(conf.get("resting")) and not (daily and float(daily[-1].get("cost") or 0) > 0)
+
+
 def monthly_target(today: dt.date) -> tuple[int, int] | None:
     """매월 1일에 지난달 보고서. MONTH=YYYY-MM 이나 MONTHLY=1 로 강제할 수 있습니다."""
     forced = os.environ.get("MONTH", "").strip()
@@ -535,7 +541,8 @@ def main() -> None:
             alert_n = len(report.get("alerts", []))
             mail_day = mode == "test" or is_mail_day(freq, today, report.get("alerts", []))
             note = ""
-            will_mail = bool(emails and report["totals"]["cost"] > 0 and mail_day)
+            rest = mode == "send" and resting_now(conf, report)
+            will_mail = bool(emails and report["totals"]["cost"] > 0 and mail_day and not rest)
             # 메일 · 알림톡을 보내기 '전에' 오늘 보냄을 먼저 남김, 보낸 뒤 기록이 실패하면 예비 실행이 같은 메일 · 유료 알림톡을 또 보냄.
             # 기록을 못 하면 이번엔 보내지 않음(다음 실행이 보냄). 보내다 실패하면 기록을 되돌림.
             reserved = False
@@ -576,7 +583,7 @@ def main() -> None:
                         note = "보냄 기록 실패로 이번엔 주간 카톡을 보내지 않음 (다음 실행이 보냄) · "
                         failed_partial += 1
             if not note:
-                note = ("메일 생략: " + ("발송 꺼짐" if mail_off else "주소 없음" if not emails else "광고비 0" if report["totals"]["cost"] <= 0
+                note = ("메일 생략: " + ("발송 꺼짐" if mail_off else "주소 없음" if not emails else "쉬는 중" if rest else "광고비 0" if report["totals"]["cost"] <= 0
                                        else f"발송 주기({freq})가 아님"))
 
             # 메일을 안 보내는 날도 '오늘 처리함'을 남김 (예비 실행이 같은 고객을 다시 처리하지 않게)
