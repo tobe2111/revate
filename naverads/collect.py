@@ -11,7 +11,7 @@ from ai import (same_text, classify_search_terms, explain_alert, extension_ideas
 from analyze import (TARGET_CPC_SHARE, Item, bid_in_range, Settings, analyze, evaluate, has_conversion_data, judge_efficiency, margin_guess, margin_proof, now_lines, rule_summary, set_verdict, shrink_and_judge,
                      verdict_summary, won)
 from insights import (JUNK_WORDS, junk_hit, winning_ads, breakdown_rows, copy_targets, ext_targets, low_ctr_ads, ad_profile, negative_candidates, parse_search_terms,
-                      segment_insights, weekday_rows, hour_blocks, detail_breakdown, detail_index, ctr_drops)
+                      segment_insights, weekday_rows, hour_blocks, detail_breakdown, detail_index, run_times, ctr_drops)
 from conversions import BASIS_NAMES, aggregate, parse_rows as parse_conv, trustworthy
 from conversions import apply as apply_conv
 from naver_api import NaverAds, NaverAdsError, to_num
@@ -435,7 +435,7 @@ def suggest_bids(api: NaverAds, cid: str, items: list[Item], s: Settings) -> Non
 def _detail_index(api, cid, until_date: dt.date) -> dict:
     """상세 보고서(AD_DETAIL) 색인, 미리 받아 둔 것을 씀(진짜 네이버 연결에서만, 아니면 빈 것)."""
     if type(api).stat_reports is not NaverAds.stat_reports:
-        return {"kwdev": {}, "camphour": {}}
+        return {"kwdev": {}, "camphour": {}, "days": []}
     memo = api.__dict__.setdefault("_detail_index", {})
     if (cid, until_date) not in memo:
         days = [(until_date - dt.timedelta(days=i)).isoformat() for i in range(DETAIL_DAYS)]
@@ -533,6 +533,10 @@ def _extras(api, cid, s, result, daily, camp_name, group_names, product_items, t
                 out["hourlyRaw"] = {"days": DETAIL_DAYS, "until": until_date.isoformat(),
                                     "runDays": len(ran), "offWeekdays": off_weekdays([x for x in daily if x.get("date") in days]),      # 광고가 나간 날 수 · 2주 내내 쉰 요일
                                     "hour": {k: {"salesAmt": round(v.get("salesAmt", 0)), "clkCnt": round(v.get("clkCnt", 0))} for k, v in h.items()}}
+                rt = soft("노출 시간표", lambda: run_times(_detail_index(api, cid, until_date), camp_name,
+                                                      {c["nccCampaignId"]: to_num(c.get("dailyBudget")) for c in campaigns or [] if c.get("useDailyBudget")}))
+                if rt:
+                    out["runTimes"] = rt
             if h and not breakdown.get("hour"):
                 breakdown["hour"] = breakdown_rows(scaled(h), s, "hour")
             if dv and not breakdown.get("device"):
@@ -833,7 +837,8 @@ def _extras(api, cid, s, result, daily, camp_name, group_names, product_items, t
             nonlocal week
             week = {k: to_num(v.get("salesAmt")) / BUDGET_WEEK for k, v in api.stats(cid, ids, wk, day).items()}
             verdicts = {c.id: c.verdict for c in (camp_items or [])}
-            return budget_exhaustion(campaigns, hourly, ycost, verdicts, week, result["mode"])
+            past = {k: v for k, v in (_detail_index(api, cid, until_date).get("camphour") or {}).items() if k < day}
+            return budget_exhaustion(campaigns, hourly, ycost, verdicts, week, result["mode"], past)
         b = soft("예산 소진 확인", budget) or []
         if b:
             out["budgetLimited"] = b
@@ -1710,10 +1715,11 @@ def build_report(api: NaverAds, client: dict, s: Settings, today: dt.date, *,
         cost = sum(to_num(v.get("salesAmt")) for v in ds.values())
         sales = sum(to_num(v.get("convAmt")) for v in ds.values())
         clk = sum(to_num(v.get("clkCnt")) for v in ds.values())
+        imp = sum(to_num(v.get("impCnt")) for v in ds.values())
         conv_n = sum(to_num(v.get("ccnt")) for v in ds.values())
         conv_n, sales = conv.for_date(d(day), conv_n, sales)
         daily.append({"date": d(day), "cost": round(cost * (1.1 if s.vat else 1)), "sales": round(sales),
-                      "clk": round(clk), "conv": round(conv_n, 1), "profit": round(daily_profit(cost, sales, s)),
+                      "clk": round(clk), "imp": round(imp), "conv": round(conv_n, 1), "profit": round(daily_profit(cost, sales, s)),
                       **({"partial": True} if day > last_day - dt.timedelta(days=LAG_DAYS) and kind == "daily" else {})})
     yesterday = daily[-1] if daily else {"cost": 0, "sales": 0, "clk": 0, "profit": 0}
 
