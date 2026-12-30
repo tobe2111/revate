@@ -5175,6 +5175,21 @@ class DemandForecastTest(unittest.TestCase):
         self.assertEqual(seen["headers"]["x-ncp-apigw-api-key"], "hsec")
         self.assertNotIn("x-naver-client-id", seen["headers"])
 
+    def test_check_line_says_only_whether_the_key_works(self):
+        from demand import check_line
+        day, env = dt.date(2026, 12, 1), {"NAVER_DATALAB_ID": "hid-1234", "NAVER_DATALAB_SECRET": "hsec-5678", "NAVER_DATALAB_HUB": "1"}
+        rows = [{"period": f"w{i}", "ratio": 50} for i in range(104)]
+        ok = mock.MagicMock()
+        ok.return_value.__enter__.return_value.read.return_value = json.dumps({"results": [{"data": rows}]}).encode()
+        no = mock.Mock(side_effect=urllib.error.HTTPError("u", 401, "x", None, None))
+        with mock.patch.dict(os.environ, env):
+            self.assertEqual(check_line(day, ok), "검색 수요 열쇠(새 방식): 통함, 104주치 받음")
+            self.assertEqual(check_line(day, no), "검색 수요 열쇠(새 방식): 안 통함 (HTTPError 401)")
+            for line in (check_line(day, ok), check_line(day, no)):
+                self.assertNotIn("hid-1234", line); self.assertNotIn("hsec-5678", line)
+        with mock.patch.dict(os.environ, {"NAVER_DATALAB_ID": ""}):
+            self.assertEqual(check_line(day, no), "검색 수요 열쇠: 없음")
+
     def test_old_key_keeps_old_address(self):
         seen = self._ask({"NAVER_DATALAB_ID": "oid", "NAVER_DATALAB_SECRET": "osec"})
         self.assertEqual(seen["url"], "https://openapi.naver.com/v1/datalab/search")

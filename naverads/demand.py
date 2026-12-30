@@ -68,3 +68,15 @@ def demand_for(report: dict, today: dt.date, opener=None) -> dict | None:
     if f:
         f["keywords"] = kws
     return f
+
+
+def check_line(today: dt.date, opener=None) -> str:
+    """열쇠가 실제로 통하는지 흔한 낱말로 한 번 물어봄, 고객 자료는 쓰지 않음 (리허설용, 기록에는 받은 주 수와 오류 번호만)."""
+    if not os.environ.get("NAVER_DATALAB_ID"):
+        return "검색 수요 열쇠: 없음"
+    way = "새 방식" if os.environ.get("NAVER_DATALAB_HUB") == "1" else "예전 방식"
+    try:
+        n = len(fetch_weekly(["우산", "텀블러"], today, opener))
+    except Exception as e:  # noqa: BLE001
+        return f"검색 수요 열쇠({way}): 안 통함 ({type(e).__name__} {getattr(e, 'code', '')})".replace(" )", ")")
+    return f"검색 수요 열쇠({way}): {'통함' if n >= 70 else '자료가 모자람'}, {n}주치 받음"
