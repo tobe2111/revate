@@ -446,7 +446,7 @@ def main() -> None:
                     log(f"  성적표: 켜기 전 {len(past)}주 읽음 (평소 흔들리는 폭)")
             if mode == "send":
                 side(report, side_failed, "학습한 기준 저장", lambda: apply_sim_tune(dash, client["id"], conf, report.get("simTune")))
-            if os.environ.get("NAVER_DATALAB_ID") and (today.weekday() == 0 or mode == "test"):   # 수요 예측, 주 1회
+            if os.environ.get("NAVER_DATALAB_ID"):   # 수요 예측, 매일 (예전엔 월요일만이라 리포트의 안내가 화요일이면 사라졌음)
                 try:
                     from demand import demand_for
                     dm = demand_for(report, today)

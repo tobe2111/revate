@@ -19,7 +19,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import naver_api  # noqa: E402
 from accounts import dashboard_accounts, load_accounts  # noqa: E402
 from analyze import Settings, exposure_profile, spend_profile, public_text  # noqa: E402
-from demand import check_line  # noqa: E402
+from demand import check_line, demand_for  # noqa: E402
 from collect import add_baseline, build_report, code_faults, start_bids, weekly_past  # noqa: E402
 from naver_api import NaverAds  # noqa: E402
 from run import KST, Dashboard, is_managed, pulse_line  # noqa: E402
@@ -60,7 +60,7 @@ def main() -> int:
     clients = [{k: c[k] for k in ("id", "name", "loginId")} for c in accounts.clients]
     targets = pick(clients, configs)
     today = dt.datetime.now(KST).date()
-    print(check_line(today))          # 월요일에만 쓰는 검색 수요 예측, 열쇠가 통하는지는 매번 확인
+    print(check_line(today))          # 검색 수요 예측의 열쇠가 통하는지
     print(f"리허설: AI 관리 {sum(1 for c in clients if is_managed(configs.get(c['id'], {})))}곳 중 {len(targets)}곳 "
           f"(자동 운영 {sum(1 for c in targets if configs.get(c['id'], {}).get('autopilot'))}곳)")
     problems: list[str] = []
@@ -133,6 +133,13 @@ def main() -> int:
                          f" {x.get('stop') or ''} {x.get('why') or ''} {x.get('error') or ''}").rstrip()
             if g.get("contractBreak"):
                 problems.append(f"{tag}: 엔진과 홈페이지 조건이 어긋나 자동 운영이 멈춤 (판단 기준 {rep.get('mode')})")
+        try:
+            dm = demand_for(rep, today)
+            if dm:
+                line += (f" · 검색 수요: 키워드 {sum(1 for r in dm['keywords'] if 'held' not in r)}/{len(dm['keywords'])}개 믿을 만함, "
+                         f"계정 전체 값 {'있음' if dm['next4'] is not None else '없음'}")
+        except (OSError, ValueError) as e:      # 네이버 쪽 장애로 PR 이 막히지 않게, 코드 오류는 그대로 드러냄
+            line += f" · 검색 수요 못 받음 ({type(e).__name__})"
         kws = [i for i in rep.get("items") or [] if i.get("level") == "keyword"]
         line += f" · 품질 점수 {sum(1 for i in kws if i.get('qi'))}/{len(kws)}개 읽음, 낮음 {len(rep.get('lowQuality') or [])}"
         print(public_text(line))
