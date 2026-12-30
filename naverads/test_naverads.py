@@ -813,6 +813,12 @@ class FrequencyMonthlyTest(unittest.TestCase):
         self.assertTrue(run.is_mail_day("monthly", tue, high))
         self.assertTrue(run.is_mail_day("이상한값", tue, []))
 
+    def test_missed_month_retries_until_7th(self):
+        from run import missed_month
+        c = {"noMonth": "2026-12"}
+        self.assertEqual([missed_month(dt.date(2027, 1, d), c) for d in (1, 2, 7, 8)], [None, (2026, 12), (2026, 12), None])
+        self.assertIsNone(missed_month(dt.date(2027, 1, 2), {})); self.assertIsNone(missed_month(dt.date(2027, 1, 2), {"noMonth": "2026-11"}))
+
     def test_monthly_target(self):
         import run
         from unittest import mock
