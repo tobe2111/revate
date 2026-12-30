@@ -5697,6 +5697,7 @@ class EfficiencyBidTest(unittest.TestCase):
         self.assertEqual((n, it.verdict, it.suggested_bid), (1, "감액", 850))
         self.assertIn("낮추면 광고비는 약", it.note)
         self.assertIn("광고비는 약 16% 줄고", it.note)
+        self.assertTrue(it.to_dict()["bidOnly"])      # 키워드가 나쁜 게 아니라 입찰가만 높음
 
     def test_raises_when_extra_clicks_are_cheap(self):
         est = {700: {"clicks": 60, "cost": 25000}, 850: {"clicks": 80, "cost": 33000}, 1000: {"clicks": 100, "cost": 42000},
@@ -5721,6 +5722,7 @@ class EfficiencyBidTest(unittest.TestCase):
                 return [{"bid": b, **est[b]} for b in bids if b in est]
         efficiency_bids(Api(), "1", [it], Settings(vat=False, min_clicks=30), [])
         self.assertEqual(it.verdict, "감액")                                 # 예상치가 좋아도 올리지 않음
+        self.assertNotIn("bidOnly", it.to_dict())
 
     def test_keeps_bid_when_already_at_knee(self):
         est = {700: {"clicks": 80, "cost": 32000}, 850: {"clicks": 95, "cost": 40000}, 1000: {"clicks": 100, "cost": 47000},
@@ -7113,6 +7115,26 @@ class EffDownThinTest(unittest.TestCase):
         self.assertEqual(dear.verdict, "감액")          # 클릭당 1,000원 · 클릭률 2.2%
         self.assertEqual(cheap.verdict, "판단 보류")    # 싸고 잘 눌려도 증액은 30번부터
         self.assertEqual(few.verdict, "판단 보류")      # 15번은 너무 적음
+
+
+class BidOnlyTest(unittest.TestCase):
+    def test_top_seat_is_not_a_bad_keyword(self):
+        # 같은 '감액'이라도 1위 자리값(입찰가만 낮추면 됨)과 비싸고 덜 눌리는 것(나쁜 키워드)을 구분해 홈페이지로 보냄
+        from analyze import apply_intent, judge_efficiency
+        s = Settings(min_clicks=30, margin=30)
+
+        def kw(i, imp, cost, rank):
+            it = Item(id=f"nkw-{i}", name=i, level="keyword", campaign="c", adgroup="g", adgroup_id="grp-1")
+            it.clk, it.imp, it.cost, it.rank = 100, imp, cost, rank
+            return it
+        base = [kw(f"b{n}", 2000, 50000, 3) for n in range(4)]
+        top, bad = kw("top", 1000, 65000, 1.2), kw("bad", 4000, 100000, 1.2)
+        items = base + [top, bad]
+        judge_efficiency(items, s)
+        self.assertEqual((top.verdict, top.to_dict().get("bidOnly")), ("감액", True))
+        self.assertEqual((bad.verdict, bad.to_dict().get("bidOnly")), ("감액", None))
+        apply_intent(items, {"top": 10}, s)
+        self.assertNotIn("bidOnly", top.to_dict())      # 정보만 찾는 검색어면 입찰가만의 문제가 아님
 
 
 class EffGroupPoolTest(unittest.TestCase):

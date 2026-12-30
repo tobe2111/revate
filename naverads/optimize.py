@@ -231,6 +231,8 @@ def efficiency_bids(api, cid: str, items: list[Item], s: Settings, diagnostics: 
             continue
         if not up and dc >= 0:
             continue
+        if not up and it.verdict == "유지":
+            it.extra["bidOnly"] = True      # 키워드는 멀쩡하고 입찰가만 한 칸 높음: 시험 키워드라도 끌 이유가 아님
         it.verdict = "증액" if up else "감액"
         it.action = f"입찰가 {round(it.bid):,}원 → {round(best['bid']):,}원"
         it.suggested_bid = best["bid"]
