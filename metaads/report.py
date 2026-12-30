@@ -173,7 +173,7 @@ def _plan(rep: dict) -> str:
     state = "적용함" if rep.get("applied") else "아직 적용 안 함"
     rows = []
     for x in plan:
-        what = "광고세트" if x["level"] == "adset" else "소재"
+        what = {"campaign": "캠페인", "adset": "광고세트"}.get(x["level"], "소재")
         if x["skip"]:
             change, res = "-", f"<span class=sub>건너뜀: {_e(x['skip'])}</span>"
         elif x["kind"] == "pause":

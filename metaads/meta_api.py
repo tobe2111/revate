@@ -130,11 +130,11 @@ class MetaAds:
         return self._call(f"{BASE}/{self.version}/{path.lstrip('/')}", {**data, **self._auth()})
 
     def objects(self, account_id: str, ids: list[str], fields: str) -> dict:
-        """광고세트 · 광고 여러 개의 현재 상태를 한 번에. {id: 객체}
+        """캠페인 · 광고세트 · 광고 여러 개의 현재 상태를 한 번에. {id: 객체}
         (v26 부터 ?ids= 묶음 조회가 막혀, 광고 계정 아래 목록을 id 로 걸러 받음)"""
         out: dict = {}
         ids = [str(i) for i in dict.fromkeys(ids) if i]
-        for edge in ("adsets", "ads"):
+        for edge in ("campaigns", "adsets", "ads"):
             for k in range(0, len(ids), 50):
                 flt = json.dumps([{"field": "id", "operator": "IN", "value": ids[k:k + 50]}])
                 for o in self.pages(f"{account_path(account_id)}/{edge}",
@@ -148,9 +148,9 @@ class MetaAds:
             raise MetaAdsError(f"허용하지 않는 상태: {status}")
         return self.post(obj_id, {"status": status})
 
-    def set_daily_budget(self, adset_id: str, amount: int) -> dict:
+    def set_daily_budget(self, obj_id: str, amount: int) -> dict:
         """하루 예산 (계정 통화의 최소 단위 · 원화는 원 그대로)."""
-        return self.post(adset_id, {"daily_budget": str(int(amount))})
+        return self.post(obj_id, {"daily_budget": str(int(amount))})
 
     def pages(self, path: str, params: dict | None = None, max_pages: int = 200):
         res = self.get(path, params)

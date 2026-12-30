@@ -37,6 +37,8 @@ LEAD_OBJECTIVES = {"OUTCOME_LEADS", "LEAD_GENERATION"}
 ACTION = {
     "adset": {"증액": "하루 예산 +{p}% (한 번에 20% 이내)", "유지": "지금처럼 유지", "감액": "하루 예산 −{p}%",
               "중단 검토": "광고세트 끄기 검토", "판단 보류": "데이터가 더 쌓이면 판단"},
+    "campaign": {"증액": "캠페인 하루 예산 +{p}% (한 번에 20% 이내)", "유지": "지금처럼 유지", "감액": "캠페인 하루 예산 −{p}%",
+                 "중단 검토": "캠페인 예산을 줄이고 안의 광고세트를 확인", "판단 보류": "데이터가 더 쌓이면 판단"},
     "ad": {"증액": "잘 되는 소재 — 비슷한 소재를 더 만들기", "유지": "지금처럼 유지", "감액": "같은 세트의 더 나은 소재에 밀리는지 확인",
            "중단 검토": "이 소재 끄기 검토", "판단 보류": "데이터가 더 쌓이면 판단"},
 }
@@ -227,16 +229,22 @@ def analyze(daily: list[dict], recent: list[dict], prior: list[dict], s: Setting
     """daily: 광고별·하루별 행, recent/prior: 광고별 최근 7일 / 그 전 7일 합계 행 (meta_api.normalize 형식)."""
     by_ad: dict[str, list[dict]] = {}
     by_set: dict[str, list[dict]] = {}
+    by_camp: dict[str, list[dict]] = {}
     days_seen = set()
     for r in daily:
         by_ad.setdefault(r["ad_id"], []).append(r)
         by_set.setdefault(r["adset_id"], []).append(r)
+        if r.get("campaign_id"):
+            by_camp.setdefault(r["campaign_id"], []).append(r)
         days_seen.add(r["date"])
     ads = [_item(k, v[0]["ad"], "ad", v, basis) for k, v in by_ad.items()]
     sets = [_item(k, v[0]["adset"], "adset", v, basis) for k, v in by_set.items()]
-    lead_info = apply_leads(ads, sets, s)
+    camps = [_item(k, v[0]["campaign"], "campaign", v, basis) for k, v in by_camp.items()]     # 예산을 캠페인에 건 경우의 판단 단위
+    for c in camps:
+        c.adgroup = c.adgroup_id = ""
+    lead_info = apply_leads(ads, sets + camps, s)
     has_conv = any(i.conv > 0 or i.sales > 0 for i in ads)
-    for it in ads + sets:
+    for it in ads + sets + camps:
         evaluate(it, s)
         if it.extra.get("isLead"):
             n = it.extra["leads"]
@@ -246,11 +254,13 @@ def analyze(daily: list[dict], recent: list[dict], prior: list[dict], s: Setting
     margin_held = 0
     if has_conv and not s.margin_confirmed:
         implied = bool(lead_info and lead_info["valueSource"] == "implied")     # 평균 신청 단가끼리 견주는 것은 마진과 상관없음
-        margin_held = sum(1 for it in ads + sets if not (implied and it.extra.get("isLead")) and not margin_proof(it, s))
+        held_items = [it for it in ads + sets + camps if not (implied and it.extra.get("isLead")) and not margin_proof(it, s)]
+        margin_held = sum(1 for it in held_items if it.level != "campaign")      # 건수는 지금처럼 광고세트 · 소재만 셈
     if not has_conv:
         judge_efficiency(ads, s)
         judge_efficiency(sets, s)
-    for it in ads + sets:
+        judge_efficiency(camps, s)
+    for it in ads + sets + camps:
         if it.extra.get("objective") in NON_SALES:
             set_verdict(it, "판단 보류", s, "구매가 목적이 아닌 캠페인(인지도·도달 등)이라 구매 이익으로 판단하지 않음")
 
@@ -275,23 +285,23 @@ def analyze(daily: list[dict], recent: list[dict], prior: list[dict], s: Setting
     track = tracking_check(daily, basis) if has_conv else {"suspect": False}
     held = 0
     if track["suspect"]:
-        for it in ads + sets:
+        for it in ads + sets + camps:
             if not it.extra.get("isLead") and it.verdict in ("감액", "중단 검토"):
                 set_verdict(it, "판단 보류", s, "구매가 갑자기 거의 잡히지 않아 추적 고장일 수 있음, 고친 뒤 다시 판단")
-                held += 1
+                held += it.level != "campaign"
 
     # 어제 광고비가 튀었으면 늘리는 판단은 '유지'로 쉼 (원인을 모른 채 더 쓰게 하지 않음). 줄이기 판단은 그대로
     alerts = find_alerts(daily, until)
     held_grow = 0
     if alerts:
         why = "어제 광고비가 평소보다 크게 튀어, 원인을 확인할 때까지 늘리지 않음" if any(a["type"] == "spike" for a in alerts) else "광고가 멈춰 있어, 다시 나갈 때까지 늘리지 않음"
-        for it in ads + sets:
+        for it in ads + sets + camps:
             if it.verdict == "증액":
                 set_verdict(it, "유지", s, why)
-                held_grow += 1
+                held_grow += it.level != "campaign"
 
     pstep = round(min(s.step, BUDGET_STEP_MAX) * 100)
-    for it in ads + sets:
+    for it in ads + sets + camps:
         it.action = ACTION[it.level][it.verdict].format(p=pstep)
     for it in tired:
         it.action = "같은 메시지, 새 이미지·영상으로 교체"
@@ -397,6 +407,7 @@ def analyze(daily: list[dict], recent: list[dict], prior: list[dict], s: Setting
         "saving": round(saved),
         "ads": rows(ads),
         "adsets": rows(sets),
+        "campaigns": rows(camps),
         "budgetMoves": moves,
         "fatigue": [{"name": t.name, "adset": t.adgroup, **t.extra["fatigue"]} for t in tired],
         "insights": insights,

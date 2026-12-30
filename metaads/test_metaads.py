@@ -415,6 +415,46 @@ class ApplyTest(unittest.TestCase):
         self.assertIn("최소", plan["tiny"]["skip"])
         self.assertIn("찾을 수 없음", plan["gone"]["skip"])
 
+    def _cbo(self, verdict="감액", sets=(("s1", "유지"), ("s2", "유지")), budget=50000, **live):
+        rep = {"adsets": [{"id": i, "name": i, "verdict": v, "realRoas": 1, "campaignId": "c1"} for i, v in sets], "ads": [],
+               "campaigns": [{"id": "c1", "name": "캠페인", "verdict": verdict, "realRoas": 2, "campaignId": "c1"}]}
+        now = {"c1": self.live("c1", budget=budget), **{i: self.live(i, budget=0) for i, _ in sets}, **live}
+        return {x["id"]: x for x in applier.build_plan(rep, now, now=self.NOW, min_budget=1500)}
+
+    def test_campaign_budget(self):
+        """예산이 캠페인에 걸려 있으면 캠페인 성과로 캠페인 예산을 조절하고, 캠페인은 끄지 않음."""
+        down = self._cbo()["c1"]
+        self.assertEqual((down["kind"], down["level"], down["after"]), ("budget", "campaign", {"daily_budget": 40000}))
+        self.assertEqual(self._cbo("중단 검토")["c1"]["after"], {"daily_budget": 40000})
+        self.assertIn("총액", self._cbo("증액")["c1"]["skip"])                         # 줄인 돈이 없으면 전체의 10%까지만
+        self.assertNotIn("c1", self._cbo("유지"))
+        self.assertNotIn("c1", self._cbo(budget=0))                                   # 광고세트 예산이면 캠페인은 건드리지 않음
+        self.assertIn("캠페인 단위", self._cbo(sets=(("s1", "감액"),))["s1"]["skip"])
+        both = self._cbo(sets=(("s1", "중단 검토"), ("s2", "유지")))                   # 손해 세트를 끄는 날은 예산을 같이 바꾸지 않음
+        self.assertEqual(both["s1"]["after"], {"status": "PAUSED"})
+        self.assertIn("끄고", both["c1"]["skip"])
+        self.assertIn("3일", self._cbo(s1=self.live("s1", budget=0, updated="2026-12-12T00:00:00+0000"))["c1"]["skip"])
+        self.assertIn("학습", self._cbo(s1={**self.live("s1", budget=0), "learning_stage_info": {"status": "LEARNING"}})["c1"]["skip"])
+        self.assertIn("최소", self._cbo(budget=3600)["c1"]["skip"])                    # 2,900원은 켜진 세트 2개의 최소(3,000원)보다 적음
+
+    def test_moves_skip_campaign_budget(self):
+        rep = {"adsets": [{"name": "a", "campaignId": "c1"}, {"name": "b", "campaignId": "c2"}, {"name": "c", "campaignId": "c2"}],
+               "budgetMoves": [{"from": "b", "to": "a", "perDay": 5000}, {"from": "b", "to": "c", "perDay": 3000}],
+               "insights": [{"type": "budget", "detail": "x"}, {"type": "view", "detail": "y"}]}
+        applier.fit_moves(rep, {"c1": {"daily_budget": "1000"}, "c2": {}})
+        self.assertEqual([m["to"] for m in rep["budgetMoves"]], ["c"])
+        self.assertEqual(rep["insights"][0]["detail"], "b → c 하루 3,000원")
+        applier.fit_moves(rep, {"c2": {"daily_budget": "1000"}})
+        self.assertEqual([i["type"] for i in rep["insights"]], ["view"])
+
+    def test_campaign_rows(self):
+        """캠페인 합계는 광고세트 합계와 같고, 보류 · 멈춤 건수를 부풀리지 않음."""
+        d, r, p, _ = demo.generate(until=dt.date(2026, 12, 12))
+        rep = analyze(d, r, p, Settings(margin=50))
+        self.assertAlmostEqual(sum(c["cost"] for c in rep["campaigns"]), sum(a["cost"] for a in rep["adsets"]), delta=10)
+        self.assertEqual({c["id"] for c in rep["campaigns"]}, {a["campaignId"] for a in rep["adsets"]})
+        self.assertTrue(all(c["level"] == "campaign" and not c["adgroup"] for c in rep["campaigns"]))
+
     def test_increase_capped_and_max_changes(self):
         sets = [(f"u{i}", "증액", 9 - i) for i in range(6)]
         live = {i: self.live(i, budget=100000) for i, _, _ in sets}

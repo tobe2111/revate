@@ -1,7 +1,7 @@
 """리포트의 제안을 메타 광고에 실제로 적용 (안전장치 포함).
 
 바꾸는 것은 세 가지뿐입니다.
-  - 광고세트 하루 예산 올리기 · 내리기 (한 번에 20% 이내)
+  - 하루 예산 올리기 · 내리기 (한 번에 20% 이내). 예산이 걸린 곳에서: 광고세트 예산이면 광고세트, 캠페인 예산이면 캠페인
   - 손해 나는 광고세트 끄기
   - 손해 나는 광고(소재) 끄기
 새 광고를 만들거나, 타기팅 · 입찰 · 소재를 고치거나, 꺼진 광고를 켜는 일은 하지 않습니다(되돌리기 제외).
@@ -14,6 +14,7 @@
 안전장치
   - 지금 켜져 있는(ACTIVE) 것만 건드림
   - 최근 COOLDOWN_DAYS 일 안에 바뀐 것은 건너뜀 (메타가 다시 학습 중일 수 있음)
+  - 캠페인은 끄지 않음. 캠페인 예산은 안의 광고세트를 이번에 끄거나, 최근에 바뀌었거나, 학습 중이면 건드리지 않음
   - 메타가 아직 학습 중(LEARNING)인 광고세트의 예산은 건드리지 않음 (바꾸면 학습이 처음부터 다시 시작될 수 있음)
   - 하루 예산은 한 번에 ±20% 이내, 계정 최소 예산 아래로는 안 내림
   - 한 번에 MAX_CHANGES 건까지
@@ -73,6 +74,23 @@ def build_plan(rep: dict, live: dict, *, currency: str = "KRW", min_budget: int 
         if a.get("verdict") == "중단 검토" and a.get("adgroupId") not in paused_sets:
             acts.append(_act("pause", "ad", a, "이 소재가 계속 손해라 끔 (같은 세트의 다른 소재는 그대로)"))
 
+    # 캠페인 예산(CBO · 어드밴티지 캠페인 예산): 광고세트에는 예산이 없으므로 캠페인의 성과로 캠페인 예산을 조절
+    kids: dict[str, list[str]] = {}
+    for a in rep.get("adsets", []):
+        kids.setdefault(str(a.get("campaignId") or ""), []).append(a["id"])
+    parent = {k: c for c, ks in kids.items() for k in ks}
+
+    def camp_budget(cid) -> bool:
+        return bool(cid and (live.get(cid) or {}).get("daily_budget"))
+
+    for c in rep.get("campaigns", []):
+        v = c.get("verdict")
+        if v in ("증액", "감액", "중단 검토") and camp_budget(c["id"]):
+            sign = 1 if v == "증액" else -1
+            acts.append(_act("budget", "campaign", c, f"캠페인 하루 예산 {'+' if sign > 0 else '-'}{round(step * 100)}% "
+                                                      f"(실제 ROAS {round(c.get('realRoas', 0) * 100)}%)",
+                             sign=sign, roas=c.get("realRoas", 0)))
+
     for x in acts:
         obj = live.get(x["id"])
         if not obj:
@@ -85,6 +103,18 @@ def build_plan(rep: dict, live: dict, *, currency: str = "KRW", min_budget: int 
         if t and cooldown_days and now - t < dt.timedelta(days=cooldown_days):
             x["skip"] = f"최근 {cooldown_days}일 안에 바뀜 · 메타가 다시 학습 중일 수 있어 기다림"
             continue
+        if x["level"] == "campaign":
+            inside = [live[k] for k in kids.get(x["id"], []) if k in live]
+            if any(k in paused_sets and (live.get(k) or {}).get("effective_status") == "ACTIVE" for k in kids.get(x["id"], [])):
+                x["skip"] = "안의 손해 나는 광고세트부터 끄고, 그 결과를 본 뒤 예산을 판단"
+                continue
+            if cooldown_days and any(ct and now - ct < dt.timedelta(days=cooldown_days)
+                                     for ct in (_parse_time(o.get("updated_time", "")) for o in inside)):
+                x["skip"] = f"안의 광고세트가 최근 {cooldown_days}일 안에 바뀜 · 결과를 기다림"
+                continue
+            if any((o.get("learning_stage_info") or {}).get("status") == "LEARNING" and o.get("effective_status") == "ACTIVE" for o in inside):
+                x["skip"] = "안의 광고세트를 메타가 아직 학습 중이라 예산을 바꾸지 않고 기다림"
+                continue
         if x["kind"] == "pause":
             x["before"], x["after"] = {"status": "ACTIVE"}, {"status": "PAUSED"}
             continue
@@ -92,11 +122,14 @@ def build_plan(rep: dict, live: dict, *, currency: str = "KRW", min_budget: int 
             x["skip"] = "메타가 아직 학습 중이라 예산을 바꾸지 않고 기다림"
             continue
         if not obj.get("daily_budget"):
-            x["skip"] = "캠페인 예산(CBO) 또는 기간 예산이라 광고세트 하루 예산을 바꿀 수 없음"
+            x["skip"] = ("예산이 캠페인에 걸려 있어 캠페인 단위로 판단" if camp_budget(parent.get(x["id"]))
+                         else "캠페인 예산(CBO) 또는 기간 예산이라 광고세트 하루 예산을 바꿀 수 없음")
             continue
         cur = int(obj["daily_budget"])
         new = _round_budget(cur * (1 + x["sign"] * step), currency)
-        if x["sign"] < 0 and new < max(min_budget, 1):
+        # 최소 예산은 광고세트마다 필요하므로, 캠페인 예산은 안에서 켜진 광고세트 수만큼
+        n_on = sum(1 for k in kids.get(x["id"], []) if (live.get(k) or {}).get("effective_status") == "ACTIVE") if x["level"] == "campaign" else 1
+        if x["sign"] < 0 and new < max(min_budget * max(n_on, 1), 1):
             x["skip"] = "계정 최소 하루 예산보다 낮아짐"
             continue
         if new == cur:
@@ -130,6 +163,18 @@ def build_plan(rep: dict, live: dict, *, currency: str = "KRW", min_budget: int 
         x.pop("sign", None)
         x.pop("roas", None)
     return acts
+
+
+def fit_moves(rep: dict, live: dict) -> None:
+    """광고세트끼리 예산을 옮기라는 제안에서, 예산이 캠페인에 걸린 광고세트는 뺌 (사람이 옮길 수 없음). rep 을 직접 고침."""
+    cbo = {a["name"] for a in rep.get("adsets", []) if (live.get(a.get("campaignId")) or {}).get("daily_budget")}
+    moves = [m for m in rep.get("budgetMoves") or [] if m["from"] not in cbo and m["to"] not in cbo]
+    if len(moves) == len(rep.get("budgetMoves") or []):
+        return
+    rep["budgetMoves"] = moves
+    text = " / ".join(f"{m['from']} → {m['to']} 하루 {round(m['perDay']):,}원" for m in moves[:5])
+    rep["insights"] = [{**i, "detail": text} if i.get("type") == "budget" else i
+                       for i in rep.get("insights") or [] if moves or i.get("type") != "budget"]
 
 
 def execute(api, plan: list[dict]) -> list[dict]:
@@ -167,7 +212,7 @@ def undo(api, log: list[dict]) -> list[str]:
 
 
 def describe(x: dict) -> str:
-    what = {"adset": "광고세트", "ad": "소재"}[x["level"]]
+    what = {"campaign": "캠페인", "adset": "광고세트", "ad": "소재"}[x["level"]]
     if x["skip"]:
         return f"건너뜀 · {what} '{x['name']}' · {x['skip']}"
     if x["kind"] == "pause":
