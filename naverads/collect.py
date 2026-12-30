@@ -540,6 +540,7 @@ def _extras(api, cid, s, result, daily, camp_name, group_names, product_items, t
                 off = soft("꺼 둔 시간", lambda: off_hours(_detail_index(api, cid, until_date)))
                 if off:
                     out["offHours"] = off
+                    out["hourlyRaw"]["off"] = off      # 1시간 감시도 '평소'에서 뺌
             if h and not breakdown.get("hour"):
                 breakdown["hour"] = breakdown_rows(scaled(h), s, "hour")
             if dv and not breakdown.get("device"):
