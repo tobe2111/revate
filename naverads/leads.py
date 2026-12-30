@@ -268,7 +268,7 @@ SEG_MIN_SHARE = 0.1    # 광고비의 10% 넘게 쓰는 구간만 말함
 DEVICE_KEY = {"PC": "p", "모바일": "m", "P": "p", "M": "m"}
 
 
-def segment_leads(info: dict, breakdown: dict) -> list[dict]:
+def segment_leads(info: dict, breakdown: dict, off: list[int] | None = None) -> list[dict]:
     """시간대 · 기기별 광고비(네이버)와 문의 수(우리 추적)를 맞대 '돈만 쓰는 구간'을 찾음. breakdown 줄에 leads 도 붙임."""
     out: list[dict] = []
     if not info or not breakdown:
@@ -281,6 +281,8 @@ def segment_leads(info: dict, breakdown: dict) -> list[dict]:
                 r["leads"] = int(hours[int(r["key"]) % 24])
             except (ValueError, TypeError):
                 pass
+        if off:            # 지금은 안 나가는 시간은 제안에서 뺌 (표의 문의 수는 그대로)
+            rows, hours = [r for r in rows if int(r["key"]) not in off], [0 if h in off else n for h, n in enumerate(hours)]
         total_leads, total_cost = sum(hours), sum(r["cost"] for r in rows)
         if total_leads >= SEG_MIN_LEADS and total_cost > 0:
             blocks: dict[int, list[float]] = {}

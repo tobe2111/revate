@@ -11,7 +11,7 @@ from ai import (same_text, classify_search_terms, explain_alert, extension_ideas
 from analyze import (TARGET_CPC_SHARE, Item, bid_in_range, Settings, analyze, evaluate, has_conversion_data, judge_efficiency, margin_guess, margin_proof, now_lines, rule_summary, set_verdict, shrink_and_judge,
                      verdict_summary, won)
 from insights import (JUNK_WORDS, junk_hit, winning_ads, breakdown_rows, copy_targets, ext_targets, low_ctr_ads, ad_profile, negative_candidates, parse_search_terms,
-                      segment_insights, weekday_rows, hour_blocks, detail_breakdown, detail_index, run_times, ctr_drops)
+                      segment_insights, weekday_rows, hour_blocks, detail_breakdown, detail_index, run_times, off_hours, live_hours, ctr_drops)
 from conversions import BASIS_NAMES, aggregate, parse_rows as parse_conv, trustworthy
 from conversions import apply as apply_conv
 from naver_api import NaverAds, NaverAdsError, to_num
@@ -537,6 +537,9 @@ def _extras(api, cid, s, result, daily, camp_name, group_names, product_items, t
                                                       {c["nccCampaignId"]: to_num(c.get("dailyBudget")) for c in campaigns or [] if c.get("useDailyBudget")}))
                 if rt:
                     out["runTimes"] = rt
+                off = soft("꺼 둔 시간", lambda: off_hours(_detail_index(api, cid, until_date)))
+                if off:
+                    out["offHours"] = off
             if h and not breakdown.get("hour"):
                 breakdown["hour"] = breakdown_rows(scaled(h), s, "hour")
             if dv and not breakdown.get("device"):
@@ -566,7 +569,7 @@ def _extras(api, cid, s, result, daily, camp_name, group_names, product_items, t
     if profit_mode:
         for k in ("device", "weekday", "hour"):
             if breakdown.get(k):
-                insights += soft("기기 · 요일 · 시간대 제안", lambda: segment_insights(hour_blocks(breakdown[k], s), "hourblock", s) if k == "hour"
+                insights += soft("기기 · 요일 · 시간대 제안", lambda: segment_insights(hour_blocks(live_hours(breakdown[k], out.get("offHours")), s), "hourblock", s) if k == "hour"
                                  else segment_insights(breakdown[k], k, s)) or []
         # 요일 · 시간대 입찰 가중치 배분안 (자동 적용은 네이버 요일·시간 설정 모양을 실제 계정에서 확인한 뒤, 지금은 추천)
         plan = {}
@@ -1850,7 +1853,7 @@ def build_report(api: NaverAds, client: dict, s: Settings, today: dt.date, *,
                     p["note"] = "문의 추적은 키워드 광고만 셉니다"
         if lead_info:
             from leads import segment_leads
-            seg = soft_run(diagnostics, "문의 시간대", lambda: segment_leads(lead_info, extra.get("breakdown") or {}))
+            seg = soft_run(diagnostics, "문의 시간대", lambda: segment_leads(lead_info, extra.get("breakdown") or {}, extra.get("offHours")))
             if seg:
                 extra.setdefault("insights", []).extend(seg)
             # 월요일 리포트에 '계약 표시 안 한 문의', 표시가 쌓여야 문의 가치를 실제 기록으로 계산할 수 있음

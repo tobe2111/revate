@@ -247,6 +247,8 @@ def build_plan(report: dict) -> list[dict]:
                         b = int(r["key"]) // 4
                     except (TypeError, ValueError):
                         continue
+                    if int(r["key"]) in (report.get("offHours") or []):      # 지금은 안 나가는 시간에 가중치를 권하지 않음
+                        continue
                     a = blk.setdefault(b, [0.0, 0.0])
                     a[0] += r.get("cost") or 0; a[1] += r.get("clk") or 0
                 rows = [{"key": f"{b * 4}~{b * 4 + 3}시", "cost": a[0], "clk": a[1]} for b, a in sorted(blk.items())]
