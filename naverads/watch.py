@@ -127,10 +127,14 @@ def check_client(api: NaverAds, cid: str, now: dt.datetime, profile: dict | None
     if by_hour and avg_cost > 0 and cost >= SPIKE_MIN and cost >= avg_cost * SPIKE_RATIO:
         out.append({"type": "spike", "level": "높음", "title": f"오늘 {hour}시까지 광고비가 평소의 {cost / avg_cost:.1f}배",
                     "detail": f"오늘 지금까지 {won(cost)} (평소 이 시간까지 {won(avg_cost)}). 입찰가·예산 변경을 확인하세요."})
+    # 노출 시간을 바꾼 지 사흘이 안 되면 '꺼 둔 시간'으로 아직 못 알아봄: 알림은 그대로 두고(진짜 멈춤일 수 있음) 어제도 이때까지 안 나갔다고 알려 줌
+    start = (profile or {}).get("lastStart")
+    late = isinstance(start, int) and start >= max(1, hour - STATS_DELAY_HOURS) and str((profile or {}).get("until", "")) == week_until
     if by_hour and not off_today and avg_clk >= STOP_MIN_CLICKS and clk == 0:
         out.append({"type": "stopped", "level": "높음", "title": f"오늘 {hour}시까지 클릭 0",
                     "detail": f"평소 {hour - STATS_DELAY_HOURS}시까지 클릭이 {round(avg_clk)}번 나는데 오늘은 없습니다. "
-                              + (f"오늘은 공휴일({red})입니다. 일부러 쉬시는 것이면 그대로 두셔도 됩니다. 아니라면 " if red else "") +
+                              + (f"오늘은 공휴일({red})입니다. 일부러 쉬시는 것이면 그대로 두셔도 됩니다. 아니라면 " if red else "")
+                              + (f"어제도 {start}시에야 광고가 나가기 시작했습니다. 노출 시간을 일부러 바꾸신 것이면 정상입니다. 아니라면 " if late else "") +
                               "비즈머니 소진·검수 보류·캠페인 중지를 확인하세요."})
     full_day = sum(to_num(v.get("salesAmt")) for v in still.values()) / run_days      # 예전엔 14일 합도 7로 나눠 잔액 경보가 두 배 일찍 울림
     if biz is not None and full_day > 0 and biz < full_day * 0.5:

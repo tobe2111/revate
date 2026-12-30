@@ -11,7 +11,7 @@ from ai import (same_text, classify_search_terms, explain_alert, extension_ideas
 from analyze import (TARGET_CPC_SHARE, Item, bid_in_range, Settings, analyze, evaluate, has_conversion_data, judge_efficiency, margin_guess, margin_proof, now_lines, rule_summary, set_verdict, shrink_and_judge,
                      verdict_summary, won)
 from insights import (JUNK_WORDS, junk_hit, winning_ads, breakdown_rows, copy_targets, ext_targets, low_ctr_ads, ad_profile, negative_candidates, parse_search_terms,
-                      segment_insights, weekday_rows, hour_blocks, detail_breakdown, detail_index, run_times, off_hours, live_hours, ctr_drops)
+                      segment_insights, weekday_rows, hour_blocks, detail_breakdown, detail_index, run_times, last_start, off_hours, live_hours, ctr_drops)
 from conversions import BASIS_NAMES, aggregate, parse_rows as parse_conv, trustworthy
 from conversions import apply as apply_conv
 from naver_api import NaverAds, NaverAdsError, to_num
@@ -537,6 +537,9 @@ def _extras(api, cid, s, result, daily, camp_name, group_names, product_items, t
                                                       {c["nccCampaignId"]: to_num(c.get("dailyBudget")) for c in campaigns or [] if c.get("useDailyBudget")}))
                 if rt:
                     out["runTimes"] = rt
+                start = soft("어제 처음 나간 시간", lambda: last_start(_detail_index(api, cid, until_date), until_date.isoformat()))
+                if start is not None:
+                    out["hourlyRaw"]["lastStart"] = start
                 off = soft("꺼 둔 시간", lambda: off_hours(_detail_index(api, cid, until_date)))
                 if off:
                     out["offHours"] = off
