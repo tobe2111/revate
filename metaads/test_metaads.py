@@ -1141,3 +1141,69 @@ class EffectsTest(unittest.TestCase):
         d = run.Dashboard("https://site.example/", "tk", opener=opener)
         self.assertEqual(d.actions("act_1234567"), [{"id": 1}])
         self.assertEqual(calls[0], ("GET", "https://site.example/ads/api/meta/actions/1234567"))
+
+
+class CreativeScore(unittest.TestCase):
+    """소재 성적표 (creatives.py)."""
+
+    @staticmethod
+    def ad(i, cost=100_000, leads=0, verdict="유지", lead=True):
+        return {"id": str(i), "name": f"소재{i}", "adgroup": "묶음", "cost": cost, "leads": leads, "conv": 0, "sales": 0, "verdict": verdict, "isLead": lead}
+
+    @staticmethod
+    def view(i, v3, thru, clk=100, imp=10_000):
+        return {"ad_id": str(i), "impressions": str(imp), "inline_link_clicks": str(clk), "actions": [{"action_type": "video_view", "value": str(v3)}, {"action_type": "like", "value": "999"}],
+                "video_thruplay_watched_actions": [{"action_type": "video_view", "value": str(thru)}]}
+
+    def build(self, ads, views, made, today="2026-06-30"):
+        import datetime as dt
+        import creatives as cr
+        return cr.build({"totals": {"sales": 0}, "leads": {"count": 1}, "ads": ads}, views, made, dt.date.fromisoformat(today))
+
+    def test_모양을_가르고_모르면_말하지_않음(self):
+        import creatives as cr
+        self.assertEqual([cr.shape(x) for x in ({"asset_feed_spec": {"titles": []}}, {"object_story_spec": {"template_data": {}}}, {"object_type": "VIDEO"},
+                          {"object_story_spec": {"link_data": {"child_attachments": [{}]}}}, {"object_story_spec": {"link_data": {"name": "a"}}}, {"object_type": "SHARE"}, None)],
+                         ["자동 조합", "", "영상", "여러 장", "사진", "", ""])
+        self.assertEqual(cr.shape({"object_type": "SHARE"}, 0.2), "영상")
+
+    def test_영상은_이_계정의_다른_영상과_견줌(self):
+        made = [{"id": str(i), "created_time": "2026-06-20T00:00:00+0900", "creative": {"object_type": "VIDEO"}} for i in range(1, 6)]
+        c = self.build([self.ad(i, verdict="유지" if i == 1 else "중단 검토") for i in range(1, 6)],
+                       [self.view(1, 1000, 300), self.view(2, 2500, 250), self.view(3, 2500, 750, clk=20), self.view(4, 2500, 750), self.view(5, 4000, 1200)], made)
+        got = {v["name"]: v for v in c["videos"]}
+        self.assertEqual([got[f"소재{i}"]["state"] for i in range(1, 6)], ["hook", "hold", "ask", "ok", "good"])
+        self.assertIn("결과는 좋으니", got["소재1"]["note"])
+        self.assertNotIn("결과는 좋으니", got["소재2"]["note"])
+        two = self.build([self.ad(1), self.ad(2)], [self.view(1, 100, 1), self.view(2, 5000, 4000)], made)
+        self.assertEqual(([v["state"] for v in two["videos"]], two["peers"]), (["ok", "ok"], False))
+        few = self.build([self.ad(1)], [self.view(1, 100, 10, imp=500)], made)
+        self.assertEqual(few["videos"], [], "노출이 적으면 비율을 말하지 않음")
+
+    def test_모양_비교와_새_소재_공백(self):
+        import creatives as cr
+        made = [{"id": "1", "created_time": "2026-05-01T00:00:00+0900", "creative": {"object_type": "VIDEO"}}, {"id": "2", "created_time": "2026-05-20T00:00:00+0900", "creative": {"object_type": "PHOTO"}}]
+        c = self.build([self.ad(1, 200_000, 20), self.ad(2, 300_000, 15)], [], made)
+        self.assertEqual((c["best"], c["newest"]), ({"name": "영상", "than": "사진", "times": 2.0}, 41))
+        t = cr.todo(c)
+        self.assertEqual([x["type"] for x in t], ["supply", "format"])
+        self.assertIn("영상 소재로 2~3개", t[0]["how"])
+        self.assertIsNone(self.build([self.ad(1, 200_000, 20), self.ad(2, 300_000, 9)], [], made)["best"], "결과가 적으면 낫다고 하지 않음")
+        self.assertIsNone(self.build([self.ad(1, leads=20), self.ad(3)], [], made)["newest"], "만든 날을 모르는 소재가 있으면 말하지 않음")
+        self.assertEqual(cr.todo(None), [])
+        self.assertIsNone(self.build([self.ad(9)], [], []))
+
+    def test_실패해도_진단은_그대로(self):
+        rep = {"diagnosis": {"todo": [{"type": "goal"}]}}
+        with mock.patch.object(run, "summary") as say:
+            run.add_creatives(rep, [], [])
+        self.assertEqual((rep, say.call_count), ({"diagnosis": {"todo": [{"type": "goal"}]}}, 1))
+
+    def test_가상_리포트에_실림(self):
+        daily, recent, prior, acct = demo.generate()
+        rep = analyze(daily, recent, prior, Settings(), account=acct)
+        rep["diagnosis"] = dg.diagnose(rep, recent, prior, daily=daily)
+        run.add_creatives(rep, *demo.creative(rep))
+        self.assertTrue(rep["diagnosis"]["creative"]["formats"])
+        self.assertIn("supply", [x["type"] for x in rep["diagnosis"]["todo"]])
+        self.assertNotIn("—", json.dumps(rep["diagnosis"]["creative"], ensure_ascii=False))
