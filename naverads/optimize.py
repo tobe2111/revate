@@ -401,8 +401,24 @@ def weak_groups(items: list[Item]) -> dict[str, list[str]]:
 
 
 # ───────── 2. 예산 소진 ─────────
+SCHED_DAYS = 3        # 돈이 남았는데도 같은 시각에 멈춘 날이 이만큼이면 시간 설정으로 봄
+
+
+def timed_stop(cid: str, budget: float, last: int, past: dict[str, dict] | None) -> bool:
+    """돈이 남은 날(예산의 80% 미만)에도 늘 이 시각까지만 나갔으면, 예산이 떨어진 게 아니라 일부러 시간을 정해 둔 것.
+    12-30 한 고객이 '오후 5시 뒤에는 끄기'를 부탁함: 그대로면 매일 '예산이 17시쯤 바닥남'이라 하고 예산 올리기까지 권함."""
+    ends = []
+    for _, camps in sorted((past or {}).items()):
+        hs = {int(to_num(h)): v for h, v in (camps.get(cid) or {}).items() if to_num(v.get("impCnt")) > 0}
+        if len(hs) >= 3 and sum(to_num(v.get("salesAmt")) for v in hs.values()) < budget * 0.8:
+            ends.append(max(hs))
+    # 최근 것부터: 설정을 바꾸기 전 날이 섞여도 바꾼 뒤 사흘이면 알아봄
+    return len(ends) >= SCHED_DAYS and all(e <= last for e in ends[-SCHED_DAYS:])
+
+
 def budget_exhaustion(campaigns: list[dict], hourly: dict[str, dict[str, dict]], yesterday_cost: dict[str, float],
-                      camp_verdict: dict[str, str], week_avg: dict[str, float] | None = None, mode: str = "profit") -> list[dict]:
+                      camp_verdict: dict[str, str], week_avg: dict[str, float] | None = None, mode: str = "profit",
+                      past: dict[str, dict] | None = None) -> list[dict]:
     """어제 예산이 저녁 전에 바닥난 캠페인. steady = 최근 7일 하루 평균도 예산의 80% 이상 (하루 반짝이 아니라 늘 모자람).
     자동 운영은 steady 인 것만 예산을 올림, 휴일 하루 몰린 것으로 예산을 영영 올리지 않게."""
     out = []
@@ -417,7 +433,7 @@ def budget_exhaustion(campaigns: list[dict], hourly: dict[str, dict[str, dict]],
             continue
         last = hours[-1]
         spent = yesterday_cost.get(cid, 0)
-        if spent >= budget * 0.9 and last < BUDGET_STOP_HOUR:
+        if spent >= budget * 0.9 and last < BUDGET_STOP_HOUR and not timed_stop(cid, budget, last, past):
             v = camp_verdict.get(cid, "")
             if mode == "efficiency":      # 이익을 모름, 이익 · 손해를 말하지 않고 클릭 효율로
                 rec = "매출을 세지 않아 광고비를 더 써도 남는지 알 수 없습니다. 예산을 늘리기보다 입찰가를 조금 낮추고 엉뚱한 검색어를 빼면 같은 돈으로 더 늦게까지 나갑니다."

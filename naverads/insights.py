@@ -32,13 +32,13 @@ def _row(key: str, cost: float, clk: float, conv: float, sales: float, s: Settin
 
 def weekday_rows(daily: list[dict], s: Settings) -> list[dict]:
     """일별 추이(이미 부가세 반영)로 요일별 합계. API 추가 호출 없음."""
-    acc = {w: [0.0, 0.0, 0.0, 0.0] for w in WEEKDAYS}
+    acc = {w: [0.0, 0.0, 0.0, 0.0, 0.0] for w in WEEKDAYS}
     for d in daily:
         w = WEEKDAYS[dt.date.fromisoformat(d["date"]).weekday()]
         cost_raw = d["cost"] / (1.1 if s.vat else 1)
-        for i, v in enumerate((cost_raw, d.get("clk", 0), d.get("conv", 0), d.get("sales", 0))):
+        for i, v in enumerate((cost_raw, d.get("clk", 0), d.get("conv", 0), d.get("sales", 0), d.get("imp") or 0)):
             acc[w][i] += v
-    return [_row(w, *acc[w], s) for w in WEEKDAYS]
+    return [_row(w, *acc[w][:4], s, acc[w][4]) for w in WEEKDAYS]
 
 
 def breakdown_rows(raw: dict[str, dict], s: Settings, kind: str) -> list[dict]:
@@ -387,7 +387,38 @@ def detail_index(ad_days: dict[str, list[list[str]]]) -> dict:
             if c_id:
                 a = camp.setdefault(day, {}).setdefault(c_id, {}).setdefault(str(int(cols[h])), {"salesAmt": 0.0, "clkCnt": 0.0, "impCnt": 0.0})
                 a["salesAmt"] += cost; a["clkCnt"] += clk; a["impCnt"] += imp
-    return {"kwdev": kw, "camphour": camp}
+    return {"kwdev": kw, "camphour": camp, "days": sorted(ad_days or {})}
+
+
+def run_times(index: dict, names: dict[str, str], budgets: dict[str, float]) -> dict | None:
+    """캠페인마다 실제로 언제 나갔나: 요일별 · 시간별 노출, 하루 예산, 가장 최근 날의 시간별 노출.
+    12-30 한 고객이 '주말에 나가나요? 5시 뒤에는요? 하루 예산은요?'를 물었는데 리포트 한곳에서 답할 수 없었음.
+    설정이 아니라 결과를 셈. 보고서를 못 받은 날은 0번이 아니라 '모름'(요일 칸 None). 돈은 하루 예산과 같은 기준(부가세 별도)."""
+    days, by_day = index.get("days") or [], index.get("camphour") or {}
+    rows = []
+    for cid, name in names.items():
+        week: list[int | None] = [None] * 7
+        hours: dict[int, list[float]] = {}
+        ran, cost, last = 0, 0.0, None
+        for day in days:
+            w = dt.date.fromisoformat(day).weekday()
+            hs = (by_day.get(day) or {}).get(cid) or {}
+            imp = sum(v["impCnt"] for v in hs.values())
+            week[w] = (week[w] or 0) + round(imp)
+            if imp <= 0:
+                continue
+            ran += 1
+            cost += sum(v["salesAmt"] for v in hs.values())
+            last = {"date": day, "hours": {int(h): round(v["impCnt"]) for h, v in hs.items() if v["impCnt"] > 0}}
+            for h, v in hs.items():
+                a = hours.setdefault(int(h), [0.0, 0.0, 0.0])
+                for i, k in enumerate(("impCnt", "clkCnt", "salesAmt")):
+                    a[i] += v[k]
+        if ran:
+            rows.append({"id": cid, "name": name, "budget": round(budgets.get(cid) or 0), "ranDays": ran, "dayCost": round(cost / ran),
+                         "weekday": week, "hours": {h: [round(x) for x in hours[h]] for h in sorted(hours)}, "last": last})
+    rows.sort(key=lambda r: -r["dayCost"] * r["ranDays"])
+    return {"since": days[0], "until": days[-1], "days": len(days), "rows": rows[:12]} if rows else None
 
 
 CTR_DROP_DAYS = 3         # 최근 며칠을 그 앞과 비교하나

@@ -6676,6 +6676,38 @@ class DetailBreakdownTest(unittest.TestCase):
         self.assertEqual(h["13"]["clkCnt"], 3)
         self.assertEqual(d["P"]["salesAmt"], 900)
 
+    def test_run_times_tells_when_each_campaign_ran(self):
+        from insights import detail_index, run_times
+        row = lambda h, imp, cost, c="cmp-1": ["x", "1", c, "grp-1", "nkw-a", "nad-1", "bsn-1", str(h), "11", "27758", "P", str(imp), "1", str(cost)]
+        ix = detail_index({"2026-12-04": [row(9, 100, 1000), row(20, 30, 500)],      # 금
+                           "2026-12-05": [],                                          # 토: 보고서는 있고 노출 0
+                           "2026-12-07": [row(9, 80, 900), row(16, 20, 100)]})        # 월 (일요일 보고서는 못 받음)
+        r = run_times(ix, {"cmp-1": "쇼핑", "cmp-2": "안 나간 것"}, {"cmp-1": 2000})
+        self.assertEqual([x["name"] for x in r["rows"]], ["쇼핑"])
+        c = r["rows"][0]
+        self.assertEqual(c["weekday"], [100, None, None, None, 130, 0, None])          # 노출 0번(토)과 모름(일)을 나눔
+        self.assertEqual((c["budget"], c["ranDays"], c["dayCost"]), (2000, 2, 1250))
+        self.assertEqual(c["hours"][9], [180, 2, 1900])
+        self.assertEqual(c["last"], {"date": "2026-12-07", "hours": {9: 80, 16: 20}})   # 시간 설정을 바꾼 다음 날 바로 확인
+        self.assertIsNone(run_times({"kwdev": {}, "camphour": {}, "days": []}, {"cmp-1": "쇼핑"}, {}))
+
+    def test_weekday_rows_count_impressions(self):
+        from insights import weekday_rows
+        rows = weekday_rows([{"date": "2026-12-04", "cost": 10, "clk": 1, "sales": 0, "imp": 70},
+                             {"date": "2026-12-05", "cost": 0, "clk": 0, "sales": 0, "imp": 0}], Settings())
+        self.assertEqual({r["key"]: r["imp"] for r in rows}["금"], 70)
+
+    def test_timed_stop_is_not_budget_exhaustion(self):
+        from optimize import budget_exhaustion
+        hrs = lambda end, cost: {"c1": {str(h): {"impCnt": 10, "salesAmt": cost / (end - 8)} for h in range(9, end + 1)}}
+        camp = [{"nccCampaignId": "c1", "name": "쇼핑", "useDailyBudget": True, "dailyBudget": 1000}]
+        run = lambda past: budget_exhaustion(camp, hrs(16, 950), {"c1": 950}, {"c1": "증액"}, {"c1": 900}, "profit", past)
+        self.assertEqual(len(run(None)), 1)
+        self.assertEqual(run({f"2026-12-0{d}": hrs(16, 500) for d in (1, 2, 3)}), [])       # 돈이 남아도 늘 16시대까지
+        old = {f"2026-12-0{d}": hrs(22, 500) for d in (1, 2, 3)}
+        self.assertEqual(len(run(old)), 1)                                                  # 남은 날은 밤까지 나감 = 진짜 소진
+        self.assertEqual(run({**{f"2026-12-0{d}": hrs(16, 500) for d in (4, 5, 6)}, **old}), [])   # 바꾼 지 사흘이면 알아봄
+
     def test_index_keyword_device_and_campaign_hours(self):
         from insights import detail_index
         ix = detail_index(self.AD)
