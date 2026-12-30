@@ -294,8 +294,13 @@ def ext_targets(missing: dict, readable: set, ids: dict[str, set], rest=frozense
     return sorted((g for g in missing if g in readable), key=stuck)[:limit]
 
 
+LOW_CTR_Z = 2.5           # 문구가 '확실히' 덜 눌린다고 말할 때 (optimize.CTR_Z 와 같음)
+
+
 def low_ctr_ads(ads: list[dict], min_imp: int = 1000, limit: int | None = 5) -> list[dict]:
-    """같은 광고그룹(없으면 계정) 평균보다 클릭률이 30% 이상 낮은 문구 광고."""
+    """같은 광고그룹(없으면 계정) 평균보다 클릭률이 30% 이상 낮은 문구 광고 = 새 문구를 시험해 볼 곳.
+    sure = 우연이라 보기 어려울 만큼 낮음. 클릭률 0.5%에 노출 1,000번이면 똑같은 문구 셋인데도 59%에서 하나가 걸려
+    (12-30 모의 시험) '클릭률이 낮다'는 말은 sure 일 때만 함."""
     by_group: dict[str, list[dict]] = {}
     for a in ads:
         by_group.setdefault(a.get("adgroupId") or a["adgroup"], []).append(a)
@@ -309,7 +314,8 @@ def low_ctr_ads(ads: list[dict], min_imp: int = 1000, limit: int | None = 5) -> 
         for a in group:
             ctr = a["clk"] / a["imp"] if a["imp"] else 0
             if a["imp"] >= min_imp and base and ctr < base * 0.7:
-                out.append({**a, "ctr": round(ctr, 4), "groupCtr": round(base, 4)})
+                ex = a["imp"] * base
+                out.append({**a, "ctr": round(ctr, 4), "groupCtr": round(base, 4), "sure": (a["clk"] - ex) / math.sqrt(ex) <= -LOW_CTR_Z})
     out.sort(key=lambda a: a["imp"], reverse=True)
     return out[:limit]
 

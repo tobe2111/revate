@@ -25,7 +25,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from analyze import TARGET_CPC_SHARE, Item, Settings, analyze, eff_tracked, eff_why, pct, rule_summary, won   # noqa: E402
+from analyze import TARGET_CPC_SHARE, ZERO_SALES_EVIDENCE, Item, Settings, analyze, eff_tracked, eff_why, pct, rule_summary, won   # noqa: E402
 from insights import JUNK_WORDS, breakdown_rows, hour_blocks, segment_insights, weekday_rows  # noqa: E402
 from naver_api import to_num                                                            # noqa: E402
 
@@ -390,13 +390,20 @@ def concentration(items) -> dict | None:
     return {"top5Share": round(sum(it.cost for it in top) / total, 3), "count": len(items)}
 
 
+MEDIA_NO_RATE_CLICKS = 300      # 구매 건수가 없는 파일(매출만)이면 클릭이 이만큼은 있어야 말함
+
+
 def media_leak(raw: dict[str, dict], s: Settings) -> list[dict]:
-    """콘텐츠·파트너 매체(블로그·카페·제휴 사이트 등)에서 돈은 나가는데 전환이 한 건도 없을 때."""
+    """콘텐츠·파트너 매체(블로그·카페·제휴 사이트 등)에서 돈은 나가는데 전환이 한 건도 없을 때.
+    이 계정의 보통 구매율이면 3건은 팔렸을 만큼 눌렸는데 0건일 때만 (우연이면 5%). 예전엔 클릭 30번이면 말해서, 구매율 1%면
+    멀쩡한 매체도 74%가 걸렸음 (12-30)."""
+    clk_all, conv_all = (sum(to_num(v.get(k)) for v in raw.values()) for k in ("clkCnt", "ccnt"))
+    need = max(30, ZERO_SALES_EVIDENCE * clk_all / conv_all if conv_all else MEDIA_NO_RATE_CLICKS)
     out = []
     total = sum(to_num(v["salesAmt"]) for v in raw.values()) or 1
     for name, v in raw.items():
         cost = to_num(v["salesAmt"]) * (1.1 if s.vat else 1)
-        if to_num(v["convAmt"]) <= 0 and to_num(v["clkCnt"]) >= 30 and to_num(v["salesAmt"]) / total >= 0.03 \
+        if to_num(v["convAmt"]) <= 0 and to_num(v["clkCnt"]) >= need and to_num(v["salesAmt"]) / total >= 0.03 \
                 and re.search(r"콘텐츠|파트너|블로그|카페|제휴|content", name, re.I):
             out.append({"type": "media", "title": f"매체: '{name}'에서 매출 0",
                         "detail": f"클릭 {round(to_num(v['clkCnt'])):,}회, 광고비 {won(cost)}을 썼지만 전환이 없습니다. "
