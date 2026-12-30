@@ -2245,6 +2245,21 @@ class WatchTest(unittest.TestCase):
         off = {**full, "offWeekdays": [0]}                        # 2026-11-30 은 월요일
         self.assertEqual(watch.check_client(self.hourly_api({}), "1", self.now(22), off), [])
 
+    def test_hours_turned_off_are_not_usual(self):
+        import watch
+        # 아침 광고(0~11시)를 며칠 전에 끈 곳: 13시에 클릭 0 은 정상, 켜 둔 시간이 쌓인 밤의 0 은 여전히 알림
+        prof = {"days": 14, "runDays": 14, "until": "2026-11-29", "hour": {str(h): {"salesAmt": 14000, "clkCnt": 28} for h in range(24)}}
+        off = {**prof, "off": list(range(12))}
+        kinds = lambda h, p, **k: [x["type"] for x in watch.check_client(self.hourly_api({}, **k), "1", self.now(h), p)]
+        self.assertEqual(kinds(13, prof), ["stopped"])
+        self.assertEqual(kinds(13, off), [])
+        self.assertEqual(kinds(23, {**prof, "off": [0, 1]}), ["stopped"])
+        self.assertEqual(kinds(13, prof, today_clk=5, biz=11000), ["balance"])      # 하루 24,000원의 절반이 안 됨
+        self.assertEqual(kinds(13, off, today_clk=5, biz=11000), [])                # 끈 뒤로는 하루 12,000원
+        api = self.hourly_api({})
+        api.stats = lambda *a, **k: {"cmp-1": {"salesAmt": 25000, "clkCnt": 10}}
+        self.assertEqual(watch.check_client(api, "1", self.now(15), off), watch.check_client(api, "1", self.now(15), prof))      # 급증 기준은 그대로
+
     def test_profiles_file_roundtrip(self):
         import watch, run, tempfile
         d = tempfile.mkdtemp()
