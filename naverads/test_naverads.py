@@ -2134,6 +2134,20 @@ class AccountsTest(unittest.TestCase):
 
 
 class WatchTest(unittest.TestCase):
+    def test_resting(self):
+        import watch
+        import run
+        self.assertTrue(run.resting_now({"resting": True}, {"daily": [{"cost": 900}, {"cost": 0}]}))
+        self.assertTrue(run.resting_now({"resting": True}, {}))
+        self.assertFalse(run.resting_now({"resting": True}, {"daily": [{"cost": 0}, {"cost": 900}]}))      # 어제 다시 켬
+        self.assertFalse(run.resting_now({}, {"daily": [{"cost": 0}]}))
+        al = [{"type": t} for t in ("spike", "stopped", "balance")]
+        kinds = lambda conf, live: [a["type"] for a in watch.unless_resting(conf, live, al)]
+        self.assertEqual(kinds({"resting": True}, {"cost": 0}), ["spike"])
+        self.assertEqual(kinds({"resting": True}, {}), ["spike"])
+        self.assertEqual(kinds({"resting": True}, {"cost": 500}), ["spike", "stopped", "balance"])      # 다시 켠 날
+        self.assertEqual(kinds({}, {"cost": 0}), ["spike", "stopped", "balance"])
+
     def api(self, today_cost, today_clk, biz=1_000_000):
         class Api(FakeAPI):
             def stats_breakdown(self, cid, ids, since, until, breakdown, fields=None):

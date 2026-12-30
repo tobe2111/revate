@@ -134,6 +134,13 @@ def check_client(api: NaverAds, cid: str, now: dt.datetime, profile: dict | None
     return out
 
 
+def unless_resting(conf: dict, live: dict, alerts: list[dict]) -> list[dict]:
+    """운영사가 콘솔에서 '쉬는 중'으로 표시한 고객은 클릭 0 · 잔액 알림을 뺌. 오늘 광고비가 나갔으면 다시 켠 것이라 그대로 알림."""
+    if not conf.get("resting") or to_num(live.get("cost")) > 0:
+        return alerts
+    return [a for a in alerts if a.get("type") not in ("stopped", "balance")]
+
+
 def runaway_candidates(watch: list[dict], stats: dict[str, dict]) -> list[dict]:
     """오늘 키워드별 광고비 · 전환, 홈페이지가 '평소 하루치의 3배 넘게 쓰고 전환 0'인지 다시 확인하고 낮춤."""
     out = []
@@ -239,7 +246,8 @@ def main() -> None:
             except Exception as e:  # noqa: BLE001
                 log(f"{n}번째: 돈 새는 키워드 점검 실패 {type(e).__name__}")
         try:
-            for a in check_client(accounts.api_for(cid), cid, now, profiles.get(str(cid)), now_rows.setdefault(str(cid), {})):
+            row = now_rows.setdefault(str(cid), {})
+            for a in unless_resting(conf, row, check_client(accounts.api_for(cid), cid, now, profiles.get(str(cid)), row)):
                 if f"{cid}:{a['type']}" not in sent_today:
                     found.append((cid, conf, a))
         except Exception as e:  # noqa: BLE001
