@@ -313,12 +313,17 @@ def demo_effects(rep: dict) -> tuple[list[dict], dict]:
 
 
 def demo_plan(rep: dict) -> list[dict]:
-    """가상 리포트용 적용 목록: 모든 광고세트 · 소재가 켜져 있고 하루 예산이 있다고 보고 계획을 짬."""
+    """가상 리포트용 적용 목록: 모든 광고세트 · 소재가 켜져 있고 하루 예산이 있다고 보고 계획을 짬.
+    어드밴티지+ 캠페인만 예산이 캠페인에 걸려 있다고 봄 (캠페인 예산 줄의 모양을 보려고)."""
     live = {}
+    cbo = {c["id"] for c in rep.get("campaigns") or [] if "어드밴티지+" in c["name"]}
+    for c in cbo:
+        live[c] = {"status": "ACTIVE", "effective_status": "ACTIVE", "daily_budget": "50000"}
     for i, a in enumerate(rep["adsets"]):
-        live[a["id"]] = {"status": "ACTIVE", "effective_status": "ACTIVE", "daily_budget": str(30000 + 10000 * (i % 4))}
+        live[a["id"]] = {"status": "ACTIVE", "effective_status": "ACTIVE", "daily_budget": None if a.get("campaignId") in cbo else str(30000 + 10000 * (i % 4))}
     for a in rep["ads"]:
         live[a["id"]] = {"status": "ACTIVE", "effective_status": "ACTIVE"}
+    applier.fit_moves(rep, live)
     plan = applier.build_plan(rep, live, cooldown_days=0)
     for x in plan:      # 가상 번호(s123…)를 메타 번호 모양(숫자)으로: 홈페이지가 숫자 번호만 받음
         x["id"] = "".join(ch for ch in str(x["id"]) if ch.isdigit()).rjust(5, "0")
@@ -558,8 +563,9 @@ def add_monthly(api, dash, acct: str, rep: dict, a: dict, args, today: dt.date |
 
 
 def make_plan(api: MetaAds, rep: dict, info: dict, args, cooldown: int | None = None) -> list[dict]:
-    ids = [a["id"] for a in rep["adsets"]] + [a["id"] for a in rep["ads"]]
+    ids = [a["id"] for k in ("campaigns", "adsets", "ads") for a in rep.get(k) or []]
     live = api.objects(info["id"], ids, applier.LIVE_FIELDS)
+    applier.fit_moves(rep, live)
     return applier.build_plan(rep, live, currency=info.get("currency") or "KRW",
                               min_budget=int(info.get("min_daily_budget") or 0), max_changes=args.max_changes,
                               cooldown_days=applier.COOLDOWN_DAYS if cooldown is None else cooldown)
@@ -650,7 +656,7 @@ def cmd_sandbox_test(args) -> int:
         summary(f"❌ 샌드박스 조회 실패 (코드 {e.code}) → {e.hint}")
         return 1
     rep["adsets"] = [{**a, "id": mine[a["name"]]} for a in rep["adsets"] if a["name"] in mine]
-    rep["ads"] = []
+    rep["ads"], rep["campaigns"] = [], []
     if not rep["adsets"]:
         summary("⚠️ 샌드박스에 가상 데이터와 같은 이름의 광고세트가 없습니다 (예: 관심사_2030여성).")
         return 1
@@ -747,7 +753,7 @@ def main(argv=None) -> int:
     ap.add_argument("--min-clicks", type=int, default=30)
     ap.add_argument("--lead-value", type=float, default=0.0,
                     help="상담 신청 1건이 평균 얼마의 매출이 되는지(원) = 계약률 × 계약 금액. 0 이면 평균 신청 단가와 비교")
-    ap.add_argument("--no-vat", action="store_true", help="광고비에 부가세 10%를 더하지 않음")
+    ap.add_argument("--no-vat", action="store_true", help="광고비에 부가세 10%%를 더하지 않음")
     ap.add_argument("--basis", choices=["click", "all"], default="click",
                     help="click = 누르고 산 구매만 인정(기본), all = 메타 화면처럼 보기만 한 구매도 포함")
     ap.add_argument("--out", default="metaads-out")
