@@ -1012,6 +1012,18 @@ class SyncTest(unittest.TestCase):
         with mock.patch.dict(os.environ, {"GITHUB_EVENT_NAME": "workflow_dispatch"}):
             self.assertFalse(run.done_today({"reportAt": "2026-12-24 22:45:00"}, now))        # 직접 시작한 실행은 늘 분석
 
+    def test_failed_account_tells_why(self):
+        got = []
+
+        class Dash:
+            def put_fail(self, acct, why, code): got.append((why, code))
+        E = run.MetaAdsError
+        for e in (E("", 190), E("", 200), E("", 100, 33), E("", 100), E("", 17), E("", 0, 0, 503), KeyError("x"), TimeoutError()):
+            run.tell_fail(Dash(), "1", e)
+        self.assertEqual([w for w, _ in got], ["login", "key", "key", "other", "busy", "busy", "other", "busy"])
+        self.assertEqual(got[6][1], "KeyError")
+        run.tell_fail(object(), "1", KeyError("x"))          # 못 남겨도 멈추지 않음
+
     def test_sync_without_dashboard_or_token(self):
         with mock.patch.object(run.Dashboard, "from_env", return_value=None), contextlib_redirect():
             self.assertEqual(run.cmd_sync(_parse(["sync"])), 1)

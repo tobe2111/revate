@@ -44,7 +44,7 @@ import diagnose                                    # noqa: E402
 import effects                                    # noqa: E402
 import month_report                                # noqa: E402
 import restart                                     # noqa: E402
-from meta_api import RETRY_CODES, TOKEN_CODES, MetaAds, MetaAdsError   # noqa: E402
+from meta_api import PERMISSION_CODES, RETRY_CODES, TOKEN_CODES, MetaAds, MetaAdsError   # noqa: E402
 import demo as demo_data                           # noqa: E402
 from report import ai_comment, build_html, rule_comment   # noqa: E402
 
@@ -135,11 +135,29 @@ class Dashboard:
         """최근 28일 광고가 없는 계정: 분석이 안 된 것이 아니라 쉬는 중이라고 알림. start 는 다시 시작 계획(restart.py)."""
         return self.call("PUT", f"/ads/api/meta/reports/{acct_id.removeprefix('act_')}/idle", {"start": start} if start else {}) or {}
 
+    def put_fail(self, acct_id: str, why: str, code: str) -> dict:
+        """오늘 분석하지 못한 까닭: 운영사 콘솔과 아침 점검 메일에 계정 이름과 함께 보임 (공개 로그에는 안 남김)."""
+        return self.call("PUT", f"/ads/api/meta/reports/{acct_id.removeprefix('act_')}/fail", {"why": why, "code": code}) or {}
+
     def put_monthly(self, acct_id: str, ym: str, m: dict) -> dict:
         return self.call("PUT", f"/ads/api/meta/reports/{acct_id.removeprefix('act_')}/monthly/{ym}", m) or {}
 
     def put_report(self, acct_id: str, report: dict) -> dict:
         return self.call("PUT", f"/ads/api/meta/reports/{acct_id.removeprefix('act_')}", report) or {}
+
+
+def tell_fail(dash, acct: str, e: Exception) -> None:
+    """실패한 까닭을 홈페이지에 남김. 못 남겨도 다른 계정 분석은 그대로."""
+    c, why = getattr(e, "code", 0), "other"
+    if isinstance(e, MetaAdsError):
+        why = ("login" if c in TOKEN_CODES else "key" if c in PERMISSION_CODES or (c == 100 and e.subcode == 33)
+               else "busy" if c in RETRY_CODES or e.status >= 500 else "other")
+    elif isinstance(e, (TimeoutError, urllib.error.URLError)):
+        why = "busy"
+    try:
+        dash.put_fail(acct, why, str(c or type(e).__name__))
+    except Exception:      # noqa: BLE001
+        pass
 
 
 def token_expired(api: "MetaAds") -> bool:
@@ -278,9 +296,11 @@ def cmd_sync(args) -> int:
                 summary(f"🚨 {al['title']}" + ("" if CI else f" (act_{acct})"))
         except MetaAdsError as e:
             failed += 1
+            tell_fail(dash, acct, e)
             summary(f"⚠️ 계정 1곳 실패 (코드 {e.code}) → {e.hint}" if CI else f"⚠️ act_{acct} 실패 (코드 {e.code}) → {e.hint}")
         except Exception as e:     # noqa: BLE001
             failed += 1
+            tell_fail(dash, acct, e)
             summary(f"⚠️ 계정 1곳 실패 ({type(e).__name__})" if CI else f"⚠️ act_{acct} 실패: {e}")
     summary(f"✅ 메타 계정 {len(accounts)}곳 중 {ok}곳 분석 · 제안 {n_plan}건" + (f" · 자동 운영 반영 {n_auto}건" if n_auto else "") + (f" · 월간 보고서 {n_month}곳" if n_month else "") + (f" · 실패 {failed}곳" if failed else ""))
     return 0 if ok or not failed else 1

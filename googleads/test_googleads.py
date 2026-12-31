@@ -246,6 +246,34 @@ class RunTest(unittest.TestCase):
         with mock.patch.dict(os.environ, {"GITHUB_EVENT_NAME": "workflow_dispatch"}):
             self.assertFalse(run.done_today({"reportAt": "2026-12-24 22:45:00"}, now))        # 직접 시작한 실행은 늘 분석
 
+    def test_failed_account_tells_why(self):
+        """계정 하나가 실패하면 까닭을 홈페이지에 남기고, 다른 계정은 그대로 분석 (12-31)."""
+        from unittest import mock
+        run = _load("g_run_fail", "run.py")
+        got, up = [], []
+
+        class Dash:
+            def accounts(self): return [{"customerId": c} for c in ("100-000-0001", "100-000-0002", "100-000-0003")]
+            def credentials(self): return {k: "x" for k in ("GOOGLE_ADS_CLIENT_ID", "GOOGLE_ADS_CLIENT_SECRET", "GOOGLE_ADS_REFRESH_TOKEN", "GOOGLE_ADS_DEVELOPER_TOKEN", "GOOGLE_ADS_LOGIN_CUSTOMER_ID")}
+            def actions(self, cid): return []
+            def put_report(self, cid, rep): up.append(cid); return {"ok": True}
+            def put_fail(self, cid, why, code): got.append((cid[-1], why, code))
+
+        def build(api, cid, *a, **k):
+            if cid.endswith("1"):
+                raise run.GoogleAdsError(403, "CUSTOMER_NOT_ENABLED", "")
+            if cid.endswith("2"):
+                raise KeyError("x")
+            return {"proposals": [], "alerts": []}
+        run.Dashboard.from_env = classmethod(lambda cls: Dash())
+        with mock.patch.object(run, "build", build), mock.patch.object(run, "add_effects", lambda *a: None), mock.patch.object(run, "measure_effects", lambda *a: []), \
+                mock.patch.object(run, "add_monthly", lambda *a: False):
+            self.assertEqual(run.main(["sync"]), 0)
+        self.assertEqual((got, up), ([("1", "off", "CUSTOMER_NOT_ENABLED"), ("2", "other", "KeyError")], ["100-000-0003"]))
+        run.tell_fail(Dash(), "1", run.GoogleAdsError(503, "503", ""))
+        run.tell_fail(object(), "1", ValueError())           # 예전 홈페이지여도 멈추지 않음
+        self.assertEqual(got[-1][1], "busy")
+
     def test_sync_without_keys_skips_quietly(self):
         run = _load("g_run2", "run.py")
 

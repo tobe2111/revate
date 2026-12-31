@@ -112,8 +112,27 @@ class Dashboard:
     def put_report(self, cid: str, report: dict) -> dict:
         return self.call("PUT", f"/ads/api/gads/reports/{digits(cid)}", report) or {}
 
+    def put_fail(self, cid: str, why: str, code: str) -> dict:
+        """오늘 분석하지 못한 까닭: 운영사 콘솔과 아침 점검 메일에 계정 이름과 함께 보임 (공개 로그에는 안 남김)."""
+        return self.call("PUT", f"/ads/api/gads/reports/{digits(cid)}/fail", {"why": why, "code": code}) or {}
+
     def put_monthly(self, cid: str, ym: str, m: dict) -> dict:
         return self.call("PUT", f"/ads/api/gads/reports/{digits(cid)}/monthly/{ym}", m) or {}
+
+
+FAIL_WHY = {"USER_PERMISSION_DENIED": "key", "CUSTOMER_NOT_ENABLED": "off", "NOT_ADS_USER": "login", "invalid_grant": "login",
+            "invalid_client": "login", "UNAUTHENTICATED": "login", "RESOURCE_EXHAUSTED": "busy"}
+
+
+def tell_fail(dash, cid: str, e: Exception) -> None:
+    """실패한 까닭을 홈페이지에 남김. 못 남겨도 다른 계정 분석은 그대로."""
+    code = str(getattr(e, "code", "") or type(e).__name__)
+    status = int(getattr(e, "status", 0) or 0)
+    busy = status == 429 or status >= 500 or isinstance(e, (TimeoutError, urllib.error.URLError))
+    try:
+        dash.put_fail(cid, FAIL_WHY.get(code) or ("busy" if busy else "other"), code)
+    except Exception:      # noqa: BLE001
+        pass
 
 
 def google_from(dash: Dashboard | None) -> GoogleAds:
@@ -569,9 +588,11 @@ def cmd_sync(args) -> int:
                 summary(f"🚨 {al['title']}" + ("" if CI else f" ({dashed(cid)})"))
         except GoogleAdsError as e:
             failed += 1
+            tell_fail(dash, cid, e)
             summary(f"⚠️ 계정 1곳 실패 ({e.code}) → {e.hint}" if CI else f"⚠️ {dashed(cid)} 실패 ({e.code}) → {e.hint}")
         except Exception as e:     # noqa: BLE001
             failed += 1
+            tell_fail(dash, cid, e)
             summary(f"⚠️ 계정 1곳 실패 ({type(e).__name__})" if CI else f"⚠️ {dashed(cid)} 실패: {e}")
     summary(f"✅ 구글 계정 {len(accounts)}곳 중 {ok}곳 분석 · 승인 대기 제안 {props}건" + (f" · 월간 보고서 {months}곳" if months else "") + (f" · 실패 {failed}곳" if failed else ""))
     return 0 if ok or not failed else 1
