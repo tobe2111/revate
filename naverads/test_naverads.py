@@ -2579,6 +2579,19 @@ class StabilityTest(unittest.TestCase):
         # 8시 실행이 끝나기 전(9시)엔 판단하지 않음
         self.assertEqual(health.report_problems(dt.datetime(2026, 12, 12, 9, 0, tzinfo=health.KST), [], jobs.get), {})
 
+    def test_health_media_checks(self):
+        """구글 · 메타 아침 분석이 안 돌거나 실패해도 아무에게도 안 알리던 것 (12-31)."""
+        import health
+        now = dt.datetime(2026, 12, 12, 10, 40, tzinfo=health.KST)
+        f = lambda rs, t=now: health.media_problems(t, "구글", "google", rs)
+        ok, bad = self.run_(1, "2026-12-11T22:40:20Z"), self.run_(1, "2026-12-11T22:40:20Z", conclusion="failure")
+        self.assertEqual(f([ok]), {})
+        self.assertEqual(list(f([self.run_(0, "2026-12-11T02:58:00Z")])), ["google_missing"])      # 어제 것만
+        self.assertEqual(list(f([bad])), ["google_failed"])
+        self.assertEqual(f([bad, self.run_(2, "2026-12-12T01:00:00Z")]), {})                       # 예비 실행이 성공
+        self.assertEqual(f([bad, self.run_(2, "2026-12-12T01:30:00Z", "in_progress", None)]), {})   # 다시 하는 중이면 기다림
+        self.assertEqual(f([], dt.datetime(2026, 12, 12, 9, 0, tzinfo=health.KST)), {})
+
     def test_health_watch_checks(self):
         import health
         now = dt.datetime(2026, 12, 12, 18, 40, tzinfo=health.KST)
