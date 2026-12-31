@@ -5099,6 +5099,23 @@ class NumcheckKoreanTest(unittest.TestCase):
         self.assertEqual(unknown_numbers(ok, data), [])
         self.assertEqual(unknown_numbers("지어낸 999,999원", data), ["999,999원"])
 
+    def test_invented_counts_fail(self):
+        """'문의 47건'처럼 원 · % 가 없는 숫자는 지어내도 통과했음 (12-31)."""
+        from numcheck import unknown_numbers
+        data = {"기간": {"days": 30}, "합계": {"clk": 2694, "imp": 53028, "leads": 12, "cost": 470000}, "일별": [{"clk": 40, "cost": 47}, {"clk": 61, "cost": 88}, {"clk": 38, "cost": 1200}]}
+        ok = ("클릭 2,694번, 약 2,700번, 노출 5만 3천 회, 문의 12건, 하루 평균 클릭 90번, 최근 이틀 클릭 99번, 어제보다 23번 적습니다. "
+              "클릭 30번이 모이면 판단합니다. 전환 50건 이상이면 좋습니다. 주 2회 확인, 10번째 줄, 15회차, 문의 1건.")
+        self.assertEqual(unknown_numbers(ok, data), [])
+        self.assertEqual(unknown_numbers("문의가 47건, 클릭이 1,200번, 방문 88명입니다. 문의 13건", data), ["47건", "1,200번", "88명", "13건"])
+        self.assertEqual(unknown_numbers("문의 40건", data), ["40건"], "클릭 수를 문의 수로 잘못 쓴 것도 걸림")
+
+    def test_our_own_summary_passes(self):
+        """규칙으로 쓴 요약(모든 숫자가 진짜)이 걸리면 검사가 너무 까다로운 것."""
+        from numcheck import unknown_numbers
+        import ai
+        rep = build_report(FakeAPI(), {"id": "1", "name": "샵"}, Settings(), dt.date(2026, 11, 30))
+        self.assertEqual(unknown_numbers("\n".join(map(str, rep.get("summary") or [])), ai._payload(rep)), [])
+
     def test_comment_kept_without_unverified_lines(self):
         import ai
         calls = []

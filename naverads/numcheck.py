@@ -1,8 +1,8 @@
 """AI 코멘트에 나온 금액·비율이 실제 데이터에 있는 숫자인지 확인합니다.
 
 AI 가 그럴듯한 숫자를 지어내면 고객사에 틀린 정보가 나가므로,
-'원' 이 붙은 금액과 '%' 비율만 골라 데이터의 숫자와 맞춰 봅니다.
-반올림·'약 12만 원' 같은 표현을 감안해 금액은 ±3%, 비율은 ±1.5%p 까지 같은 숫자로 봅니다.
+'원' 이 붙은 금액 · '%' 비율 · '번 · 건 · 회 · 명' 이 붙은 개수를 골라 데이터의 숫자와 맞춰 봅니다.
+반올림·'약 12만 원' 같은 표현을 감안해 금액은 ±3%, 비율은 ±1.5%p 까지 같은 숫자로 봅니다. 개수는 100 이상만 ±3%, 그 아래는 그대로여야 합니다.
 """
 
 from __future__ import annotations
@@ -11,6 +11,9 @@ import re
 
 # '1만 1천 원' 같은 묶음까지. 앞 마디에는 단위가 꼭 있어야 함, 단위 없는 숫자가 이어지면 되돌아보기가 폭발(멈춤)하므로
 AMOUNT_RE = re.compile(r"((?:\d[\d,]*(?:\.\d+)?[ \t]*(?:억|천만|백만|만|천)[ \t]*)*\d[\d,]*(?:\.\d+)?[ \t]*(?:억|천만|백만|만|천)?)[ \t]*원")
+# 개수: '문의 47건', '클릭 1,200번', '노출 5만 3천 회'. '3번째' · '2회차' 는 순서라 뺌
+COUNT_RE = re.compile(r"(?<![\d,.-])((?:\d[\d,]*(?:\.\d+)?[ \t]*(?:억|천만|백만|만|천)[ \t]*){0,3}\d[\d,]*(?:\.\d+)?[ \t]*(?:억|천만|백만|만|천)?)[ \t]*(?:번(?!째|호|길|지)|건(?!강|물|조|축|전)|회(?!차|사|원|복|의|식)|명(?!절|함|품))")
+GOAL_RE = re.compile(r"[ \t]*(?:을|를|이|가|은|정도|쯤)?[ \t]*(?:모이|모일|넘|쌓|이상|이하|미만|되면|될|마다|까지|채우|더 )")      # '클릭 30번이 모이면' 같은 기준 · 목표
 PART_RE = re.compile(r"(\d[\d,]*(?:\.\d+)?)\s*(억|천만|백만|만|천)?")
 PCT_RE = re.compile(r"(\d[\d,]*(?:\.\d+)?)\s*%")
 UNIT = {"억": 1e8, "천만": 1e7, "백만": 1e6, "만": 1e4, "천": 1e3, None: 1}
@@ -73,6 +76,59 @@ def _ratios(data) -> list[float]:
     return out
 
 
+CLICK, SHOWN = "클릭", "노출"
+KIND_KEYS = {"clk": CLICK, "클릭": CLICK, "총클릭": CLICK, "clicks": CLICK, "imp": SHOWN, "노출": SHOWN, "impressions": SHOWN}
+NOT_COUNT = re.compile(r"cost|sales|profit|cpl|cpc|cpm|bid|roas|rank|ctr|margin|saving|budget|balance|amount|spend|rate|price|광고비|입찰|비용|매출|이익|금액|예산|순위|률|%|잔액", re.I)
+NOUN_RE = re.compile(r"클릭|눌렀|눌린|노출|보였|보여|문의|전화|신청|구매|주문|전환|상담|예약|방문|검색|키워드")
+
+
+def _counts(data) -> dict:
+    """개수로 써도 되는 값을 종류(클릭 · 노출 · 그 밖)별로. 모든 숫자를 한데 모으면 아무 숫자나 하나쯤 맞아 버려 확인이 안 됨.
+    칸에 있는 값, 날짜별 목록의 전체 · 최근 7일 · 그 전 7일 합계와 그 차이, 하루 평균만 인정."""
+    out: dict = {CLICK: set(), SHOWN: set(), "": set()}
+    days = {float(v) for v in ((data.get(k) or {}).get(kk) for k in ("기간", "데이터충분도") for kk in ("days", "기간일수"))
+            if isinstance(v, (int, float)) and v} if isinstance(data, dict) and all(isinstance(data.get(k) or {}, dict) for k in ("기간", "데이터충분도")) else set()
+
+    def add(k, v):
+        out[KIND_KEYS.get(k, "")].add(abs(float(v)))
+
+    def walk(o, key=""):
+        if isinstance(o, dict):
+            for k, v in o.items():
+                if isinstance(v, (int, float)) and not isinstance(v, bool):
+                    if not NOT_COUNT.search(str(k)):
+                        add(k, v)
+                        if key == "합계":
+                            for d in days:
+                                add(k, v / d)
+                else:
+                    walk(v, k)
+        elif isinstance(o, (list, tuple)):
+            rows = [r for r in o if isinstance(r, dict)]
+            for k in {k for r in rows for k in r if not NOT_COUNT.search(str(k))}:
+                vals = [float(r[k]) for r in rows if isinstance(r.get(k), (int, float)) and not isinstance(r.get(k), bool)]
+                if len(vals) > 1:
+                    now, old = sum(vals[-7:]), sum(vals[-14:-7])
+                    for v in (sum(vals), now, old, now - old, now / len(vals[-7:]), vals[-1] - vals[-2], sum(vals[-2:]), sum(vals[-3:])):
+                        add(k, v)
+            for v in o:
+                walk(v, key)
+        elif isinstance(o, str):
+            for m in COUNT_RE.finditer(o):                 # 우리가 쓴 문장 속 개수는 종류를 가리지 않고 인정
+                for ks in out.values():
+                    ks.add(_amount(m.group(1)))
+    walk(data)
+    return out
+
+
+def _kind(text: str, a: int, b: int) -> str | None:
+    """이 개수가 무엇을 센 것인지: 바로 앞 12자 안의 마지막 말, 없으면 바로 뒤. 모르면 None (어느 종류든 맞으면 인정)."""
+    before = NOUN_RE.findall(text[max(0, a - 12):a])
+    after = NOUN_RE.match(text[b:].lstrip(" \t의이가을를"))
+    w = before[-1] if before else after.group(0) if after else ""
+    return CLICK if w in ("클릭", "눌렀", "눌린") else SHOWN if w in ("노출", "보였", "보여") else "" if w else None
+
+
 def unknown_numbers(text: str, data) -> list[str]:
     nums = _numbers(data, [])
     div = _ratios(data)
@@ -93,5 +149,14 @@ def unknown_numbers(text: str, data) -> list[str]:
         if v in (10, 20, 30, 50, 100):                # '20% 낮추기' 같은 권장 폭·부가세 10%
             continue
         if not any(abs(v - r) <= 1.5 for r in ratios) and not any(abs(v - r) <= 0.5 for r in derived_pct):
+            bad.append(m.group(0))
+    counts = _counts(data)
+    for m in COUNT_RE.finditer(text):
+        v = _amount(m.group(1))
+        if v < 5 or GOAL_RE.match(text, m.end()):      # '한두 번' · '주 2회' 같은 말과 기준값은 넘어감
+            continue
+        k = _kind(text, m.start(), m.end())
+        pool = counts[k] if k is not None else set().union(*counts.values())
+        if not any(abs(v - c) <= (c * 0.03 if c >= 100 else 0.5) for c in pool):
             bad.append(m.group(0))
     return bad
