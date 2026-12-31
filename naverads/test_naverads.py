@@ -6959,7 +6959,8 @@ class DetailBreakdownTest(unittest.TestCase):
                 return {"c": {"impCnt": 900, "clkCnt": 60 if hot else 10, "salesAmt": 100000 if hot else 10000}}
             def stat_reports(self, cid, tp, days):
                 return {d: [["x", "1", "c", "g", k, "ad", "b", h, "11", "1", "M", "50", n, c] for k, h, n, c in
-                            (("nkw-1", "14", "50", "90000"), ("-", "9", "10", "10000"))] for d in days}
+                            ((("nkw-1", "14", "50", "90000"), ("-", "9", "10", "10000")) if d == "2020-02-02" else
+                             tuple(("nkw-1", str(h), "2", "2000") for h in range(8, 20)))] for d in days}
         keep = dict(N.REPORT_STORE); N.REPORT_STORE.clear()
         try:
             run = lambda: C.spike_report(Api(), "9", {"c": "캠"}, {"nkw-1": "기장", "g": "쇼핑 그룹"}, dt.date(2020, 3, 1), True)
@@ -6972,6 +6973,15 @@ class DetailBreakdownTest(unittest.TestCase):
         self.assertEqual((x["date"], x["cost"], x["why"]), ("2020-02-02", 110000, "odd"))
         self.assertEqual(x["hours"], {"14": [50, 99000], "9": [10, 11000]})
         self.assertEqual([k["name"] for k in x["keys"]], ["기장", "쇼핑 그룹"])
+        self.assertEqual(x["burst"], {"hour": 14, "clk": 50, "cost": 99000, "keys": ["기장"]})
+
+    def test_clicks_packed_in_one_hour(self):
+        from insights import click_burst
+        day = lambda **h: {k[1:]: [100, n, n * 1000] for k, n in h.items()}
+        self.assertEqual(click_burst(day(h11=1, h16=6, h22=1, h23=1), {}), {"hour": 16, "clk": 6, "cost": 6000})
+        self.assertIsNone(click_burst(day(h11=1, h16=4), {}))                                      # 4번은 우연일 수 있음
+        self.assertIsNone(click_burst(day(h9=2, h10=2, h11=3, h14=3, h16=5, h20=3, h21=2), {}))    # 하루에 고루 눌린 날
+        self.assertIsNone(click_burst(day(h11=1, h16=6, h22=1, h23=1), {"16": 200, "11": 40}))     # 원래 그 시간에 손님이 몰리는 가게
 
     def test_run_times_tells_when_each_campaign_ran(self):
         from insights import detail_index, run_times

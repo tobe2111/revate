@@ -528,18 +528,39 @@ def spike_days(by_day: dict[str, dict[str, list[float]]], limit: int = 3) -> lis
 
 def day_detail(rows: list[list[str]]) -> dict:
     """그날 상세 보고서 → 시간 · 기기 · 키워드(없으면 광고그룹)별 [노출, 클릭, 광고비(부가세 별도)]."""
-    out: dict[str, dict] = {"hours": {}, "device": {}, "keys": {}}
+    out: dict[str, dict] = {"hours": {}, "device": {}, "keys": {}, "hourKeys": {}}
     for cols in rows:
         pos = _detail_cols(cols)
         if not pos or len(cols) < pos[1] + 4:
             continue
         h, d = pos
         kw = cols[4].strip()
-        for part, k in (("hours", str(int(cols[h]))), ("device", cols[d].strip()), ("keys", kw if kw and kw != "-" else cols[3].strip())):
+        key, hr = kw if kw and kw != "-" else cols[3].strip(), str(int(cols[h]))
+        for part, k in (("hours", hr), ("device", cols[d].strip()), ("keys", key), ("hourKeys", (hr, key))):
             a = out[part].setdefault(k, [0.0, 0.0, 0.0])
             for i in range(3):
                 a[i] += to_num(cols[d + 1 + i])
     return out
+
+
+BURST_CLK = 5             # 한 시간에 이만큼은 눌려야 '몰렸다'고 봄
+BURST_P = 0.0001          # 우연으로 이렇게 몰릴 확률이 이보다 작아야 (한 사람이 1~3번 누르는 가짜 자료 4천 번: 헛울림 1%대, 실제 두 사례는 모두 잡힘)
+
+
+def click_burst(hours: dict[str, list[float]], usual: dict[str, float]) -> dict | None:
+    """클릭이 한 시간에 몰렸나. hours = 그날 {시: [노출, 클릭, 광고비]}, usual = 평소 {시: 클릭}.
+    12-31: 하루 클릭이 9번뿐이라 눌린 비율로는 의심하지 않은 날도 6번이 한 시간에 몰려 있었음 → 리포트가 '신호가 보이지 않는다'고 잘못 말함."""
+    from math import comb
+    n = round(sum(v[1] for v in hours.values()))
+    if n < BURST_CLK:
+        return None
+    h, v = max(hours.items(), key=lambda kv: (kv[1][1], kv[1][2]))
+    k = round(v[1])
+    if k < BURST_CLK:
+        return None
+    p = max(1 / 24, (usual.get(h, 0) + 1) / (sum(usual.values()) + 24))      # 원래 손님이 많은 시간이면 몰려도 이상하지 않음
+    by_chance = sum(comb(n, i) * p ** i * (1 - p) ** (n - i) for i in range(k, n + 1)) * 24
+    return {"hour": int(h), "clk": k, "cost": v[2]} if by_chance < BURST_P else None
 
 
 CTR_DROP_DAYS = 3         # 최근 며칠을 그 앞과 비교하나
