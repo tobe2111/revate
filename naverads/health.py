@@ -3,6 +3,7 @@
 
 확인하는 것
   - 오늘 아침 광고 리포트가 돌았는지, 묶음 중 실패한 것이 있는지, 결과 메일이 실패했는지
+  - 구글 · 메타 아침 분석이 돌았는지, 마지막 실행이 실패로 끝났는지
   - 1시간 점검(긴급 알림)이 3시간 넘게 멈췄는지, 지난 24시간에 실패한 적이 있는지
 같은 문제는 하루 한 번만 알림 (HEALTH_STATE 파일, 워크플로가 캐시로 보관).
 메일까지 못 보내면 이 실행을 '실패'로 끝내 GitHub 가 저장소 주인에게 실패 메일을 보내게 함 (두 번째 연락 길).
@@ -93,6 +94,20 @@ def report_problems(now: dt.datetime, report_runs: list[dict], jobs_of) -> dict[
     return out
 
 
+def media_problems(now: dt.datetime, name: str, key: str, media_runs: list[dict]) -> dict[str, str]:
+    """구글 · 메타 아침 분석 (7시 40분 · 50분 시작, 예비는 GitHub 예약). 마지막으로 끝난 실행을 기준으로 봄."""
+    start = dt.datetime.combine(now.astimezone(KST).date(), REPORT_START, KST)
+    if now < start + dt.timedelta(hours=2):
+        return {}
+    today = sorted((r for r in media_runs if when(r["created_at"]) >= start), key=lambda r: r["created_at"], reverse=True)
+    if not today:
+        return {f"{key}_missing": f"오늘 아침 {name} 광고 분석이 돌지 않았습니다. {name} 화면의 숫자가 어제 것 그대로일 수 있습니다."}
+    done = [r for r in today if r.get("status") == "completed"]
+    if done and len(done) == len(today) and done[0].get("conclusion") in BAD:
+        return {f"{key}_failed": f"오늘 {name} 광고 분석이 실패로 끝났습니다. 일부 계정은 어제 숫자 그대로이거나 자동 운영이 빠졌을 수 있습니다."}
+    return {}
+
+
 def watch_problems(now: dt.datetime, watch_runs: list[dict]) -> dict[str, str]:
     """1시간 점검(긴급 알림), 지난 24시간."""
     out: dict[str, str] = {}
@@ -124,6 +139,8 @@ def main() -> None:
 
     found = {}
     found.update(report_problems(now, runs("naver-ads-report.yml", now - dt.timedelta(hours=30)), jobs))
+    for name, key, file in (("구글", "google", "google-ads.yml"), ("메타", "meta", "meta-ads.yml")):
+        found.update(media_problems(now, name, key, runs(file, now - dt.timedelta(hours=30))))
     found.update(watch_problems(now, runs("naver-ads-watch.yml", now - dt.timedelta(hours=25))))
     log(f"문제 {len(found)}건 ({', '.join(sorted(found)) or '없음'})")
     if os.environ.get("GITHUB_STEP_SUMMARY"):

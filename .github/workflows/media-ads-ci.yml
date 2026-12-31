@@ -1,0 +1,47 @@
+name: 구글 · 메타 분석 검사
+
+# 구글 · 메타 분석 코드를 바꾸는 PR · main 푸시마다 시험을 돌림. 두 매체가 같이 쓰는 naverads 를 바꿀 때도 돎.
+# 예전엔 구글 시험은 아침 실제 분석 때만 돌아 하나가 깨지면 그날 분석이 통째로 멈췄고, 메타 시험은 아무 데서도 돌지 않았음 (12-31).
+# 고객 계정 · 네트워크 · 비밀 값을 쓰지 않음.
+on:
+  pull_request:
+    paths: [googleads/**, metaads/**, naverads/**, .github/workflows/media-ads-ci.yml]
+  push:
+    branches: [main]
+    paths: [googleads/**, metaads/**, naverads/**, .github/workflows/media-ads-ci.yml]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: media-ads-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  media:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        folder: [googleads, metaads]
+    env:
+      TZ: Asia/Seoul
+    steps:
+      # 아침 실행과 똑같이 두 폴더만 내려받음 (다른 폴더에 기대는 코드가 들어오면 여기서 걸리게)
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: |
+            ${{ matrix.folder }}
+            naverads
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install --quiet -r naverads/requirements.txt
+      - name: 시험
+        run: for t in ${{ matrix.folder }}/test_*.py; do python -m unittest "$t" || exit 1; done
+      - name: 40일 뒤 날짜로 시험
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq faketime
+          for t in ${{ matrix.folder }}/test_*.py; do faketime "$(date -d '+40 days' +%F) 08:00" python -m unittest "$t" || exit 1; done

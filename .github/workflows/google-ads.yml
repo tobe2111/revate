@@ -45,7 +45,10 @@ jobs:
         with:
           python-version: "3.12"
       - run: pip install --quiet -r naverads/requirements.txt
+      # 시험은 코드를 합칠 때 '구글 · 메타 분석 검사'가 돌림. 여기서 깨져도 그날 분석까지 멈추지 않고 기록만 남김 (네이버와 같게)
       - name: 테스트
+        continue-on-error: true
+        timeout-minutes: 3
         run: python -m unittest googleads/test_googleads.py googleads/test_places.py googleads/test_plan_google.py
       - name: 실행
         env:
