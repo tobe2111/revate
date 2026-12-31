@@ -14,6 +14,8 @@ AMOUNT_RE = re.compile(r"((?:\d[\d,]*(?:\.\d+)?[ \t]*(?:억|천만|백만|만|�
 # 개수: '문의 47건', '클릭 1,200번', '노출 5만 3천 회'. '3번째' · '2회차' 는 순서라 뺌
 COUNT_RE = re.compile(r"(?<![\d,.-])((?:\d[\d,]*(?:\.\d+)?[ \t]*(?:억|천만|백만|만|천)[ \t]*){0,3}\d[\d,]*(?:\.\d+)?[ \t]*(?:억|천만|백만|만|천)?)[ \t]*(?:번(?!째|호|길|지)|건(?!강|물|조|축|전)|회(?!차|사|원|복|의|식)|명(?!절|함|품))")
 GOAL_RE = re.compile(r"[ \t]*(?:을|를|이|가|은|정도|쯤)?[ \t]*(?:모이|모일|넘|쌓|이상|이하|미만|되면|될|마다|까지|채우|더 )")      # '클릭 30번이 모이면' 같은 기준 · 목표
+# '100명 중 5명', '100번 보이면 5번': 개수가 아니라 비율
+PER_RE = re.compile(r"(?<![\d,.])(10|100|1,?000)[ \t]*(?:번|명|회|건)[ \t]*(?:중|가운데|당|마다|에|보|누르|눌)[^.\n\d]{0,14}(\d[\d,]*(?:\.\d+)?)[ \t]*(?:번|명|회|건)")
 PART_RE = re.compile(r"(\d[\d,]*(?:\.\d+)?)\s*(억|천만|백만|만|천)?")
 PCT_RE = re.compile(r"(\d[\d,]*(?:\.\d+)?)\s*%")
 UNIT = {"억": 1e8, "천만": 1e7, "백만": 1e6, "만": 1e4, "천": 1e3, None: 1}
@@ -86,8 +88,9 @@ def _counts(data) -> dict:
     """개수로 써도 되는 값을 종류(클릭 · 노출 · 그 밖)별로. 모든 숫자를 한데 모으면 아무 숫자나 하나쯤 맞아 버려 확인이 안 됨.
     칸에 있는 값, 날짜별 목록의 전체 · 최근 7일 · 그 전 7일 합계와 그 차이, 하루 평균만 인정."""
     out: dict = {CLICK: set(), SHOWN: set(), "": set()}
-    days = {float(v) for v in ((data.get(k) or {}).get(kk) for k in ("기간", "데이터충분도") for kk in ("days", "기간일수"))
-            if isinstance(v, (int, float)) and v} if isinstance(data, dict) and all(isinstance(data.get(k) or {}, dict) for k in ("기간", "데이터충분도")) else set()
+    top = data if isinstance(data, dict) else {}
+    span = [top[k] for k in ("기간", "period", "데이터충분도") if isinstance(top.get(k), dict)]
+    days = {float(v) for o in span for v in (o.get("days"), o.get("기간일수")) if isinstance(v, (int, float)) and v}
 
     def add(k, v):
         out[KIND_KEYS.get(k, "")].add(abs(float(v)))
@@ -98,8 +101,9 @@ def _counts(data) -> dict:
                 if isinstance(v, (int, float)) and not isinstance(v, bool):
                     if not NOT_COUNT.search(str(k)):
                         add(k, v)
-                        if key == "합계":
-                            for d in days:
+                        own = o.get("days")            # 지난달처럼 제 일수를 함께 들고 있는 묶음
+                        if key in ("합계", "totals") or own:
+                            for d in ({own} if isinstance(own, (int, float)) and own else days):
                                 add(k, v / d)
                 else:
                     walk(v, k)
@@ -118,6 +122,11 @@ def _counts(data) -> dict:
                 for ks in out.values():
                     ks.add(_amount(m.group(1)))
     walk(data)
+    now, old = top.get("totals"), top.get("prevMonth")      # 월간 보고서: 지난달과 몇 번 차이인지
+    if isinstance(now, dict) and isinstance(old, dict):
+        for k in now.keys() & old.keys():
+            if not NOT_COUNT.search(str(k)) and all(isinstance(x[k], (int, float)) for x in (now, old)):
+                add(k, now[k] - old[k])
     return out
 
 
@@ -150,10 +159,15 @@ def unknown_numbers(text: str, data) -> list[str]:
             continue
         if not any(abs(v - r) <= 1.5 for r in ratios) and not any(abs(v - r) <= 0.5 for r in derived_pct):
             bad.append(m.group(0))
-    counts = _counts(data)
+    counts, per = _counts(data), []
+    for m in PER_RE.finditer(text):
+        per.append(m.span())
+        v = float(m.group(2).replace(",", "")) / float(m.group(1).replace(",", "")) * 100
+        if not any(abs(v - r) <= 0.6 for r in ratios) and not any(abs(v - r) <= 0.6 for r in derived_pct):
+            bad.append(m.group(0))
     for m in COUNT_RE.finditer(text):
         v = _amount(m.group(1))
-        if v < 5 or GOAL_RE.match(text, m.end()):      # '한두 번' · '주 2회' 같은 말과 기준값은 넘어감
+        if v < 5 or GOAL_RE.match(text, m.end()) or any(a <= m.start() < b for a, b in per):      # '한두 번' · '주 2회' 같은 말과 기준값은 넘어감
             continue
         k = _kind(text, m.start(), m.end())
         pool = counts[k] if k is not None else set().union(*counts.values())

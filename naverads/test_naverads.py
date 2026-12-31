@@ -5109,6 +5109,15 @@ class NumcheckKoreanTest(unittest.TestCase):
         self.assertEqual(unknown_numbers("문의가 47건, 클릭이 1,200번, 방문 88명입니다. 문의 13건", data), ["47건", "1,200번", "88명", "13건"])
         self.assertEqual(unknown_numbers("문의 40건", data), ["40건"], "클릭 수를 문의 수로 잘못 쓴 것도 걸림")
 
+    def test_month_report_wording(self):
+        """구글 · 메타 월간 자료(영어 칸 이름)에서도 맞는 말은 통과, 지어낸 말은 걸림."""
+        from numcheck import unknown_numbers
+        data = {"period": {"days": 31}, "totals": {"cost": 900000, "imp": 60000, "clk": 3100, "conv": 155}, "prevMonth": {"days": 30, "cost": 800000, "imp": 50000, "clk": 2700, "conv": 90}}
+        ok = ("하루 평균 클릭은 100번, 지난달 하루 평균 클릭은 90번입니다. 클릭이 지난달보다 400번, 구매가 65건 늘었습니다. "
+              "광고를 누른 100명 중 5명이 샀습니다. 광고가 100번 보이면 5번 누릅니다.")
+        self.assertEqual(unknown_numbers(ok, data), [])
+        self.assertEqual(unknown_numbers("누른 100명 중 23명이 샀습니다. 클릭이 600번 늘었습니다. 구매 88건", data), ["100명 중 23명", "600번", "88건"])
+
     def test_our_own_summary_passes(self):
         """규칙으로 쓴 요약(모든 숫자가 진짜)이 걸리면 검사가 너무 까다로운 것."""
         from numcheck import unknown_numbers
