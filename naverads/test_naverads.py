@@ -6925,6 +6925,45 @@ class DetailBreakdownTest(unittest.TestCase):
         self.assertEqual(h["13"]["clkCnt"], 3)
         self.assertEqual(d["P"]["salesAmt"], 900)
 
+    def test_spike_day_says_why(self):
+        from insights import spike_days
+        base = {f"2026-11-{d:02d}": {"a": [1000 + d * 10, 10 + d % 3, 20000 + d * 100]} for d in range(1, 21)}
+        one = lambda *v: spike_days({**base, "2026-11-25": {"a": list(v)}})
+        self.assertEqual(spike_days(base), [])
+        self.assertEqual(one(1000, 12, 40000), [])                     # 2배는 평소 흔들림
+        seen = one(6000, 62, 130000)[0]                                 # 많이 보여서 많이 눌림: 의심 아님
+        self.assertEqual((seen["why"], seen["odd"], seen["date"]), ("seen", False, "2026-11-25"))
+        self.assertEqual(one(1000, 60, 130000)[0]["why"], "odd")        # 보인 것은 그대로인데 눌림만 5배
+        self.assertEqual(one(1000, 12, 130000)[0]["why"], "price")      # 클릭 1번이 비쌌던 날
+        self.assertFalse(one(200, 9, 130000)[0]["odd"])                  # 클릭 9번으로는 의심하지 않음
+        new = spike_days({**base, "2026-11-25": {"a": [1000, 11, 21000], "b": [900, 80, 130000]}})[0]
+        self.assertEqual((new["why"], new["newCamps"]), ("new", ["b"]))  # 처음 켠 캠페인은 견줄 평소가 없음
+
+    def test_spike_report_reads_that_day_and_keeps_old_days(self):
+        import collect as C
+        import naver_api as N
+        class Api:
+            asked = 0
+            def stats(self, cid, ids, a, b):
+                Api.asked += 1
+                hot = a == "2020-02-02"
+                return {"c": {"impCnt": 900, "clkCnt": 60 if hot else 10, "salesAmt": 100000 if hot else 10000}}
+            def stat_reports(self, cid, tp, days):
+                return {d: [["x", "1", "c", "g", k, "ad", "b", h, "11", "1", "M", "50", n, c] for k, h, n, c in
+                            (("nkw-1", "14", "50", "90000"), ("-", "9", "10", "10000"))] for d in days}
+        keep = dict(N.REPORT_STORE); N.REPORT_STORE.clear()
+        try:
+            run = lambda: C.spike_report(Api(), "9", {"c": "캠"}, {"nkw-1": "기장", "g": "쇼핑 그룹"}, dt.date(2020, 3, 1), True)
+            x = run()[0]
+            n = Api.asked
+            run()
+            self.assertEqual(Api.asked, n)                              # 지난날은 다시 묻지 않음
+        finally:
+            N.REPORT_STORE.clear(); N.REPORT_STORE.update(keep)
+        self.assertEqual((x["date"], x["cost"], x["why"]), ("2020-02-02", 110000, "odd"))
+        self.assertEqual(x["hours"], {"14": [50, 99000], "9": [10, 11000]})
+        self.assertEqual([k["name"] for k in x["keys"]], ["기장", "쇼핑 그룹"])
+
     def test_run_times_tells_when_each_campaign_ran(self):
         from insights import detail_index, run_times
         row = lambda h, imp, cost, c="cmp-1": ["x", "1", c, "grp-1", "nkw-a", "nad-1", "bsn-1", str(h), "11", "27758", "P", str(imp), "1", str(cost)]
