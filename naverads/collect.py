@@ -11,7 +11,7 @@ from ai import (same_text, classify_search_terms, explain_alert, extension_ideas
 from analyze import (TARGET_CPC_SHARE, Item, bid_in_range, Settings, analyze, evaluate, has_conversion_data, judge_efficiency, margin_guess, margin_proof, now_lines, rule_summary, set_verdict, shrink_and_judge,
                      verdict_summary, won)
 from insights import (JUNK_WORDS, junk_hit, winning_ads, breakdown_rows, copy_targets, ext_targets, low_ctr_ads, ad_profile, negative_candidates, parse_search_terms,
-                      segment_insights, weekday_rows, hour_blocks, detail_breakdown, detail_index, run_times, last_start, off_hours, live_hours, ctr_drops, spike_days, day_detail)
+                      segment_insights, weekday_rows, hour_blocks, detail_breakdown, detail_index, run_times, last_start, off_hours, live_hours, ctr_drops, spike_days, day_detail, click_burst)
 from conversions import BASIS_NAMES, aggregate, parse_rows as parse_conv, trustworthy
 from conversions import apply as apply_conv
 from naver_api import NaverAds, NaverAdsError, to_num
@@ -474,6 +474,21 @@ def spike_report(api, cid: str, camp_name: dict[str, str], names: dict[str, str]
         by_day[day] = {r[0]: [r[1], r[2], r[3]] for r in rows}
     out = spike_days(by_day)
     got = api.stat_reports(cid, "AD_DETAIL", [x["date"] for x in out]) if out else {}
+    hot, usual_h = {x["date"] for x in out}, {}          # 평소 시간대별 클릭 (최근 2주, 많이 나간 날은 뺌)
+    if out:
+        recent = [d for i in range(DETAIL_DAYS) if (d := (last_day - dt.timedelta(days=i)).isoformat()) not in hot]
+        for rows in api.stat_reports(cid, "AD_DETAIL", recent).values():
+            for h, v in day_detail(rows)["hours"].items():
+                usual_h[h] = usual_h.get(h, 0) + v[1]
+
+    def name_of(k: str) -> str:
+        if not names.get(k) and k.startswith("nkw-"):          # 지금은 없거나 꺼진 키워드, 한 번만 물어봄
+            try:
+                names[k] = (api.get(f"/ncc/keywords/{k}", cid) or {}).get("keyword")
+            except NaverAdsError:
+                pass
+            names[k] = names.get(k) or "지금은 지워진 키워드"
+        return names.get(k) or "지금은 지워진 키워드"
     for x in out:
         x["cost"] = round(x["cost"] * m)
         x["usual"]["cost"] = round(x["usual"]["cost"] * m)
@@ -487,13 +502,11 @@ def spike_report(api, cid: str, camp_name: dict[str, str], names: dict[str, str]
         for k, v in sorted(det["keys"].items(), key=lambda kv: -kv[1][2])[:8]:
             if v[1] <= 0:
                 continue
-            name = names.get(k)
-            if not name and k.startswith("nkw-"):          # 지금은 없거나 꺼진 키워드
-                try:
-                    name = (api.get(f"/ncc/keywords/{k}", cid) or {}).get("keyword")
-                except NaverAdsError:
-                    name = None
-            x["keys"].append({"name": name or "지금은 지워진 키워드", "imp": round(v[0]), "clk": round(v[1]), "cost": round(v[2] * m)})
+            x["keys"].append({"name": name_of(k), "imp": round(v[0]), "clk": round(v[1]), "cost": round(v[2] * m)})
+        b = click_burst(det["hours"], usual_h)
+        if b:
+            top = sorted(((k, v) for (h, k), v in det["hourKeys"].items() if h == str(b["hour"]) and v[1] > 0), key=lambda kv: -kv[1][2])[:5]
+            x["burst"] = {**b, "cost": round(b["cost"] * m), "keys": [name_of(k) for k, _ in top]}
     return out
 
 
