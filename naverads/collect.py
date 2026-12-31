@@ -11,7 +11,7 @@ from ai import (same_text, classify_search_terms, explain_alert, extension_ideas
 from analyze import (TARGET_CPC_SHARE, Item, bid_in_range, Settings, analyze, evaluate, has_conversion_data, judge_efficiency, margin_guess, margin_proof, now_lines, rule_summary, set_verdict, shrink_and_judge,
                      verdict_summary, won)
 from insights import (JUNK_WORDS, junk_hit, winning_ads, breakdown_rows, copy_targets, ext_targets, low_ctr_ads, ad_profile, negative_candidates, parse_search_terms,
-                      segment_insights, weekday_rows, hour_blocks, detail_breakdown, detail_index, run_times, last_start, off_hours, live_hours, ctr_drops)
+                      segment_insights, weekday_rows, hour_blocks, detail_breakdown, detail_index, run_times, last_start, off_hours, live_hours, ctr_drops, spike_days, day_detail)
 from conversions import BASIS_NAMES, aggregate, parse_rows as parse_conv, trustworthy
 from conversions import apply as apply_conv
 from naver_api import NaverAds, NaverAdsError, to_num
@@ -67,6 +67,7 @@ AI_KW_EST_CTR = 0.02      # 새 키워드 하루 광고비 어림에 쓰는 클�
 NEW_KW_POSITION = 3        # 새 키워드 시험을 시작할 목표 순위 (1위 자리는 비싸 몇 번 눌리면 시험 돈이 끝남)
 AI_KW_FALLBACK_CPC = 500  # 그룹 클릭 단가를 모를 때
 BUDGET_WEEK = 7           # 예산이 '늘 모자란지' 볼 최근 일수
+SPIKE_LOOK = 45           # '유난히 많이 나간 날'을 찾아볼 최근 일수
 DETAIL_DAYS = 14          # 시간대 · 기기를 상세 보고서로 볼 최근 일수 (/stats 나눔이 비어서, insights.detail_breakdown)
 SEARCH_TERM_DAYS = 7      # 검색어 보고서를 볼 최근 일수 (3일이면 작은 계정은 클릭 5번 넘는 검색어가 거의 없어 새 · 제외 키워드 후보가 안 나왔음)
 TABLE_LIMIT = 300         # 보고서에 담을 최대 줄 수 (광고비 큰 순)
@@ -455,6 +456,45 @@ def suggest_bids(api: NaverAds, cid: str, items: list[Item], s: Settings) -> Non
             it.suggested_bid = 0          # '80원 → 80원' 처럼 바뀌지 않는 추천은 내지 않음 (최소 입찰가 등)
         if it.suggested_bid:
             it.action = f"입찰가 {round(it.bid):,}원 → {round(it.suggested_bid):,}원"
+
+
+def spike_report(api, cid: str, camp_name: dict[str, str], names: dict[str, str], last_day: dt.date, vat: bool) -> list[dict]:
+    """유난히 돈이 많이 나간 날을 찾아 그날의 시간 · 키워드 · 기기까지 (리포트에서만 봄, 실행 기록에는 아무 숫자도 안 남김)."""
+    import naver_api as NA
+    m, by_day = 1.1 if vat else 1.0, {}
+    for i in range(SPIKE_LOOK):
+        day = (last_day - dt.timedelta(days=i)).isoformat()
+        key = NA._store_key(cid, "DAYSUM", day)
+        rows = NA.REPORT_STORE.get(key)          # 지난날 숫자는 바뀌지 않음, 첫날만 묻고 그 뒤로는 보관함에서
+        if rows is None:
+            rows = [[k, to_num(v.get("impCnt")), to_num(v.get("clkCnt")), to_num(v.get("salesAmt"))]
+                    for k, v in api.stats(cid, list(camp_name), day, day).items()]
+            if day <= NA._store_cutoff():
+                NA.REPORT_STORE[key] = rows
+        by_day[day] = {r[0]: [r[1], r[2], r[3]] for r in rows}
+    out = spike_days(by_day)
+    got = api.stat_reports(cid, "AD_DETAIL", [x["date"] for x in out]) if out else {}
+    for x in out:
+        x["cost"] = round(x["cost"] * m)
+        x["usual"]["cost"] = round(x["usual"]["cost"] * m)
+        x["newCamps"] = [camp_name.get(c, "") for c in x["newCamps"]]
+        det = day_detail(got.get(x["date"]) or [])
+        if not det["hours"]:
+            continue                             # 보고서를 못 받은 날: 까닭만 보여 줌
+        x["hours"] = {h: [round(v[1]), round(v[2] * m)] for h, v in det["hours"].items() if v[1]}
+        x["device"] = {k: [round(v[1]), round(v[2] * m)] for k, v in det["device"].items()}
+        x["keys"] = []
+        for k, v in sorted(det["keys"].items(), key=lambda kv: -kv[1][2])[:8]:
+            if v[1] <= 0:
+                continue
+            name = names.get(k)
+            if not name and k.startswith("nkw-"):          # 지금은 없거나 꺼진 키워드
+                try:
+                    name = (api.get(f"/ncc/keywords/{k}", cid) or {}).get("keyword")
+                except NaverAdsError:
+                    name = None
+            x["keys"].append({"name": name or "지금은 지워진 키워드", "imp": round(v[0]), "clk": round(v[1]), "cost": round(v[2] * m)})
+    return out
 
 
 def _detail_index(api, cid, until_date: dt.date) -> dict:
@@ -1795,6 +1835,10 @@ def build_report(api: NaverAds, client: dict, s: Settings, today: dt.date, *,
             alerts.extend(ctr_drops(api.stat_reports(cid, "AD_DETAIL", detail_days), {g: n for g, (_, n) in group_names.items()}))
         except Exception as e:  # noqa: BLE001
             diagnostics.append(f"클릭률 급락 확인 실패: {type(e).__name__}")
+    spikes = None
+    if kind == "daily" and camp_name and type(api).stat_reports is NaverAds.stat_reports:
+        spikes = soft_run(diagnostics, "많이 나간 날", lambda: spike_report(
+            api, cid, camp_name, {**{g: n for g, (_, n) in group_names.items()}, **{it.id: it.name for it in items}}, last_day, s.vat))
     if any(a.get("level") == "높음" for a in alerts) and camp_name and daily:
         try:
             alert_causes(api, cid, alerts, camp_name, dt.date.fromisoformat(daily[-1]["date"]), s, use_ai)
@@ -1972,6 +2016,7 @@ def build_report(api: NaverAds, client: dict, s: Settings, today: dt.date, *,
         "campBudgets": {c["nccCampaignId"]: round(to_num(c.get("dailyBudget"))) for c in campaigns
                         if c.get("useDailyBudget") and to_num(c.get("dailyBudget")) > 0},
         "daily": daily,
+        **({"spikeDays": spikes} if spikes else {}),      # 유난히 돈이 많이 나간 날과 까닭
         **({"rest": rest} if rest else {}),      # 원래 쉬는 날이라 0원인 것, 홈페이지가 '멈춤'으로 세지 않게
         "yesterday": yesterday,
         "suggestions": suggestions,

@@ -482,6 +482,66 @@ def run_times(index: dict, names: dict[str, str], budgets: dict[str, float]) -> 
     return {"since": days[0], "until": days[-1], "days": len(days), "rows": rows[:12]} if rows else None
 
 
+SPIKE_X = 2.5             # 평소(나간 날의 가운데 값)의 이만큼 넘게 쓴 날
+SPIKE_MIN_WON = 30000     # 그리고 평소보다 이만큼은 더 쓴 날 (작은 계정의 몇천 원 차이는 뺌)
+SPIKE_MIN_DAYS = 7        # 견줄 '나간 날'이 이만큼은 있어야
+SPIKE_CLK = 15            # 클릭이 이보다 적은 날은 눌린 비율로 의심하지 않음 (우연으로도 흔들림)
+
+
+def spike_days(by_day: dict[str, dict[str, list[float]]], limit: int = 3) -> list[dict]:
+    """유난히 돈이 많이 나간 날과 그 까닭: 많이 보여서인지, 보인 것에 비해 많이 눌려서인지, 클릭 1번이 비싸서인지.
+    by_day = {날짜: {캠페인: [노출, 클릭, 광고비]}}. 12-31 한 고객: '저 날만 왜 많이 나갔나, 누가 일부러 눌렀나'를 물음.
+    누가 눌렀는지는 네이버가 알려 주지 않음 → '의심할 신호가 있나'까지만 말함. 눌린 비율은 캠페인마다 원래 달라 캠페인별로 견줌."""
+    from statistics import median
+    tot = {d: [sum(v[i] for v in c.values()) for i in range(3)] for d, c in by_day.items()}
+    ran = sorted(d for d, t in tot.items() if t[2] > 0)
+    if len(ran) < SPIKE_MIN_DAYS + 1:
+        return []
+    mid = median(tot[d][2] for d in ran)
+    hot = [d for d in ran if tot[d][2] >= mid * SPIKE_X and tot[d][2] - mid >= SPIKE_MIN_WON]
+    usual = [d for d in ran if d not in hot]
+    if not hot or len(usual) < SPIKE_MIN_DAYS:
+        return []
+    n = len(usual)
+    u = [sum(tot[d][i] for d in usual) / n for i in range(3)]
+    base: dict[str, list[float]] = {}
+    for d in usual:
+        for c, v in by_day[d].items():
+            b = base.setdefault(c, [0.0, 0.0])
+            b[0] += v[0]; b[1] += v[1]
+    # 날마다 원래 흔들리는 폭: 평소 날들의 실제 클릭이 예상에서 벗어난 정도 (1 = 우연만큼)
+    exp = lambda d: sum(v[0] * base[c][1] / base[c][0] for c, v in by_day[d].items() if base.get(c) and base[c][0] > 0)
+    seen = lambda d: sum(v[1] for c, v in by_day[d].items() if base.get(c) and base[c][0] > 0)
+    dev = [(seen(d) - e) ** 2 / e for d in usual if (e := exp(d)) >= 1]
+    phi = max(1.0, sum(dev) / len(dev)) if dev else 1.0
+    out = []
+    for d in sorted(hot, key=lambda x: -tot[x][2])[:limit]:
+        imp, clk, cost = tot[d]
+        e, got = exp(d), seen(d)
+        odd = got >= SPIKE_CLK and got >= max(e, 0.5) * 2 and (got - e) / (max(e, 1) * phi) ** 0.5 >= 3
+        new = [c for c, v in by_day[d].items() if v[2] >= cost * 0.3 and not (base.get(c) or [0])[0]]
+        out.append({"date": d, "imp": round(imp), "clk": round(clk), "cost": cost, "usual": {"imp": round(u[0]), "clk": round(u[1], 1), "cost": u[2]},
+                    "expClk": round(e, 1), "newCamps": new, "odd": odd,
+                    "why": "new" if new else "odd" if odd else "seen" if u[0] and imp >= u[0] * 1.5 else "price" if clk and u[1] and cost / clk >= u[2] / u[1] * 1.5 else "clicks"})
+    return out
+
+
+def day_detail(rows: list[list[str]]) -> dict:
+    """그날 상세 보고서 → 시간 · 기기 · 키워드(없으면 광고그룹)별 [노출, 클릭, 광고비(부가세 별도)]."""
+    out: dict[str, dict] = {"hours": {}, "device": {}, "keys": {}}
+    for cols in rows:
+        pos = _detail_cols(cols)
+        if not pos or len(cols) < pos[1] + 4:
+            continue
+        h, d = pos
+        kw = cols[4].strip()
+        for part, k in (("hours", str(int(cols[h]))), ("device", cols[d].strip()), ("keys", kw if kw and kw != "-" else cols[3].strip())):
+            a = out[part].setdefault(k, [0.0, 0.0, 0.0])
+            for i in range(3):
+                a[i] += to_num(cols[d + 1 + i])
+    return out
+
+
 CTR_DROP_DAYS = 3         # 최근 며칠을 그 앞과 비교하나
 CTR_DROP_Z = 2.7          # 날마다 원래 흔들리는 폭까지 감안해 이만큼 벗어나야
                           # (흔들림이 며칠 이어지는 가짜 자료 3천 번: 그룹 하나가 하루에 헛울릴 확률 1% 안팎. 3.0 은 실제 사례를 놓침)
