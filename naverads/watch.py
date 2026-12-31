@@ -90,6 +90,8 @@ def check_client(api: NaverAds, cid: str, now: dt.datetime, profile: dict | None
     camps = [c["nccCampaignId"] for c in api.campaigns(cid)
              if str(c.get("status", "")).upper() not in ("DELETED", "PAUSED") and not c.get("userLock")]
     if not camps:
+        if live is not None:
+            live["idle"] = True        # 켜진 캠페인이 하나도 없음 (쉬는 기간이 끝났는데 아직 안 켠 것을 알아보게)
         return []
     today = now.date()
     hour = now.hour
@@ -148,6 +150,33 @@ def unless_resting(conf: dict, live: dict, alerts: list[dict]) -> list[dict]:
     if not conf.get("resting") or to_num(live.get("cost")) > 0:
         return alerts
     return [a for a in alerts if a.get("type") not in ("stopped", "balance")]
+
+
+def rest_plan_alerts(plan: dict | None, now: dt.datetime, live: dict) -> list[dict]:
+    """콘솔에 정해 둔 쉬는 기간 {from: 날짜, to: 날짜T시각}: 끌 때 · 켤 때 · 쉬는데 돈이 나갈 때 운영사에게만 알림.
+    등급이 '높음'이 아니라서 고객에게는 가지 않음. live = {cost 오늘 광고비, idle 켜진 캠페인 없음}. 둘 다 없으면 못 읽은 것이라 '안 켜졌다'고 하지 않음."""
+    try:
+        start, back = dt.date.fromisoformat(plan["from"]), dt.datetime.fromisoformat(plan["to"])
+    except (TypeError, KeyError, ValueError):
+        return []
+    t, today, cost, idle = now.replace(tzinfo=None), now.date(), live.get("cost"), bool(live.get("idle"))
+    say = lambda kind, title, detail: [{"type": kind, "level": "주의", "title": title, "detail": detail}]
+    if today == start - dt.timedelta(days=1) and t.hour >= 17:
+        return say("rest_off", "오늘 밤 12시 전에 광고를 꺼 주세요",
+                   f"{start.month}월 {start.day}일부터 쉬기로 정해 둔 고객입니다. 지금 켜져 있는 캠페인을 적어 둔 뒤 끄면, 나중에 같은 것만 다시 켤 수 있습니다.")
+    if start <= today < back.date():
+        return say("rest_leak", "쉬기로 한 날인데 광고비가 나가고 있습니다",
+                   "네이버 광고 화면에서 켜져 있는 캠페인이 남았는지 확인해 주세요.") if to_num(cost) > 0 else []
+    if today > back.date() + dt.timedelta(days=3) or not (idle or (cost is not None and to_num(cost) <= 0)):
+        return []
+    when, how = f"{back.month}월 {back.day}일 {back:%H:%M}", "쉬기 전에 켜져 있던 캠페인만 켜고, 충전금이 남았는지 봐 주세요."
+    # 점검은 1시간마다, 아침 분석이 도는 8시대는 쉼 → 8시 반 · 9시에 켤 것도 7시 10분에 미리 알림
+    if back - dt.timedelta(minutes=120) <= t < back:
+        return say("rest_on", f"광고를 다시 켤 때가 되어 갑니다 ({when})", how)
+    # 켜자마자는 광고비가 0원일 수 있어, 켜진 캠페인이 있으면 두 시간은 기다림
+    if t >= back + dt.timedelta(hours=0 if idle else 2):
+        return say("rest_late", f"다시 켜기로 한 때가 지났는데 광고가 나가지 않습니다 ({when})", how)
+    return []
 
 
 def runaway_candidates(watch: list[dict], stats: dict[str, dict]) -> list[dict]:
@@ -256,7 +285,8 @@ def main() -> None:
                 log(f"{n}번째: 돈 새는 키워드 점검 실패 {type(e).__name__}")
         try:
             row = now_rows.setdefault(str(cid), {})
-            for a in unless_resting(conf, row, check_client(accounts.api_for(cid), cid, now, profiles.get(str(cid)), row)):
+            seen = check_client(accounts.api_for(cid), cid, now, profiles.get(str(cid)), row)
+            for a in unless_resting(conf, row, seen) + rest_plan_alerts(conf.get("restPlan"), now, row):
                 if f"{cid}:{a['type']}" not in sent_today:
                     found.append((cid, conf, a))
         except Exception as e:  # noqa: BLE001
@@ -267,7 +297,7 @@ def main() -> None:
     kinds: dict[str, int] = {}
     for _, _, a in found:
         kinds[a.get("type", "기타")] = kinds.get(a.get("type", "기타"), 0) + 1
-    KIND = {"spike": "급증", "stopped": "클릭 0", "balance": "잔액", "runaway": "돈 새는 키워드"}
+    KIND = {"spike": "급증", "stopped": "클릭 0", "balance": "잔액", "runaway": "돈 새는 키워드", "rest_off": "쉬기 전날", "rest_leak": "쉬는데 나감", "rest_on": "다시 켤 때", "rest_late": "아직 안 켬"}
     log(f"새 알림 {len(found)}건" + (" (" + " · ".join(f"{KIND.get(k, k)} {n}" for k, n in sorted(kinds.items())) + ")" if kinds else ""))
 
     mail_failed = send_alerts(found, sent_today, dash, now) if found else False
@@ -287,7 +317,7 @@ def main() -> None:
 
 def send_live(dash, rows: dict[str, dict]) -> None:
     """지금 잔액 · 오늘 광고비를 홈페이지에 넘김. 실패해도 이 시간의 알림은 그대로 보냄 (기록에는 곳 수만)."""
-    rows = {k: v for k, v in rows.items() if v}
+    rows = {k: x for k, v in rows.items() if (x := {n: v[n] for n in ("biz", "cost") if n in v})}
     if not rows:
         return
     try:

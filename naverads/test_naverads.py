@@ -2264,7 +2264,7 @@ class WatchTest(unittest.TestCase):
         self.assertEqual(live, {"biz": 30000, "cost": 5000})
         off = self.api(0, 0, biz=700); off.campaigns = lambda cid: []
         live = {}
-        self.assertEqual(watch.check_client(off, "1", self.now(10), None, live), []); self.assertEqual(live, {"biz": 700})
+        self.assertEqual(watch.check_client(off, "1", self.now(10), None, live), []); self.assertEqual(live, {"biz": 700, "idle": True})
         sent = []
 
         class Dash:
@@ -6368,6 +6368,38 @@ class AuditNumbersAndLeadsTest(unittest.TestCase):
         self.assertIn("하루 평균", html)
         self.assertIn("10,000원", html)
         self.assertNotIn("▼", html.split("광고비")[1].split("</tr>")[0])   # 같은 하루 광고비면 줄었다고 하지 않음
+
+
+class RestPlanTest(unittest.TestCase):
+    def test_tells_operator_only_at_the_right_times(self):
+        import watch
+        plan = {"from": "2020-01-01", "to": "2020-01-04T08:30"}
+        def kinds(day, hhmm, **live):
+            got = watch.rest_plan_alerts(plan, dt.datetime.fromisoformat(f"{day}T{hhmm}:00+09:00"), live)
+            self.assertTrue(all(a["level"] != "높음" for a in got))      # '높음'만 고객 메일로 감
+            return [a["type"] for a in got]
+        self.assertEqual(kinds("2019-12-31", "10:10", cost=500), [])
+        self.assertEqual(kinds("2019-12-31", "21:10", cost=500), ["rest_off"])
+        self.assertEqual(kinds("2020-01-02", "10:10", cost=500), ["rest_leak"])
+        self.assertEqual(kinds("2020-01-02", "10:10", idle=True), [])
+        self.assertEqual(kinds("2020-01-04", "06:10", idle=True), [])
+        self.assertEqual(kinds("2020-01-04", "07:10", idle=True), ["rest_on"])
+        self.assertEqual(kinds("2020-01-04", "09:10", idle=True), ["rest_late"])
+        self.assertEqual(kinds("2020-01-04", "09:10", cost=0), [])          # 막 켜서 아직 0원
+        self.assertEqual(kinds("2020-01-04", "11:10", cost=0), ["rest_late"])
+        self.assertEqual(kinds("2020-01-04", "11:10", cost=900), [])
+        self.assertEqual(kinds("2020-01-04", "11:10"), [])                  # 못 읽음
+        self.assertEqual(kinds("2020-01-09", "11:10", idle=True), [])
+        self.assertEqual(watch.rest_plan_alerts(None, dt.datetime(2020, 1, 1), {}), [])
+
+    def test_idle_when_every_campaign_is_off(self):
+        import watch
+        class Api:
+            def bizmoney(self, cid): return 5000
+            def campaigns(self, cid): return [{"nccCampaignId": "c", "userLock": True}]
+        live = {}
+        self.assertEqual(watch.check_client(Api(), "1", dt.datetime(2020, 1, 4, 9), None, live), [])
+        self.assertTrue(live["idle"])
 
 
 class WatchPausedTest(unittest.TestCase):
