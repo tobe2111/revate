@@ -12,7 +12,7 @@ import math
 from analyze import won
 from calendar_kr import day_off
 
-SPIKE_RATIO = 2.0         # 어제 광고비가 직전 7일 평균의 몇 배 이상이면
+SPIKE_RATIO = 2.0         # 어제 광고비가 그 전에 나간 최근 7일 평균의 몇 배 이상이면
 SPIKE_MIN_COST = 10_000   # 너무 작은 금액은 무시
 DRY_DAYS = 3              # 전환이 며칠 연속 0이면
 STOP_DAYS = 3             # 광고비 0원이 며칠 이어지면 '멈춰 있음' (주말만 쉬는 가게는 2일이라 안 걸림)
@@ -181,6 +181,14 @@ def balance_out(bizmoney: float | None, day_cost: float) -> bool:
     return bizmoney is not None and bizmoney < max(1000, day_cost * 0.5)
 
 
+SPIKE_BASE_DAYS = 3       # 견줄 날이 이보다 적으면 '평소'를 모름, 급증이라고 말하지 않음
+
+
+def usual_days(daily: list[dict]) -> list[dict]:
+    """어제와 견줄 '평소': 어제 전에 광고가 나간 최근 7일."""
+    return [d for d in daily[:-1] if d["cost"] > 0][-7:]
+
+
 def find_alerts(daily: list[dict], *, has_conversion: bool, bizmoney: float | None = None,
                 period_cost: float = 0, ad_kinds: dict[str, int] | None = None, period_clk: float = 0,
                 dry_level: str = "높음") -> list[dict]:
@@ -197,10 +205,13 @@ def find_alerts(daily: list[dict], *, has_conversion: bool, bizmoney: float | No
     # 1) 광고비 급증
     # '평소'는 광고가 나간 날끼리. 쉰 날의 0원까지 평균에 넣으면 쉬던 광고가 다시 켜진 날마다 급증으로 울림
     # (12-25 실제 17곳 6주 재생: 급증 23번 → 3번, 일부러 넣은 4배 급증을 잡는 비율은 364/421 → 363/421 로 그대로)
-    if run_cost and y["cost"] >= SPIKE_MIN_COST and y["cost"] >= run_cost * SPIKE_RATIO:
+    # 견줄 날은 '광고가 나간 최근 7일' (쉰 날은 건너뛰고 더 앞에서 찾음). 12-31 한 고객: 일주일 쉬었다 켠 뒤 하루치와만 견줘 '평소의 2.7배'라고 울림
+    base = usual_days(daily)
+    usual = sum(d["cost"] for d in base) / len(base) if len(base) >= SPIKE_BASE_DAYS else 0
+    if usual and y["cost"] >= SPIKE_MIN_COST and y["cost"] >= usual * SPIKE_RATIO:
         alerts.append({
-            "level": "높음", "title": f"어제 광고비가 평소의 {y['cost'] / run_cost:.1f}배",
-            "detail": f"어제 {won(y['cost'])} (직전 7일 중 광고가 나간 날 평균 {won(run_cost)}). 입찰가·예산 변경이나 경쟁사 변화가 있었는지 확인해보세요.",
+            "level": "높음", "title": f"어제 광고비가 평소의 {y['cost'] / usual:.1f}배",
+            "detail": f"어제 {won(y['cost'])} (그 전에 광고가 나간 {len(base)}일 평균 {won(usual)}). 입찰가·예산 변경이나 경쟁사 변화가 있었는지 확인해보세요.",
         })
 
     # 2) 광고가 멈춤. 예전엔 직전 7일만 봐서 멈춘 지 4일째부터 경고가 사라졌음 (12-23: 14곳 중 6곳이 멈췄는데 5곳은 경고 없음)

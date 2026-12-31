@@ -5,13 +5,13 @@ from __future__ import annotations
 import datetime as dt
 import json
 
-from alerts import find_alerts, holiday_hint, rest_note, tracking_note
+from alerts import usual_days, find_alerts, holiday_hint, rest_note, tracking_note
 from ai import (same_text, classify_search_terms, explain_alert, extension_ideas, suggest_ad_copy,
                 suggest_keywords)
 from analyze import (TARGET_CPC_SHARE, Item, bid_in_range, Settings, analyze, evaluate, has_conversion_data, judge_efficiency, margin_guess, margin_proof, now_lines, rule_summary, set_verdict, shrink_and_judge,
                      verdict_summary, won)
 from insights import (JUNK_WORDS, junk_hit, winning_ads, breakdown_rows, copy_targets, ext_targets, low_ctr_ads, ad_profile, negative_candidates, parse_search_terms,
-                      segment_insights, weekday_rows, hour_blocks, detail_breakdown, detail_index, run_times, last_start, off_hours, live_hours, ctr_drops, spike_days, day_detail, click_burst)
+                      segment_insights, weekday_rows, hour_blocks, detail_breakdown, detail_index, run_times, last_start, off_hours, live_hours, ctr_drops, spike_days, day_detail, click_burst, budget_guard)
 from conversions import BASIS_NAMES, aggregate, parse_rows as parse_conv, trustworthy
 from conversions import apply as apply_conv
 from naver_api import NaverAds, NaverAdsError, to_num
@@ -458,7 +458,7 @@ def suggest_bids(api: NaverAds, cid: str, items: list[Item], s: Settings) -> Non
             it.action = f"입찰가 {round(it.bid):,}원 → {round(it.suggested_bid):,}원"
 
 
-def spike_report(api, cid: str, camp_name: dict[str, str], names: dict[str, str], last_day: dt.date, vat: bool) -> list[dict]:
+def spike_report(api, cid: str, camp_name: dict[str, str], names: dict[str, str], last_day: dt.date, vat: bool, budgets: dict[str, float] | None = None) -> tuple[list[dict], list[dict]]:
     """유난히 돈이 많이 나간 날을 찾아 그날의 시간 · 키워드 · 기기까지 (리포트에서만 봄, 실행 기록에는 아무 숫자도 안 남김)."""
     import naver_api as NA
     m, by_day = 1.1 if vat else 1.0, {}
@@ -472,7 +472,11 @@ def spike_report(api, cid: str, camp_name: dict[str, str], names: dict[str, str]
             if day <= NA._store_cutoff():
                 NA.REPORT_STORE[key] = rows
         by_day[day] = {r[0]: [r[1], r[2], r[3]] for r in rows}
-    out = spike_days(by_day)
+    every = spike_days(by_day, limit=SPIKE_LOOK)
+    out = every[:3]
+    guard = budget_guard({d: c for d, c in by_day.items() if d not in {x["date"] for x in every}}, budgets or {}) if out else []
+    for g in guard:
+        g["name"] = camp_name.get(g.pop("id"), "")
     got = api.stat_reports(cid, "AD_DETAIL", [x["date"] for x in out]) if out else {}
     hot, usual_h = {x["date"] for x in out}, {}          # 평소 시간대별 클릭 (최근 2주, 많이 나간 날은 뺌)
     if out:
@@ -507,7 +511,7 @@ def spike_report(api, cid: str, camp_name: dict[str, str], names: dict[str, str]
         if b:
             top = sorted(((k, v) for (h, k), v in det["hourKeys"].items() if h == str(b["hour"]) and v[1] > 0), key=lambda kv: -kv[1][2])[:5]
             x["burst"] = {**b, "cost": round(b["cost"] * m), "keys": [name_of(k) for k, _ in top]}
-    return out
+    return out, guard
 
 
 def _detail_index(api, cid, until_date: dt.date) -> dict:
@@ -1485,20 +1489,22 @@ def buy_first(cands: list[dict], brand: str) -> list[dict]:
     return sorted(cands, key=lambda c: (-band(c), -c["monthly"]))
 
 
-def alert_causes(api, cid, alerts, camp_name, yday: dt.date, s, use_ai: bool) -> None:
-    """'높음' 경고가 뜬 날: 캠페인별 어제 vs 직전 7일 평균을 비교해 가장 많이 변한 곳을 경고에 붙이고(숫자),
+def alert_causes(api, cid, alerts, camp_name, yday: dt.date, s, use_ai: bool, daily: list[dict] | None = None) -> None:
+    """'높음' 경고가 뜬 날: 캠페인별 어제 vs 그 전에 광고가 나간 최근 7일 평균을 비교해 가장 많이 변한 곳을 경고에 붙이고(숫자),
     AI 가 있으면 그 표를 보고 가능한 원인과 확인할 것을 덧붙임(aiNote)."""
     ids = list(camp_name)
     y = api.stats(cid, ids, yday.isoformat(), yday.isoformat())
-    w = api.stats(cid, ids, (yday - dt.timedelta(days=7)).isoformat(), (yday - dt.timedelta(days=1)).isoformat())
+    base = usual_days(daily or [])          # 쉰 날까지 나누면 '평소 하루 0원'이 되어 원인 설명이 틀림 (12-31)
+    n_base, since = (len(base), base[0]["date"]) if base else (7, (yday - dt.timedelta(days=7)).isoformat())
+    w = api.stats(cid, ids, since, (yday - dt.timedelta(days=1)).isoformat())
     vat = 1.1 if s.vat else 1
     rows = []
     for k in ids:
-        yc, wc = to_num((y.get(k) or {}).get("salesAmt")) * vat, to_num((w.get(k) or {}).get("salesAmt")) * vat / 7
+        yc, wc = to_num((y.get(k) or {}).get("salesAmt")) * vat, to_num((w.get(k) or {}).get("salesAmt")) * vat / n_base
         if yc or wc:
             rows.append({"캠페인": camp_name[k], "어제 광고비": round(yc), "평소 하루 광고비": round(wc),
                          "어제 클릭": round(to_num((y.get(k) or {}).get("clkCnt"))),
-                         "평소 하루 클릭": round(to_num((w.get(k) or {}).get("clkCnt")) / 7)})
+                         "평소 하루 클릭": round(to_num((w.get(k) or {}).get("clkCnt")) / n_base)})
     rows.sort(key=lambda r: -abs(r["어제 광고비"] - r["평소 하루 광고비"]))
     rows = rows[:5]
     if not rows:
@@ -1848,13 +1854,14 @@ def build_report(api: NaverAds, client: dict, s: Settings, today: dt.date, *,
             alerts.extend(ctr_drops(api.stat_reports(cid, "AD_DETAIL", detail_days), {g: n for g, (_, n) in group_names.items()}))
         except Exception as e:  # noqa: BLE001
             diagnostics.append(f"클릭률 급락 확인 실패: {type(e).__name__}")
-    spikes = None
+    spikes = guard = None
     if kind == "daily" and camp_name and type(api).stat_reports is NaverAds.stat_reports:
-        spikes = soft_run(diagnostics, "많이 나간 날", lambda: spike_report(
-            api, cid, camp_name, {**{g: n for g, (_, n) in group_names.items()}, **{it.id: it.name for it in items}}, last_day, s.vat))
+        spikes, guard = soft_run(diagnostics, "많이 나간 날", lambda: spike_report(
+            api, cid, camp_name, {**{g: n for g, (_, n) in group_names.items()}, **{it.id: it.name for it in items}}, last_day, s.vat,
+            {c["nccCampaignId"]: to_num(c.get("dailyBudget")) for c in campaigns if c.get("useDailyBudget")}), (None, None))
     if any(a.get("level") == "높음" for a in alerts) and camp_name and daily:
         try:
-            alert_causes(api, cid, alerts, camp_name, dt.date.fromisoformat(daily[-1]["date"]), s, use_ai)
+            alert_causes(api, cid, alerts, camp_name, dt.date.fromisoformat(daily[-1]["date"]), s, use_ai, daily)
         except Exception as e:  # noqa: BLE001, 원인 추리가 실패해도 경고는 그대로 나감
             diagnostics.append(f"경고 원인 분석 실패: {type(e).__name__}")
     lead_based = bool(lead_info and lead_info["used"] and not lead_info["naverConv"])
@@ -2029,6 +2036,7 @@ def build_report(api: NaverAds, client: dict, s: Settings, today: dt.date, *,
         "campBudgets": {c["nccCampaignId"]: round(to_num(c.get("dailyBudget"))) for c in campaigns
                         if c.get("useDailyBudget") and to_num(c.get("dailyBudget")) > 0},
         "daily": daily,
+        **({"budgetGuard": guard} if guard else {}),     # 그런 날의 피해를 막을 하루 예산
         **({"spikeDays": spikes} if spikes else {}),      # 유난히 돈이 많이 나간 날과 까닭
         **({"rest": rest} if rest else {}),      # 원래 쉬는 날이라 0원인 것, 홈페이지가 '멈춤'으로 세지 않게
         "yesterday": yesterday,

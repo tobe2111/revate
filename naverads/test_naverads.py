@@ -6963,8 +6963,8 @@ class DetailBreakdownTest(unittest.TestCase):
                              tuple(("nkw-1", str(h), "2", "2000") for h in range(8, 20)))] for d in days}
         keep = dict(N.REPORT_STORE); N.REPORT_STORE.clear()
         try:
-            run = lambda: C.spike_report(Api(), "9", {"c": "캠"}, {"nkw-1": "기장", "g": "쇼핑 그룹"}, dt.date(2020, 3, 1), True)
-            x = run()[0]
+            run = lambda: C.spike_report(Api(), "9", {"c": "캠"}, {"nkw-1": "기장", "g": "쇼핑 그룹"}, dt.date(2020, 3, 1), True, {"c": 200000})
+            (x,), guard = run()
             n = Api.asked
             run()
             self.assertEqual(Api.asked, n)                              # 지난날은 다시 묻지 않음
@@ -6974,6 +6974,23 @@ class DetailBreakdownTest(unittest.TestCase):
         self.assertEqual(x["hours"], {"14": [50, 99000], "9": [10, 11000]})
         self.assertEqual([k["name"] for k in x["keys"]], ["기장", "쇼핑 그룹"])
         self.assertEqual(x["burst"], {"hour": 14, "clk": 50, "cost": 99000, "keys": ["기장"]})
+        self.assertEqual(guard, [{"budget": 200000, "top": 10000, "to": 20000, "name": "캠"}])      # 튄 날은 빼고 평소 가장 많이 쓴 날의 1.5배
+
+    def test_budget_guard_only_when_far_above_usual(self):
+        from insights import budget_guard
+        days = {f"d{i}": {"a": [100, 5, 20000 + i * 1000], "b": [10, 1, 500]} for i in range(10)}
+        self.assertEqual(budget_guard(days, {"a": 60000}), [])                       # 여유가 두 배가 안 되면 그대로
+        self.assertEqual([(x["id"], x["to"]) for x in budget_guard(days, {"a": 200000, "b": 30000})], [("a", 50000), ("b", 10000)])
+        self.assertEqual(budget_guard({k: days[k] for k in ("d1", "d2")}, {"a": 200000}), [])      # 이틀로는 평소를 모름
+
+    def test_spike_after_a_week_off_compares_with_days_before(self):
+        from alerts import find_alerts, usual_days
+        run, off = {"cost": 20000, "clk": 6}, {"cost": 0, "clk": 0}
+        rows = [run] * 5 + [off] * 7 + [{"cost": 11000, "clk": 5}]
+        self.assertFalse([a for a in find_alerts(rows + [{"cost": 32000, "clk": 7}], has_conversion=False) if "배" in a["title"]])
+        self.assertIn("4.3배", find_alerts(rows + [{"cost": 80000, "clk": 20}], has_conversion=False)[0]["title"])      # 진짜 급증은 그대로 잡음
+        self.assertEqual(len(usual_days(rows + [run])), 6)
+        self.assertFalse([a for a in find_alerts([off] * 12 + [run, {"cost": 90000, "clk": 9}], has_conversion=False) if "배" in a["title"]])   # 하루치로는 평소를 모름
 
     def test_clicks_packed_in_one_hour(self):
         from insights import click_burst

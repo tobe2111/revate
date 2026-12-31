@@ -543,6 +543,25 @@ def day_detail(rows: list[list[str]]) -> dict:
     return out
 
 
+GUARD_ROOM = 1.5          # 평소 가장 많이 쓴 날보다 이만큼 여유를 둠 (평소 손님은 막지 않게)
+
+
+def budget_guard(usual: dict[str, dict[str, list[float]]], budgets: dict[str, float]) -> list[dict]:
+    """하루 예산이 평소 가장 많이 쓴 날보다 훨씬 커서, 한 번 튀면 그대로 새는 캠페인과 권하는 예산 (모두 부가세 별도).
+    usual = 튀지 않은 날들의 {날짜: {캠페인: [노출, 클릭, 광고비]}}. 나간 날이 적으면 '평소'를 몰라 말하지 않음."""
+    import math
+    out = []
+    for cid, b in budgets.items():
+        costs = [c[cid][2] for c in usual.values() if cid in c and c[cid][2] > 0]
+        if len(costs) < SPIKE_MIN_DAYS or b <= 0:
+            continue
+        top = max(costs)
+        to = math.ceil(max(top * GUARD_ROOM, 10000) / 10000) * 10000
+        if b >= to * 2:
+            out.append({"id": cid, "budget": round(b), "top": round(top), "to": to})
+    return sorted(out, key=lambda x: x["to"] - x["budget"])[:5]
+
+
 BURST_CLK = 5             # 한 시간에 이만큼은 눌려야 '몰렸다'고 봄
 BURST_P = 0.0001          # 우연으로 이렇게 몰릴 확률이 이보다 작아야 (한 사람이 1~3번 누르는 가짜 자료 4천 번: 헛울림 1%대, 실제 두 사례는 모두 잡힘)
 
