@@ -269,18 +269,21 @@ def cmd_sync(args) -> int:
     if not accounts:
         summary("ℹ️ 오늘 아침 분석이 이미 끝나 건너뜁니다 (예비 실행)")
         return 0
-    ok = failed = n_plan = n_auto = n_month = 0
+    ok = failed = n_plan = n_auto = n_month = n_idle = 0
     for a in accounts:
         acct = str(a.get("accountId", ""))
         try:
             aa = args_for(args, a.get("settings") or {})
             rep, info = fetch_report(api, acct, aa)
             if rep is None:
+                n_idle += 1
                 summary("ℹ️ 최근 28일 성과가 없는 계정 1곳은 건너뜁니다" + ("" if CI else f" (act_{acct})"))
                 try:
                     dash.put_idle(acct, restart_plan(api, acct, info, a, aa))
                 except Exception as e:     # noqa: BLE001  표시를 못 남겨도 다른 계정 분석은 그대로
                     summary(f"⚠️ 쉬는 계정 표시를 홈페이지에 남기지 못했습니다 ({type(e).__name__})")
+                # 지금은 쉬어도 지난달 초에 썼으면 결산은 드림. 8일에 숫자를 다시 맞춘다고 적은 약속도 지킴
+                n_month += add_monthly(api, dash, acct, {"account": info}, a, aa)
                 continue
             rep["plan"] = make_plan(api, rep, info, aa)
             add_effects(api, dash, acct, rep, aa)
@@ -302,7 +305,7 @@ def cmd_sync(args) -> int:
             failed += 1
             tell_fail(dash, acct, e)
             summary(f"⚠️ 계정 1곳 실패 ({type(e).__name__})" if CI else f"⚠️ act_{acct} 실패: {e}")
-    summary(f"✅ 메타 계정 {len(accounts)}곳 중 {ok}곳 분석 · 제안 {n_plan}건" + (f" · 자동 운영 반영 {n_auto}건" if n_auto else "") + (f" · 월간 보고서 {n_month}곳" if n_month else "") + (f" · 실패 {failed}곳" if failed else ""))
+    summary(f"✅ 메타 계정 {len(accounts)}곳 중 {ok}곳 분석 · 제안 {n_plan}건" + (f" · 쉬는 계정 {n_idle}곳" if n_idle else "") + (f" · 자동 운영 반영 {n_auto}건" if n_auto else "") + (f" · 월간 보고서 {n_month}곳" if n_month else "") + (f" · 실패 {failed}곳" if failed else ""))
     return 0 if ok or not failed else 1
 
 

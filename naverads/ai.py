@@ -544,7 +544,7 @@ def _ask_text(system: str, user: str, payload: dict) -> str | None:
     try:
         cli = client()
         messages = [{"role": "user", "content": user + "\n\n" + json.dumps(payload, ensure_ascii=False)}]
-        for _ in range(2):
+        for n in range(2):
             resp = cli.beta.messages.create(model=MODEL, max_tokens=3000, system=system,
                                                output_config={"effort": "medium"}, **_fallback_args(), messages=messages)
             if resp.stop_reason == "refusal":
@@ -555,6 +555,7 @@ def _ask_text(system: str, user: str, payload: dict) -> str | None:
             bad = unknown_numbers(text, payload)
             if not bad:
                 return plain_text(text)
+            print(f"  AI 글 숫자 확인 실패 {len(bad)}건 (시도 {n + 1})", flush=True)
             messages += [{"role": "assistant", "content": resp.content},
                          {"role": "user", "content": "다음 숫자는 데이터에 없습니다: " + ", ".join(bad[:10])
                           + ". 데이터에 있는 숫자만 써서 전체를 다시 써주세요."}]

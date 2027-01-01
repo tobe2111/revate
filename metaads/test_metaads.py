@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import io
 import json
 import os
@@ -647,6 +648,32 @@ class MarginUnknown(unittest.TestCase):
              mock.patch.dict(os.environ, {"META_ACCESS_TOKEN": ""}), contextlib_redirect():
             self.assertEqual(run.cmd_sync(_parse(["sync"])), 0, "표시를 못 남겨도 실패가 아님")
         self.assertEqual((idle, reports), (["1234567", "2345678"], []))
+
+    def test_idle_account_still_gets_last_month(self):
+        """이달 초에 멈춰 리포트는 없어도, 지난달에 쓴 돈의 결산은 만들고 8일에 다시 맞춤 (01-01)."""
+        put, asked = [], []
+
+        class Dash:
+            def accounts(self):
+                return [{"accountId": "1234567", "month": "", "startAt": dt.datetime.now(dt.timezone.utc).isoformat()}]
+
+            def credentials(self): return {"META_ACCESS_TOKEN": "tok"}
+            def put_found(self, rows): pass
+            def put_idle(self, acct, start=None): pass
+
+            def put_monthly(self, acct, ym, m):
+                put.append((acct, ym))
+                return {"ok": True}
+        out = io.StringIO()
+        with mock.patch.object(run.Dashboard, "from_env", return_value=Dash()), mock.patch.object(MetaAds, "ad_accounts", return_value=[]), \
+             mock.patch.object(run, "fetch_report", return_value=(None, {"currency": "KRW"})), \
+             mock.patch.object(run.month_report, "fetch", side_effect=lambda api, acct, ym, s, basis, account, todo: asked.append((account, todo)) or {"month": ym, "totals": {}, "next": []}), \
+             mock.patch.object(run.month_report, "finish", side_effect=lambda m: m), \
+             mock.patch.dict(os.environ, {"META_ACCESS_TOKEN": "", "GITHUB_STEP_SUMMARY": ""}), contextlib.redirect_stdout(out):
+            self.assertEqual(run.cmd_sync(_parse(["sync"])), 0)
+        self.assertEqual(put, [("1234567", mr.last_month(dt.date.today()))])
+        self.assertEqual(asked, [({"currency": "KRW"}, [])])
+        self.assertIn("쉬는 계정 1곳 · 월간 보고서 1곳", out.getvalue())
 
     def test_ad_accounts_active(self):
         rows = [{"id": "act_1", "insights": {"data": [{"spend": "12.5"}]}}, {"id": "act_2"}, {"id": "act_3", "insights": {"data": [{"spend": "0"}]}}]
