@@ -133,6 +133,7 @@ def finish(m: dict) -> dict:
     except ImportError:
         pass
     m["aiComment"] = text or ""
+    print("  월간 요약: " + ("AI 글" if text else "정해진 틀의 글 (AI 글 없음)"), flush=True)
     m["generatedAt"] = dt.datetime.now(dt.timezone.utc).isoformat()
     return m
 
