@@ -185,6 +185,16 @@ jobs:
           key: naver-ads-report-store-shard${{ matrix.shard }}-${{ github.run_id }}
           restore-keys: naver-ads-report-store-shard${{ matrix.shard }}-
 
+      # 먼저 있던 값을 받아 그 위에 고침. 예전엔 '지금 다시 분석'(한 고객만)이 묶음 전체의 값을 그 한 곳짜리로 덮어써,
+      # 같은 묶음의 다른 고객이 다음 날 아침까지 1시간 급증 감시에서 빠졌음 (2027-01-02)
+      - name: 평소 시간대 값 이어받기
+        if: steps.done.outputs.cache-hit != 'true'
+        uses: actions/cache/restore@v4
+        with:
+          path: hourly-profile-${{ matrix.shard }}.json
+          key: naver-ads-hourly-shard${{ matrix.shard }}-${{ github.run_id }}
+          restore-keys: naver-ads-hourly-shard${{ matrix.shard }}-
+
       - name: 리포트 만들기·보내기
         id: run
         if: steps.done.outputs.cache-hit != 'true'

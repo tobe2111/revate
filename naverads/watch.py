@@ -75,8 +75,10 @@ def load_profiles(pattern: str = "hourly-profile-*.json") -> dict[str, dict]:
     out: dict[str, dict] = {}
     for path in glob.glob(pattern):
         try:
-            out.update(json.loads(Path(path).read_text()))
-        except (OSError, ValueError):
+            for cid, v in json.loads(Path(path).read_text()).items():      # 묶음을 옮긴 고객은 두 파일에 있을 수 있음, 더 새것으로
+                if cid not in out or str(v.get("until", "")) >= str(out[cid].get("until", "")):
+                    out[cid] = v
+        except (OSError, ValueError, AttributeError):
             pass
     return out
 
