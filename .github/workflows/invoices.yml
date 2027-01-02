@@ -42,4 +42,5 @@ jobs:
           SMTP_PASS: ${{ secrets.SMTP_PASS }}
           MAILER_URL: ${{ secrets.MAILER_URL }}
           MAILER_SECRET: ${{ secrets.MAILER_SECRET }}
+          INVOICE_SENDERS: ${{ secrets.INVOICE_SENDERS }}     # 선택: 받을 발행 서비스 도메인 (비우면 보낸 곳이 확인된 메일 모두)
         run: python invoices/check_invoices.py
