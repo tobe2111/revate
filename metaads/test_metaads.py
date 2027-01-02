@@ -1251,6 +1251,35 @@ class EffectsTest(unittest.TestCase):
         self.assertEqual(v, "나빠짐")
         self.assertEqual(effects.judge("budget", {"cost": 100000, "sales": 0, "clk": 1000}, {"cost": 120000, "sales": 0, "clk": 1150}, s, False)[1], "비슷")
 
+    def test_lead_ads_count_leads(self):
+        """상담 신청 광고: 신청이 늘었으면 '좋아짐'. 예전엔 신청을 세지 않아 늘리면 늘 '나빠짐'이라 자동 운영이 되돌렸음."""
+        import effects
+        act = [{"id": 1, "objId": "5", "kind": "budget", "doneAt": "2026-03-15T00:00:00Z"}]
+
+        class Api:
+            obj = "OUTCOME_LEADS"
+            n = (20, 26)
+
+            def object_window(self, _o, since, *a, **k):
+                i = since > "2026-03-15"
+                return {"cost": [100000, 110000][i], "sales": 0.0, "clk": 300, "leads": self.n[i], "objective": self.obj}
+        go = lambda api, v=60000: effects.measure(api, act, Settings(margin=40, vat=True), True, dt.date(2026, 3, 30), per_lead=v)[0]      # noqa: E731
+        e = go(Api())[0]
+        self.assertEqual((e["verdict"], e["lead"], e["before"]["leads"], e["after"]["leads"]), ("좋아짐", True, 20, 26))
+        self.assertEqual(e["gain"], round(6 * 60000 * 0.4 - 10000 * 1.1))
+        api = Api(); api.n = (20, 20)      # noqa: E702
+        self.assertEqual(go(api)[0]["verdict"], "나빠짐")
+        api = Api(); api.obj = "OUTCOME_SALES"      # noqa: E702
+        self.assertTrue(go(api)[0]["lead"], "목적이 달라도 신청만 들어오면 신청 광고")
+        self.assertEqual(go(Api(), 0), [], "신청 1건 가치를 모르면 말하지 않음")
+
+    def test_object_window_reads_leads(self):
+        import meta_api
+        cls = next(c for c in vars(meta_api).values() if isinstance(c, type) and hasattr(c, "object_window"))
+        api = cls.__new__(cls)
+        api.pages = lambda *a, **k: [{"spend": "100", "inline_link_clicks": "9", "objective": "OUTCOME_LEADS", "actions": [{"action_type": "lead", "value": "5", "7d_click": "4", "1d_view": "1"}]}]
+        self.assertEqual((api.object_window("1", "a", "b")["leads"], api.object_window("1", "a", "b", "all")["leads"]), (4, 5))
+
     def test_sync_adds_effects_from_site_actions(self):
         import effects
         calls = []

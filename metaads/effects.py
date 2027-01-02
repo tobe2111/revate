@@ -5,6 +5,7 @@ N = 바꾼 뒤 지난 날수(최대 14일). 7일이 안 됐으면 아직 재지 
 
 - 구매가 잡히는 계정: 실제 이익(매출 × 마진율 - 광고비)의 변화로 판정
 - 구매가 안 잡히는 계정: 예산은 클릭 1번당 광고비 변화, 끄기는 아낀 광고비로 판정
+- 상담 신청 광고는 신청 1건 가치(per_lead)를 매출로 쳐서 똑같이 판정 (예전엔 신청을 세지 않아 늘리면 늘 '나빠짐'이었음)
 경쟁 · 계절 · 다른 변경이 섞일 수 있어 참고용입니다.
 """
 from __future__ import annotations
@@ -18,6 +19,7 @@ MAX_DAYS = 14
 MAX_ACTIONS = 30
 SAME_PCT = 0.05          # 이익 변화가 바꾸기 전 광고비의 5% 안이면 '비슷'
 SAME_MIN = 5_000         # 또는 5천원 안이면 '비슷'
+LEAD_OBJECTIVES = {"OUTCOME_LEADS", "LEAD_GENERATION"}      # analyze_meta 와 같음
 CPC_PCT = 0.10           # 클릭당 광고비가 10% 넘게 오르내려야 판정
 
 
@@ -68,7 +70,8 @@ def judge(kind: str, before: dict, after: dict, s, profit_mode: bool) -> tuple[f
     return round(gain), ("좋아짐" if ca < cb else "나빠짐")
 
 
-def measure(api, actions: list[dict], s, profit_mode: bool, today: dt.date, basis: str = "click", blind=()) -> tuple[list[dict], dict]:
+def measure(api, actions: list[dict], s, profit_mode: bool, today: dt.date, basis: str = "click", blind=(),
+            per_lead: float = 0) -> tuple[list[dict], dict]:
     """홈페이지 반영 기록(actions)마다 앞뒤 성과를 메타에서 재서 (effects, summary)."""
     out = []
     for a in (actions or [])[:MAX_ACTIONS]:
@@ -83,11 +86,18 @@ def measure(api, actions: list[dict], s, profit_mode: bool, today: dt.date, basi
             after = api.object_window(obj, w[2], w[3], basis=basis)
         except Exception:      # noqa: BLE001  한 줄 실패가 리포트 전체를 막지 않게
             continue
+        lead = profit_mode and (any(x.get("objective") in LEAD_OBJECTIVES for x in (before, after))
+                                or (not before["sales"] and not after["sales"] and bool(before.get("leads") or after.get("leads"))))
+        if lead:
+            if per_lead <= 0:       # 신청 1건 가치를 모르면 이익을 말할 수 없음
+                continue
+            for x in (before, after):
+                x["sales"] = x.get("leads", 0) * per_lead
         gain, verdict = judge(a.get("kind", ""), before, after, s, profit_mode)
         out.append({"actionId": a.get("id"), "kind": a.get("kind"), "level": a.get("level"), "name": a.get("name", ""),
                     "from": a.get("before"), "to": a.get("after"), "doneAt": a.get("doneAt"), "days": w[4],
-                    "before": {k: round(v) for k, v in before.items()}, "after": {k: round(v) for k, v in after.items()},
-                    "gain": gain, "verdict": verdict})
+                    "before": {k: round(v) for k, v in before.items() if k != "objective"}, "after": {k: round(v) for k, v in after.items() if k != "objective"},
+                    "gain": gain, "verdict": verdict, **({"lead": True} if lead else {})})
     summary = {"measured": len(out), "better": sum(1 for e in out if e["verdict"] == "좋아짐"),
                "worse": sum(1 for e in out if e["verdict"] == "나빠짐"), "profitGain": sum(e["gain"] for e in out)}
     return out, summary
