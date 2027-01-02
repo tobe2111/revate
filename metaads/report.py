@@ -256,5 +256,5 @@ th,td{{padding:9px 8px;border-bottom:1px solid #f1f5f9;text-align:left;vertical-
 {_plan(rep)}
 <h2>광고세트 (예산 단위)</h2><div class=scroll>{_table(rep['adsets'], '광고세트', guessed, margin_known(rep))}</div>
 <h2>광고 소재</h2><div class=scroll>{_table(rep['ads'], '소재', guessed, margin_known(rep))}</div>
-<p class=sub>판정: 실제 ROAS 가 손익분기의 1.3배 이상 증액, 1~1.3배 유지, 0.7~1배 감액, 그 아래 중단 검토. 구매가 적어 우연일 수 있으면 증액 대신 유지. 링크 클릭 {rep['settings']['minClicks']}회 미만은 판단 보류.</p>
+<p class=sub>판정: 실제 ROAS 가 손익분기의 1.3배 이상 증액, 1~1.3배 유지, 0.7~1배 감액, 그 아래 중단 검토. 결과가 적어 우연일 수 있으면 증액 대신 유지, 중단 검토 대신 감액. 링크 클릭 {rep['settings']['minClicks']}회 미만은 판단 보류.</p>
 </div></body></html>"""

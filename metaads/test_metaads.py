@@ -823,6 +823,31 @@ class RaiseProofTest(unittest.TestCase):
         self.assertEqual(self.verdicts(5, goal="growth")[0], "증액")
 
 
+class StopProofTest(unittest.TestCase):
+    """본전인 광고도 운이 나쁘면 이만큼 덜 팔릴 수 있으면 끄지 않고 예산만 줄임. 구매 1건 5만 원 · 마진 40% → 본전은 2만 원."""
+
+    def new_set(self, spend, conv, **kw):
+        rows = [_row(ad="1", adset="s1", spend=300000, conv=30), _row(ad="2", adset="s2", spend=spend, clk=100, conv=conv)]
+        rep = analyze(rows, [], [], Settings(margin=40, **kw))
+        x = next(a for a in rep["adsets"] if a["id"] == "s2")
+        return x["verdict"], next(a for a in rep["ads"] if a["id"] == "2")["verdict"], x["note"]
+
+    def test_no_sales_yet(self):
+        v = self.new_set(30000, 0)          # 본전의 1.5배를 쓰고 0건: 흔한 일
+        self.assertEqual(v[:2], ("감액", "감액"))
+        self.assertIn("우연", v[2])
+        self.assertEqual(self.new_set(50000, 0)[:2], ("중단 검토", "중단 검토"))      # 2.5배를 쓰고도 0건
+
+    def test_few_sales(self):
+        self.assertEqual(self.new_set(60000, 1)[0], "감액")        # 본전이면 3건, 1건은 다섯 번에 한 번꼴
+        self.assertEqual(self.new_set(400000, 10)[0], "중단 검토")  # 본전이면 20건인데 10건
+
+    def test_organic_counts(self):
+        # 광고 없이도 팔릴 몫을 빼면 1건의 값이 낮아져 본전에 구매가 더 필요함 → 같은 광고비 · 0건이면 더 일찍 끔
+        self.assertEqual(self.new_set(40000, 0)[0], "감액")
+        self.assertEqual(self.new_set(40000, 0, organic=30)[0], "중단 검토")
+
+
 class RestDayTest(unittest.TestCase):
     """늘 쉬는 요일 · 주말에 쉬는 가게의 공휴일은 멈춤이 아니고, 연휴 뒤 다시 켜진 날은 급증이 아님."""
     def types(self, clicks):

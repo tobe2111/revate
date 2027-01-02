@@ -12,6 +12,7 @@
 from __future__ import annotations
 
 import datetime as dt
+import math
 import sys
 from dataclasses import replace
 from pathlib import Path
@@ -27,6 +28,8 @@ HIGH_FREQ = 4.0           # 클릭률은 버텨도 7일 빈도가 이만큼이�
 MIN_WINDOW_IMP = 2000     # 노출이 이보다 적으면 피로도 판단 안 함
 MARGIN_LOW, MARGIN_HIGH = 15.0, 60.0      # 마진율을 모를 때 빠듯하게 · 후하게 잡아 보는 값 (구글과 같은 기준)
 BUDGET_STEP_MAX = 0.2     # 메타는 예산을 한 번에 20% 넘게 바꾸면 학습이 다시 시작될 수 있음
+# 가상 새 광고세트 8,000개 × 60일: 본전 이상인 광고를 우연 때문에 끄는 일이 20~34% → 3~8% 로 줄고 이익도 늘었음 (2027-01-02)
+STOP_CHANCE = 0.1         # 본전인 광고가 우연히 이만큼 덜 팔릴 확률이 이보다 작을 때만 끔
 VIEW_SHARE_WARN = 0.3     # 구매 중 '보기만 하고 산 것' 비율이 이 이상이면 알림
 # 구매가 목적이 아닌 캠페인 (인지도 · 도달 · 동영상 조회 · 참여) — 구매로 이익을 따지면 늘 '중단'이 나와 판단하지 않음
 NON_SALES = {"OUTCOME_AWARENESS", "BRAND_AWARENESS", "REACH", "VIDEO_VIEWS", "OUTCOME_ENGAGEMENT",
@@ -228,6 +231,23 @@ def raise_proof(it: Item, s: Settings) -> bool:
     return False
 
 
+def at_most(n: float, mean: float) -> float:
+    """평균 mean 건 팔릴 광고가 우연히 n건 이하로 팔릴 확률 (푸아송)."""
+    return sum(math.exp(k * math.log(mean) - mean - math.lgamma(k + 1)) for k in range(int(n) + 1)) if mean > 0 else 1.0
+
+
+def stop_proof(it: Item, s: Settings, per_conv: float) -> bool:
+    """본전인 광고도 운이 나쁘면 이만큼 덜 팔릴 수 있으면 끄지 않고 '감액'으로 바꾸고 False. 한 번 끄면 다시 배울 기회가 없음.
+    per_conv: 같은 종류 광고의 결과 1건 평균 매출 (아직 한 건도 없는 광고에 씀). 0건이면 본전에 필요한 광고비의 2.3배를 쓴 뒤에 끔."""
+    if it.verdict != "중단 검토":
+        return True
+    value = (it.sales / it.conv if it.conv > 0 and it.sales > 0 else per_conv) * (1 - s.organic / 100) * (1 - s.refund / 100)
+    if value <= 0 or at_most(it.conv, it.cost * it.be / value) < STOP_CHANCE:
+        return True
+    set_verdict(it, "감액", s, "손해로 보이지만 아직 결과가 적어 우연일 수 있음, 끄지 않고 더 지켜봄")
+    return False
+
+
 def fatigue(recent: dict | None, prior: dict | None) -> dict | None:
     """최근 7일 vs 그 전 7일. 피로면 {freq, ctrBefore, ctrNow, level} 반환."""
     if not recent or recent["imp"] < MIN_WINDOW_IMP:
@@ -302,6 +322,12 @@ def analyze(daily: list[dict], recent: list[dict], prior: list[dict], s: Setting
         held_items = [it for it in ads + sets + camps if not (implied and it.extra.get("isLead")) and not margin_proof(it, s)]
         margin_held = sum(1 for it in held_items if it.level != "campaign")      # 건수는 지금처럼 광고세트 · 소재만 셈
     if has_conv:
+        for lead in (False, True):
+            same = [i for i in ads if bool(i.extra.get("isLead")) == lead]
+            n = sum(i.conv for i in same)
+            for it in ads + sets + camps:
+                if bool(it.extra.get("isLead")) == lead:
+                    stop_proof(it, s, sum(i.sales for i in same) / n if n else 0)
         for it in sets + camps:
             if not (it.extra.get("isLead") and lead_info and lead_info["valueSource"] == "implied"):      # 평균 단가끼리 견주는 것은 이익을 모름
                 raise_proof(it, s)
