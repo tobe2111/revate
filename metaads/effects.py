@@ -6,12 +6,18 @@ N = 바꾼 뒤 지난 날수(최대 14일). 7일이 안 됐으면 아직 재지 
 - 구매가 잡히는 계정: 실제 이익(매출 × 마진율 - 광고비)의 변화로 판정
 - 구매가 안 잡히는 계정: 예산은 클릭 1번당 광고비 변화, 끄기는 아낀 광고비로 판정
 - 상담 신청 광고는 신청 1건 가치(per_lead)를 매출로 쳐서 똑같이 판정 (예전엔 신청을 세지 않아 늘리면 늘 '나빠짐'이었음)
+- 계정 광고가 3일 넘게 통째로 멈춘 날은 빼고, 광고가 나간 날끼리 견줌 (naverads/idle_days.py)
 경쟁 · 계절 · 다른 변경이 섞일 수 있어 참고용입니다.
 """
 from __future__ import annotations
 
 import datetime as dt
+import sys
 from dataclasses import replace
+from pathlib import Path
+
+sys.path.append(str(Path(__file__).resolve().parents[1] / "naverads"))
+from idle_days import halted_days, share, span  # noqa: E402
 
 MARGIN_LOW, MARGIN_HIGH = 15.0, 60.0      # 마진율을 모를 때 잡아 보는 값 (analyze_meta 와 같음)
 MIN_DAYS = 7
@@ -71,9 +77,12 @@ def judge(kind: str, before: dict, after: dict, s, profit_mode: bool) -> tuple[f
 
 
 def measure(api, actions: list[dict], s, profit_mode: bool, today: dt.date, basis: str = "click", blind=(),
-            per_lead: float = 0) -> tuple[list[dict], dict]:
-    """홈페이지 반영 기록(actions)마다 앞뒤 성과를 메타에서 재서 (effects, summary)."""
+            per_lead: float = 0, costs=None) -> tuple[list[dict], dict]:
+    """홈페이지 반영 기록(actions)마다 앞뒤 성과를 메타에서 재서 (effects, summary).
+    costs(시작, 끝) → {날짜: 계정 광고비}: 광고가 통째로 멈춘 날을 빼고 견주는 데 씀."""
     out = []
+    sp = span([w for w in (windows(a.get("doneAt", ""), today) for a in (actions or [])[:MAX_ACTIONS]) if w]) if costs else None
+    halted = halted_days(costs(*sp), *sp) if sp else set()
     for a in (actions or [])[:MAX_ACTIONS]:
         w = windows(a.get("doneAt", ""), today)
         obj = str(a.get("objId", ""))
@@ -81,11 +90,15 @@ def measure(api, actions: list[dict], s, profit_mode: bool, today: dt.date, basi
             continue
         if any(b["since"] <= w[3] and w[0] <= b["until"] for b in blind):      # 결과가 잡히지 않던 날이 섞이면 늘 '나빠짐'으로 보임
             continue
+        sh = share(halted, w)
+        if sh is None:      # 쉰 날을 빼면 견줄 날이 모자람
+            continue
         try:
             before = api.object_window(obj, w[0], w[1], basis=basis)
             after = api.object_window(obj, w[2], w[3], basis=basis)
         except Exception:      # noqa: BLE001  한 줄 실패가 리포트 전체를 막지 않게
             continue
+        before = {k: v * sh[0] if isinstance(v, (int, float)) else v for k, v in before.items()}
         lead = profit_mode and (any(x.get("objective") in LEAD_OBJECTIVES for x in (before, after))
                                 or (not before["sales"] and not after["sales"] and bool(before.get("leads") or after.get("leads"))))
         if lead:
@@ -95,7 +108,7 @@ def measure(api, actions: list[dict], s, profit_mode: bool, today: dt.date, basi
                 x["sales"] = x.get("leads", 0) * per_lead
         gain, verdict = judge(a.get("kind", ""), before, after, s, profit_mode)
         out.append({"actionId": a.get("id"), "kind": a.get("kind"), "level": a.get("level"), "name": a.get("name", ""),
-                    "from": a.get("before"), "to": a.get("after"), "doneAt": a.get("doneAt"), "days": w[4],
+                    "from": a.get("before"), "to": a.get("after"), "doneAt": a.get("doneAt"), "days": sh[1], **({"halted": sh[2]} if sh[2] else {}),
                     "before": {k: round(v) for k, v in before.items() if k != "objective"}, "after": {k: round(v) for k, v in after.items() if k != "objective"},
                     "gain": gain, "verdict": verdict, **({"lead": True} if lead else {})})
     summary = {"measured": len(out), "better": sum(1 for e in out if e["verdict"] == "좋아짐"),

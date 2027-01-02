@@ -327,8 +327,12 @@ def add_effects(api, dash, acct: str, rep: dict, args, today: dt.date | None = N
         return
     tr = rep.get("tracking") or {}
     blind = list(tr.get("gaps") or []) + ([{"since": tr["since"], "until": "9999"}] if tr.get("suspect") else [])
-    eff, sm = effects.measure(api, acts, settings(args), rep.get("mode") == "profit", today or dt.date.today(), basis=args.basis, blind=blind,
-                              per_lead=float((rep.get("leads") or {}).get("perLead") or 0))
+    try:
+        eff, sm = effects.measure(api, acts, settings(args), rep.get("mode") == "profit", today or dt.date.today(), basis=args.basis, blind=blind,
+                                  per_lead=float((rep.get("leads") or {}).get("perLead") or 0), costs=lambda since, until: api.daily_spend(acct, since, until))
+    except MetaAdsError as e:      # 쉰 날을 모르면 잘못 볼 수 있어 이번에는 재지 않음 (다음 날 다시)
+        summary(f"⚠️ 하루 광고비를 읽지 못해 적용 효과는 건너뜁니다 (코드 {e.code})")
+        return
     if eff:
         rep["effects"], rep["effectsSummary"] = eff, sm
         summary(f"📏 적용 효과: {sm['measured']}건 중 좋아짐 {sm['better']} · 나빠짐 {sm['worse']}")

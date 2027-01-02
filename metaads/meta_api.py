@@ -210,6 +210,12 @@ class MetaAds:
                                           "time_range": json.dumps({"since": since, "until": until})})
         return [normalize(r) for r in raw]
 
+    def daily_spend(self, account_id: str, since: str, until: str) -> dict[str, float]:
+        """계정 전체의 하루 광고비 {날짜: 금액}. 광고가 안 나간 날은 메타가 아예 빼고 줌."""
+        raw = self.pages(f"{account_path(account_id)}/insights", {"level": "account", "fields": "spend", "time_increment": 1, "limit": 200,
+                                                                  "time_range": json.dumps({"since": since, "until": until})})
+        return {str(r.get("date_start", "")): _num(r.get("spend")) for r in raw}
+
     def window_ad_rows(self, account_id: str, since: str, until: str) -> list[dict]:
         """광고별로 기간 전체를 합친 성과 (도달·빈도는 날짜별로 더할 수 없어 따로 받음)."""
         raw = self._insights(account_id, {"time_range": json.dumps({"since": since, "until": until})})

@@ -7,6 +7,8 @@
 비교는 '바꾸기 전 N일' 대 '바꾼 뒤 N일' (N = 바꾼 뒤 지난 날수, 최대 14일, 7일이 안 됐으면 아직 안 잼).
 같은 길이라 합계를 그대로 견줄 수 있습니다.
 
+계정 광고가 3일 넘게 통째로 멈춘 날(쉬는 기간 · 결제 문제)은 빼고, 광고가 나간 날끼리 견줍니다 (naverads/idle_days.py).
+
 시장 보정: 같은 기간 '손대지 않은 나머지 계정'이 얼마나 오르내렸는지를 재서, 그만큼은 내 변경의 공 · 탓이
 아니라고 봅니다. 예) 연말에 계정 전체 매출이 30% 올랐으면, 바꾼 캠페인도 바꾸기 전 매출 × 1.3 을 '그냥 뒀으면'
 값으로 놓고 견줍니다. 나머지 계정이 너무 작거나 비율이 극단적이면 보정하지 않습니다.
@@ -14,6 +16,11 @@
 from __future__ import annotations
 
 import datetime as dt
+import sys
+from pathlib import Path
+
+sys.path.append(str(Path(__file__).resolve().parents[1] / "naverads"))
+from idle_days import halted_days, share, span  # noqa: E402
 
 MIN_DAYS = 7
 MAX_DAYS = 14
@@ -133,21 +140,27 @@ def measure(api, cid: str, actions: list[dict], s, today: dt.date, purchase: boo
         if (a, b) not in totals:
             totals[(a, b)] = _sum(api, cid, "customer", "", a, b, purchase)
         return totals[(a, b)]
+    sp = span([w for w in (windows(a.get("doneAt", ""), today) for a in actions[:MAX_ACTIONS]) if w])
+    halted = halted_days({str(r["date"]): float(r["cost"]) for r in api.daily(cid, *sp)}, *sp) if sp else set()
     for a in actions[:MAX_ACTIONS]:
         w = windows(a.get("doneAt", ""), today)
         sc = scope(a)
         if not w or not sc:
             continue
-        b0, b1, a0, a1, n = w
-        before = _sum(api, cid, sc[0], sc[1], b0, b1, purchase)
+        sh = share(halted, w)
+        if sh is None:      # 쉰 날을 빼면 견줄 날이 모자람
+            continue
+        b0, b1, a0, a1, _ = w
+        k0, n, skipped = sh
+        before = {k: v * k0 for k, v in _sum(api, cid, sc[0], sc[1], b0, b1, purchase).items()}
         after = _sum(api, cid, sc[0], sc[1], a0, a1, purchase)
-        mk = market(total(b0, b1), total(a0, a1), before, after) if a.get("op") not in NEG_OPS else {"cost": 1.0, "sales": 1.0, "clk": 1.0, "used": False}
+        mk = market({k: v * k0 for k, v in total(b0, b1).items()}, total(a0, a1), before, after) if a.get("op") not in NEG_OPS else {"cost": 1.0, "sales": 1.0, "clk": 1.0, "used": False}
         base = {"cost": before["cost"] * mk["cost"], "sales": before["sales"] * mk["sales"], "clk": before["clk"] * mk["clk"],
                 "conv": before["conv"] * mk["sales"]}
         pb, pa, p0 = profit(base, s), profit(after, s), profit(before, s)
         out.append({
             "actionId": a.get("id"), "op": a.get("op"), "label": a.get("label", ""), "name": a.get("name", ""),
-            "from": a.get("before", ""), "to": a.get("after", ""), "doneAt": a.get("doneAt", ""), "days": n,
+            "from": a.get("before", ""), "to": a.get("after", ""), "doneAt": a.get("doneAt", ""), "days": n, **({"halted": skipped} if skipped else {}),
             "before": {k: round(v) for k, v in before.items()} | {"profit": round(p0)},
             "after": {k: round(v) for k, v in after.items()} | {"profit": round(pa)},
             "baseline": {k: round(v) for k, v in base.items()} | {"profit": round(pb)},     # 그냥 뒀으면 (시장 보정)
