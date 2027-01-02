@@ -24,7 +24,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "naverads"))
 
 import datetime as dt  # noqa: E402
 
-from alerts import planned_rest  # noqa: E402
+from alerts import SPIKE_BASE_DAYS, planned_rest, usual_days  # noqa: E402
+from idle_days import MIN_RUN, halted_days  # noqa: E402
 from analyze import Item, Settings, VERDICT_ORDER, evaluate, judge_efficiency, set_verdict, shrink_and_judge  # noqa: E402
 
 MAX_STEP = 0.3            # 입찰가 · 예산은 한 번에 30% 넘게 바꾸지 않음 (홈페이지도 같은 한도로 다시 확인)
@@ -58,7 +59,7 @@ DAY_BAD_RATIO = 0.65      # 보정한 요일 수익률이 캠페인 평균의 �
 DAY_MAX_PER_CAMP = 2
 EXHAUST_SHARE = 0.9       # 예산 소진 시각: 하루 광고비의 90% 를 쓴 시각
 EXHAUST_EARLY_HOUR = 19   # 이보다 이르면 '일찍 바닥남'
-SPIKE_RATIO = 2.0         # 어제 광고비가 직전 7일 평균의 이 배 이상이면 '광고비 급증'
+SPIKE_RATIO = 2.0         # 어제 광고비가 그 전에 광고가 나간 최근 7일 평균의 이 배 이상이면 '광고비 급증'
 SPIKE_MIN_COST = 10_000   # 어제 광고비가 이보다 적으면 급증으로 보지 않음 (작은 금액의 흔들림)
 STOP_ACTIVE_DAYS = 5      # 직전 7일 중 이만큼 돈이 나간 계정이 어제 0원이면 '광고 멈춤'
 LEARN_MIN = 3             # 지난 성적: 같은 종류 변경을 이만큼은 재 봐야 판단
@@ -285,18 +286,18 @@ def fill_days(daily: list[dict], until: str = "") -> list[dict]:
 
 
 def find_alerts(daily: list[dict], why: str = "") -> list[dict]:
-    """그날 바로 알아야 하는 일. 어제(마지막 날)를 직전 7일과 견줌. why: 구글이 알려 준 멈춘 까닭.
+    """그날 바로 알아야 하는 일. 어제(마지막 날)를 그 전에 광고가 나간 최근 7일과 견줌. why: 구글이 알려 준 멈춘 까닭.
     각 신호: {"type", "level": "높음"|"주의", "title", "detail"}"""
     out: list[dict] = []
     if len(daily) < 2:
         return out
-    y, prev = daily[-1], daily[-8:-1]
-    ran = [d["cost"] for d in prev if d["cost"] > 0]
-    avg = sum(ran) / len(ran) if ran else 0      # '평소'는 광고가 나간 날끼리. 쉰 날의 0원까지 넣으면 연휴 뒤 다시 켜진 날이 급증으로 울림
+    y, base = daily[-1], usual_days(daily)
+    # '평소'는 광고가 나간 최근 7일 (네이버와 같은 셈). 직전 7일만 보면 일주일 쉬었다 켠 뒤 하루 이틀 치와만 견줘 급증으로 울림
+    avg = sum(d["cost"] for d in base) / len(base) if len(base) >= SPIKE_BASE_DAYS else 0
     if avg > 0 and y["cost"] >= SPIKE_MIN_COST and y["cost"] >= avg * SPIKE_RATIO:
         out.append({"type": "spike", "level": "높음", "ratio": round(y["cost"] / avg, 2), "date": y["date"],
                     "title": f"어제 광고비가 평소의 {y['cost'] / avg:.1f}배",
-                    "detail": f"어제 {round(y['cost']):,}원 (직전 7일 중 광고가 나간 날 평균 {round(avg):,}원). 예산 · 입찰을 누가 바꿨는지, "
+                    "detail": f"어제 {round(y['cost']):,}원 (그 전에 광고가 나간 {len(base)}일 평균 {round(avg):,}원). 예산 · 입찰을 누가 바꿨는지, "
                               "경쟁이 붙었는지 구글 광고 화면에서 확인해 주세요. 그동안 늘리는 제안은 쉬어 갑니다."})
     n = 0
     while n < len(daily) and daily[-1 - n]["cost"] <= 0 and daily[-1 - n].get("clk", 0) <= 0:
@@ -308,7 +309,7 @@ def find_alerts(daily: list[dict], why: str = "") -> list[dict]:
         last = before[-1]["date"]
         out.append({"type": "stopped", "level": "높음", "date": daily[-n]["date"], "days": n, "why": why,       # date = 멈춘 첫날: 같은 멈춤을 매일 다시 메일로 알리지 않게
                     "title": "어제 광고가 한 번도 클릭되지 않았습니다" if n == 1 else f"광고가 {n}일째 나가지 않고 있습니다",
-                    "detail": (tail if n == 1 else f"{int(last[5:7])}월 {int(last[8:])}일까지 하루 평균 {round(sum(d['cost'] for d in before) / len(before)):,}원씩 쓰다가 멈췄습니다. " + tail)
+                    "detail": (tail if n == 1 else f"{int(last[5:7])}월 {int(last[8:])}일까지 하루 평균 {round(sum(d['cost'] for d in before) / sum(1 for d in before if d['cost'] > 0)):,}원씩 쓰다가 멈췄습니다. " + tail)
                               + " 일부러 끄신 것이면 그대로 두셔도 됩니다."})
     return out
 
@@ -455,6 +456,9 @@ def analyze(campaigns: list[dict], keywords: list[dict], terms: list[dict], dail
             r["conv"] *= lag["factor"]
 
     days = max(1, days)
+    # 하루 광고비는 '광고가 나간 날'로 나눔. 며칠 통째로 쉰 계정을 28일로 나누면, 예산을 다 쓰는 캠페인도 남기는 것처럼 보여 증액 제안이 빠졌음 (2027-01-02)
+    idle = len(halted_days({d["date"]: d["cost"] for d in daily}, since, until)) if since and until and daily else 0
+    run_days = max(1, min(days, MIN_RUN), days - idle)
     camp_by_id = {c["id"]: c for c in campaigns}
     camps = [_item(c, id=f"cmp:{c['id']}", name=c["name"], level="campaign") for c in campaigns if c["cost"] > 0 or c["status"] == "ENABLED"]
     kws = [_item(k, id=f"kw:{k['adgroupId']}~{k['criterionId']}", name=k["text"], level="keyword") for k in keywords if k["cost"] > 0]
@@ -499,7 +503,7 @@ def analyze(campaigns: list[dict], keywords: list[dict], terms: list[dict], dail
         k = kw_rows[it.id]
         c = camp_by_id.get(it.campaign_id) or {}
         target = {"campaignId": k["campaignId"], "adgroupId": k["adgroupId"], "criterionId": k["criterionId"]}
-        per_day = it.cost / days
+        per_day = it.cost / run_days
         if k["status"] != "ENABLED":
             continue
         if it.verdict == "중단 검토" and has_conv:
@@ -582,7 +586,7 @@ def analyze(campaigns: list[dict], keywords: list[dict], terms: list[dict], dail
         waste.append({"term": term, "campaign": t["campaign"], "campaignId": cid, "adgroup": t["adgroup"],
                       "clk": round(t["clk"]), "cost": round(cost), "sales": round(t["sales"]), "reason": why})
         propose("negative", term, {"campaignId": cid, "text": term, "match": "EXACT"}, "", f"[{term}]",
-                why, level="term", campaign=t["campaign"], adgroup=t["adgroup"], per_day=cost / days,
+                why, level="term", campaign=t["campaign"], adgroup=t["adgroup"], per_day=cost / run_days,
                 verdict="중단 검토", key=f"neg:{cid}|{term}")
         # 자동 적용해도 되는 것: 구매 0건이고 구매 1건 비용의 1.5배 넘게 쓴 검색어 (계정에서 켰을 때만 홈페이지가 적용)
         proposals[-1]["auto"] = real <= 0 and t["conv"] <= 0
@@ -628,7 +632,7 @@ def analyze(campaigns: list[dict], keywords: list[dict], terms: list[dict], dail
                    + ". 하나씩 막는 대신 이 단어가 들어간 검색어를 모두 막음")
             word_props.append(w)
             propose("negative_word", f"{c.get('name', '')} · {w}", {"campaignId": cid, "text": w, "match": "PHRASE"}, "", w,
-                    why, level="term", campaign=c.get("name", ""), per_day=a["cost"] / days, verdict="중단 검토", key=f"negw:{cid}|{w}")
+                    why, level="term", campaign=c.get("name", ""), per_day=a["cost"] / run_days, verdict="중단 검토", key=f"negw:{cid}|{w}")
         if covered:     # 단어로 막히는 검색어는 따로 막자고 하지 않음
             proposals[:] = [p for p in proposals if not (p["op"] == "negative" and (p["target"]["campaignId"], p["target"]["text"]) in covered)]
 
@@ -657,7 +661,7 @@ def analyze(campaigns: list[dict], keywords: list[dict], terms: list[dict], dail
                 "", f"[{w['term']}]",
                 f"손님이 실제로 친 검색어로 구매 {w['conv']:g}건, 실제 ROAS {w['realRoas'] * 100:.0f}% (손익분기 {100 / m:.0f}%). "
                 "정확히 맞는 키워드로 따로 두면 입찰가 · 문구를 맞출 수 있음 (입찰가는 광고그룹 기본값)",
-                level="term", campaign=w["campaign"], adgroup=w["adgroup"], per_day=w["cost"] / days, verdict="증액",
+                level="term", campaign=w["campaign"], adgroup=w["adgroup"], per_day=w["cost"] / run_days, verdict="증액",
                 key=f"addkw:{t['adgroupId']}|{w['term']}")
 
     # ── 3. 캠페인: 예산 · 목표 광고 수익률 ──
@@ -666,7 +670,7 @@ def analyze(campaigns: list[dict], keywords: list[dict], terms: list[dict], dail
         c = camp_by_id[it.id[4:]]
         if c["status"] != "ENABLED" or not has_conv or it.verdict == "판단 보류":
             continue
-        per_day = it.cost / days
+        per_day = it.cost / run_days
         ctarget = {"campaignId": c["id"]}
         name = f"{it.name} ({CHANNEL_KO.get(c['channel'], c['channel'])})"
         value_based = c["bidding"] in VALUE_BASED and c["targetRoas"] > 0 and not c["portfolio"]
@@ -766,7 +770,7 @@ def analyze(campaigns: list[dict], keywords: list[dict], terms: list[dict], dail
             for roas, r, real in sorted(bad, key=lambda x: x[0])[:max_n]:
                 mod = 0.7 if roas < it.be * 0.5 else 0.8
                 lab = labels[r[field]]
-                per_day = r["cost"] * vat / max(1, days / 7) if field == "day" else r["cost"] * vat / max(1, days)
+                per_day = r["cost"] * vat / max(1, run_days / 7) if field == "day" else r["cost"] * vat / max(1, run_days)
                 propose(op, f"{it.name} · {lab}", {"campaignId": cid, field: r[field]}, 1.0, mod,
                         f"{when(lab, r)} 클릭 {round(r['clk']):,}번 · 광고비 {round(r['cost'] * vat):,}원에 실제 ROAS 약 {roas * 100:.0f}% "
                         f"(이 캠페인 평균 {it.real_roas * 100:.0f}%, 손익분기 {it.be * 100:.0f}%). {only} 입찰을 {100 - mod * 100:.0f}% 낮춤",
@@ -810,7 +814,7 @@ def analyze(campaigns: list[dict], keywords: list[dict], terms: list[dict], dail
                         f"같은 광고그룹에서 이 문구는 클릭 {round(a['clk']):,}번에 클릭당 매출 약 {round(v):,}원, "
                         f"'{best['title']}' 은 약 {round(vpc(best)):,}원 (실제 ROAS {roas * 100:.0f}%, 손익분기 {it.be * 100:.0f}%). "
                         f"끄면 잘 파는 문구에 노출이 몰림",
-                        level="ad", campaign=it.name, adgroup=a["adgroup"], per_day=a["cost"] * vat_ / max(1, days), verdict="중단 검토",
+                        level="ad", campaign=it.name, adgroup=a["adgroup"], per_day=a["cost"] * vat_ / max(1, run_days), verdict="중단 검토",
                         key=f"ad:{gid}~{a['adId']}")
 
     # 예산 소진 시각: 예산 때문에 노출을 놓치는 캠페인이 하루 광고비를 일찍 다 쓰면, 그 뒤 시간(손님이 사는 시간일 수 있음)엔 광고가 안 나감

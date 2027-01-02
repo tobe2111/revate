@@ -866,6 +866,9 @@ class RestDayTest(unittest.TestCase):
         self.assertEqual(self.types([30] * 18 + [0]), ["stopped"])            # 주말에도 켜던 가게의 1/1 은 알림
         self.assertEqual(self.types([30] * 14 + [0] * 5 + [30]), [])          # 닷새 쉬고 다시 켠 날
         self.assertEqual(self.types([30] * 14 + [0] * 5 + [90]), ["spike"])   # 진짜 급증은 그대로
+        self.assertEqual(self.types([30] * 14 + [0] * 7 + [10, 30]), [])      # 일주일 쉬고 켠 이튿날: 첫날 조금 나간 것과만 견주지 않음
+        self.assertEqual(self.types([30] * 14 + [0] * 7 + [10, 90]), ["spike"])
+        self.assertEqual(self.types([10, 30]), [])                            # 막 시작한 계정은 '평소'를 모름
 
 
 class LeadOnlyAccount(unittest.TestCase):
