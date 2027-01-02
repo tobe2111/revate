@@ -180,6 +180,24 @@ def log(msg: str) -> None:
     print(f"[{dt.datetime.now(KST):%H:%M:%S}] {msg}", flush=True)
 
 
+FREE_MAIL = ("naver.com", "gmail.com", "daum.net", "hanmail.net", "nate.com", "kakao.com", "hotmail.com", "outlook.com")
+# 주간 건강 점검(ops/outreach_health.py)이 기록에서 찾는 말은 그대로 남김
+ERR_WORDS = ("sending limit exceeded", "relay access denied", "storage", "quota", "too many", "rate", "spam", "blocked",
+             "authentication", "user unknown", "does not exist", "mx host")
+
+
+def public_error(e: BaseException) -> str:
+    """공개 기록에 남길 메일 오류: 종류 · 번호 · 아는 말만. 서버가 보낸 원문에는 받는 분 주소가 들어 있음."""
+    s = str(e)
+    code = getattr(e, "smtp_code", None)
+    if not isinstance(code, int):
+        m = re.search(r"\((\d{3}), b", s)
+        code = int(m[1]) if m else ""
+    detail = re.search(r"(?<![\d.])[245]\.\d{1,3}\.\d{1,3}(?![\d.])", s)
+    words = [w for w in ERR_WORDS if re.search(rf"\b{re.escape(w)}\b", s.lower())]
+    return " ".join(str(x) for x in (type(e).__name__, code, detail[0] if detail else "", ", ".join(words)) if x != "")
+
+
 def env(name: str, required: bool = True, default: str = "") -> str:
     v = os.environ.get(name, "").strip()
     if required and not v:
@@ -855,7 +873,7 @@ def main() -> None:
                 results.append(f"{n}번째: 성공")
             except Exception as e:  # noqa: BLE001
                 ip = re.search(r"ip: \[([0-9.]+)\]", str(e))
-                results.append(f"{n}번째: 실패 ({type(e).__name__}{' / 서버 ' + ip.group(1) if ip else ''}) {str(e)[:160]}")
+                results.append(f"{n}번째: 실패 ({public_error(e)}{' / 서버 ' + ip.group(1) if ip else ''})")
             finally:
                 mailer.close()
             if n < 3:
@@ -941,6 +959,7 @@ def main() -> None:
         doms: dict[str, int] = {}
         for t in targets:
             d = t["email"].split("@")[1].lower()
+            d = d if d in FREE_MAIL else "회사 주소"       # 회사 도메인은 어느 업체인지 알 수 있음
             doms[d] = doms.get(d, 0) + 1
         log("대상 메일 종류(상위): " + ", ".join(f"{d} {n}" for d, n in sorted(doms.items(), key=lambda x: -x[1])[:8]))
         pri = [t for t in targets if str(t.get("id", "")).startswith("P")]
@@ -957,7 +976,8 @@ def main() -> None:
     pending: list[dict] = []
     ok = fail = 0
     consecutive = 0
-    stop_reason = held
+    stop_reason = held         # 보고 메일용 (서버가 보낸 원문)
+    stop_open = held           # 공개 기록용 (주소 없이)
     gap = delay_range(min(limit, len(targets)) + min(fup_cap, len(fups)))
     skipped = 0
     fup_ok = 0
@@ -973,6 +993,7 @@ def main() -> None:
             if is_fatal(e) and (consecutive >= MAX_CONSECUTIVE_ERRORS or isinstance(e, smtplib.SMTPAuthenticationError)
                                 or is_sender_auth_error(e)):
                 stop_reason = f"메일 서버 한도/인증 오류로 중단: {str(e)[:200]}"
+                stop_open = f"메일 서버 한도/인증 오류로 중단: {public_error(e)}"
                 break
             mailer.close()
         time.sleep(random.uniform(*gap))
@@ -995,7 +1016,7 @@ def main() -> None:
             skipped += 1
             continue
         if time.time() - started > STOP_AFTER_SEC:
-            stop_reason = f"시간 제한으로 {ok}통 보내고 멈춤 (남은 곳은 다음 날 발송)"
+            stop_reason = stop_open = f"시간 제한으로 {ok}통 보내고 멈춤 (남은 곳은 다음 날 발송)"
             break
         ts = dt.datetime.now(KST).strftime("%Y-%m-%d %H:%M")
         try:
@@ -1011,10 +1032,11 @@ def main() -> None:
             consecutive += 1
             if is_fatal(e):
                 # 한도·인증 문제: 이 업체는 기록하지 않음(다음 날 다시 보냄)
-                log(f"{i}번째에서 서버 오류: {type(e).__name__} {str(e)[:120]}")
+                log(f"{i}번째에서 서버 오류: {public_error(e)}")
                 if (consecutive >= MAX_CONSECUTIVE_ERRORS or isinstance(e, smtplib.SMTPAuthenticationError)
                         or is_sender_auth_error(e)):
                     stop_reason = f"메일 서버 한도/인증 오류로 중단: {str(e)[:200]}"
+                    stop_open = f"메일 서버 한도/인증 오류로 중단: {public_error(e)}"
                     break
                 mailer.close()
                 time.sleep(30)
@@ -1023,10 +1045,11 @@ def main() -> None:
             fail += 1
             if consecutive >= MAX_CONSECUTIVE_ERRORS * 3:
                 stop_reason = f"연속 실패가 많아 중단: {str(e)[:200]}"
+                stop_open = f"연속 실패가 많아 중단: {public_error(e)}"
                 break
         tried = ok + fail
         if tried >= 50 and fail / tried > RUN_FAIL_LIMIT:
-            stop_reason = f"즉시 거절 비율 {fail / tried:.0%} (기준 {RUN_FAIL_LIMIT:.0%} 초과)로 중단"
+            stop_reason = stop_open = f"즉시 거절 비율 {fail / tried:.0%} (기준 {RUN_FAIL_LIMIT:.0%} 초과)로 중단"
             break
         if len(pending) >= RECORD_EVERY:
             sheet.record(pending)
@@ -1054,15 +1077,19 @@ def main() -> None:
             summary += "\n\n" + vr
     except Exception as e:  # noqa: BLE001
         log(f"조합별 반응 집계는 건너뜀: {type(e).__name__}")
-    log(summary.replace("\n", " | "))
+    open_summary = summary.replace(f"중단 사유: {stop_reason}\n", f"중단 사유: {stop_open}\n") if stop_reason else summary
+    log(open_summary.replace("\n", " | "))
 
     # 4) 보고 메일
     send_report(smtp_user, smtp_pass, report_to, f"[자동발송 보고] {today} 제휴 제안 메일 결과 ({FROM_ADDR})",
                 summary + "\n\n" + reply_list(found))
-    write_summary(summary)
+    write_summary(open_summary)
     if stop_reason and ok == 0 and fup_ok == 0:
         sys.exit(1)
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except (smtplib.SMTPException, imaplib.IMAP4.error) as e:
+        sys.exit(f"메일 서버 오류로 멈춤: {public_error(e)}")      # 오류 원문에 받는 분 주소가 있어 공개 기록에는 종류만
