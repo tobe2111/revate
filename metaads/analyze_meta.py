@@ -30,6 +30,11 @@ MIN_WINDOW_IMP = 2000     # 노출이 이보다 적으면 피로도 판단 안 �
 MARGIN_LOW, MARGIN_HIGH = 15.0, 60.0      # 마진율을 모를 때 빠듯하게 · 후하게 잡아 보는 값 (구글과 같은 기준)
 BUDGET_STEP_MAX = 0.2     # 메타는 예산을 한 번에 20% 넘게 바꾸면 학습이 다시 시작될 수 있음
 # 가상 새 광고세트 8,000개 × 60일: 본전 이상인 광고를 우연 때문에 끄는 일이 20~34% → 3~8% 로 줄고 이익도 늘었음 (2027-01-02)
+# 지쳐 가는 광고: 28일 평균은 좋아 보여도 최근 DROP_DAYS 일이 뚜렷한 손해면 먼저 줄이고, 아주 뚜렷하면 끔 (다른 광고는 그대로일 때만).
+# 가상 광고세트 6,000개 × 90일 × 2번: 지치는 광고가 많으면 이익 약 +4%, 지치지 않으면 그대로 (2027-01-02)
+DROP_DAYS = 10
+DROP_STOP_CHANCE = 0.01   # 본전인 광고가 우연히 이만큼 덜 팔릴 확률이 이보다 작고
+DROP_OTHERS = 0.75        # 같은 기간 다른 광고는 평소의 이만큼은 팔렸을 때만 봄 (다 같이 떨어졌으면 비수기 · 추적 문제일 수 있고, 줄인 예산은 되찾기 어려움)
 STOP_CHANCE = 0.1         # 본전인 광고가 우연히 이만큼 덜 팔릴 확률이 이보다 작을 때만 끔
 VIEW_SHARE_WARN = 0.3     # 구매 중 '보기만 하고 산 것' 비율이 이 이상이면 알림
 # 구매가 목적이 아닌 캠페인 (인지도 · 도달 · 동영상 조회 · 참여) — 구매로 이익을 따지면 늘 '중단'이 나와 판단하지 않음
@@ -282,7 +287,42 @@ def prove_stops(items: list[Item], ads: list[Item], s: Settings) -> None:
                 stop_proof(it, s, sum(i.sales for i in same) / n if n else 0)
 
 
-def losing_ads(ads: list[Item], s: Settings) -> set:
+def recent_drop(items: list[Item], rows_of, ads: list[Item], daily: list[dict], s: Settings, basis: str) -> None:
+    """최근 DROP_DAYS 일만 따로 봐서, 평균에 가려진 손해를 찾음. rows_of(it): 그 항목을 판단하는 데 쓴 날짜별 행."""
+    last = max((r["date"] for r in daily), default="")
+    if not last or not s.margin_confirmed:
+        return
+    since = (dt.date.fromisoformat(last) - dt.timedelta(days=DROP_DAYS - 1)).isoformat()
+    lead_of = {i.id: bool(i.extra.get("isLead")) for i in ads}
+    keep = (1 - s.organic / 100) * (1 - s.refund / 100)
+
+    def total(rows, lead):      # (결과 수, 광고비)
+        kind = "lead" if lead else "conv"
+        return (sum(r.get(kind + "_click", 0) + (r.get(kind + "_view", 0) if basis == "all" else 0) for r in rows),
+                sum(r["spend"] for r in rows) * (1.1 if s.vat else 1.0))
+
+    for it in items:
+        if it.verdict not in ("증액", "유지", "감액") or it.conv <= 0 or it.sales <= 0:
+            continue
+        lead, mine = bool(it.extra.get("isLead")), rows_of(it)
+        n, cost = total([r for r in mine if r["date"] >= since], lead)
+        need = cost * it.be / (it.sales / it.conv * keep) if keep > 0 else 0      # 본전이려면 팔렸어야 할 건수
+        if n >= need or at_most(n, need) >= STOP_CHANCE:
+            continue
+        ids = {r["ad_id"] for r in mine}
+        rest = [r for r in daily if r["ad_id"] not in ids and lead_of.get(r["ad_id"]) == lead]
+        n_all, c_all = total(rest, lead)
+        n_new, c_new = total([r for r in rest if r["date"] >= since], lead)
+        usual = n_all / c_all * c_new if c_all else 0
+        if usual < 5 or n_new < usual * DROP_OTHERS:      # 다 같이 떨어졌거나 견줄 광고가 없으면 전체 기간으로만 판단
+            continue
+        if n < need * s.down_ratio and at_most(n, need) < DROP_STOP_CHANCE:
+            set_verdict(it, "중단 검토", s, f"다른 광고는 그대로인데 최근 {DROP_DAYS}일 성과만 크게 떨어져 손해")
+        else:
+            set_verdict(it, "감액", s, f"전체 기간은 괜찮아 보여도 최근 {DROP_DAYS}일은 손해" if it.verdict != "감액" else it.note)
+
+
+def losing_ads(ads: list[Item], by_ad: dict[str, list[dict]], daily: list[dict], s: Settings, basis: str) -> set:
     """이번에 끄라고 할 소재 번호 (ads 는 건드리지 않음). 세트는 이 소재들을 뺀 나머지로 판단."""
     ads = copy.deepcopy(ads)
     apply_leads(ads, [], s)
@@ -291,6 +331,7 @@ def losing_ads(ads: list[Item], s: Settings) -> set:
     for it in ads:
         evaluate(it, s)
     prove_stops(ads, ads, s)
+    recent_drop(ads, lambda it: by_ad[it.id], ads, daily, s, basis)
     return {i.id for i in ads if i.verdict == "중단 검토"}
 
 
@@ -350,7 +391,7 @@ def analyze(daily: list[dict], recent: list[dict], prior: list[dict], s: Setting
         days_seen.add(r["date"])
     ads = [_item(k, v[0]["ad"], "ad", v, basis) for k, v in by_ad.items()]
     running = still_running(daily)
-    losing = losing_ads(ads, s) & running
+    losing = losing_ads(ads, by_ad, daily, s, basis) & running
     on = running - losing
     cleaning = {k for g in (by_set, by_camp) for k, v in g.items() if any(r["ad_id"] in losing for r in v) and any(r["ad_id"] in on for r in v)}
     sets, whole_sets = split_running(by_set, on, "adset", "adset", basis)
@@ -374,6 +415,13 @@ def analyze(daily: list[dict], recent: list[dict], prior: list[dict], s: Setting
         margin_held = sum(1 for it in held_items if it.level != "campaign")      # 건수는 지금처럼 광고세트 · 소재만 셈
     if has_conv:
         prove_stops(ads + sets + camps, ads, s)
+        groups = {"ad": by_ad, "adset": by_set, "campaign": by_camp}
+
+        def judged(it):
+            rows = groups[it.level][it.id]
+            return rows if it.level == "ad" else [r for r in rows if r["ad_id"] in on] or rows
+
+        recent_drop(ads + sets + camps, judged, ads, daily, s, basis)
         for it in sets + camps:
             if not (it.extra.get("isLead") and lead_info and lead_info["valueSource"] == "implied"):      # 평균 단가끼리 견주는 것은 이익을 모름
                 raise_proof(it, s)

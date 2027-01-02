@@ -885,6 +885,38 @@ class MixedSetTest(unittest.TestCase):
         self.assertNotIn("증액", [a["verdict"] for a in r["adsets"]])
 
 
+class RecentDropTest(unittest.TestCase):
+    """28일 평균에 가려진 최근 손해 (구매 1건 5만 원 · 마진 40% → 본전 2만 원, 하루 6만 원이면 본전 3건)."""
+
+    def rep(self, now, other_now=6, days=10, **kw):
+        rows = []
+        for d in range(1, 29):
+            day, late = f"2026-11-{d:02d}", d > 28 - days
+            rows.append(_row(ad="1", adset="s1", date=day, spend=60000, clk=100, conv=now if late else 6))
+            rows.append(_row(ad="2", adset="s2", date=day, spend=60000, clk=100, conv=other_now if late else 6))
+        r = analyze(rows, [], [], Settings(margin=40, **kw), until="2026-11-28")
+        return {a["id"]: a for k in ("adsets", "ads") for a in r[k]}
+
+    def test_only_this_one_dropped(self):
+        r = self.rep(1)
+        self.assertEqual((r["s1"]["verdict"], r["1"]["verdict"], r["s2"]["verdict"]), ("중단 검토", "중단 검토", "증액"))
+        self.assertGreater(r["s1"]["realRoas"], 2.5)      # 전체 평균은 아직 이익
+        self.assertIn("최근 10일", r["s1"]["note"])
+
+    def test_everything_dropped(self):
+        r = self.rep(1, other_now=1)
+        self.assertNotIn("최근 10일", " ".join(x["note"] for x in r.values()))       # 비수기일 수 있어 전체 기간으로만 판단
+        self.assertNotIn("중단 검토", [x["verdict"] for x in r.values()])
+
+    def test_mild_or_steady(self):
+        self.assertEqual(self.rep(2)["s1"]["verdict"], "감액")
+        self.assertEqual(self.rep(4)["s1"]["verdict"], "증액")        # 덜 팔려도 아직 이익
+        self.assertEqual(self.rep(0, days=1)["s1"]["verdict"], "증액")      # 하루 안 팔린 것으로는 바꾸지 않음
+
+    def test_margin_unknown(self):
+        self.assertNotIn("중단 검토", [x["verdict"] for x in self.rep(1, margin_confirmed=False).values()])
+
+
 class RestDayTest(unittest.TestCase):
     """늘 쉬는 요일 · 주말에 쉬는 가게의 공휴일은 멈춤이 아니고, 연휴 뒤 다시 켜진 날은 급증이 아님."""
     def types(self, clicks):
