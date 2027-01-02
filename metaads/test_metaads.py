@@ -817,6 +817,44 @@ class RestDayTest(unittest.TestCase):
         self.assertEqual(self.types([30] * 14 + [0] * 5 + [90]), ["spike"])   # 진짜 급증은 그대로
 
 
+class LeadOnlyAccount(unittest.TestCase):
+    """상담 신청만 받는 계정 · 클릭만 사는 계정에 맞는 말을 하는지 (가상 숫자)."""
+    T = {"cost": 300000, "sales": 0, "metaSales": 0, "leadCost": 300000, "realRoas": 0, "profit": 0, "viewSales": 0}
+
+    def rep(self, **k):
+        return {"mode": "profit", "period": {"days": 28}, "totals": self.T, "leads": {"count": 20, "cost": 300000, "cpl": 15000}, "budgetMoves": [], "fatigue": [], "ads": [],
+                "settings": {"marginConfirmed": False}, "adsets": [{"id": "1", "name": "세트", "campaign": "상담", "cost": 300000, "verdict": "유지", "isLead": True, "leads": 20}], **k}
+
+    def test_comment_has_no_zero_sales(self):
+        from report import rule_comment
+        text = "\n".join(rule_comment(self.rep()))
+        self.assertIn("상담 신청 20건", text)
+        self.assertNotIn("매출", text)
+        self.assertIn("아직 없습니다", "\n".join(rule_comment(self.rep(mode="efficiency", leads={"count": 0, "cost": 300000, "cpl": 0}))))
+        self.assertIn("매출 0원", "\n".join(rule_comment(self.rep(totals={**self.T, "leadCost": 0}, leads=None))), "판매 광고가 안 팔린 것은 그대로 말함")
+
+    def test_month_summary(self):
+        import month_report
+        m = {"mode": "profit", "settings": {"marginConfirmed": False}, "period": {"days": 31}, "totals": {**self.T, "clk": 400, "conv": 0, "leads": 20, "cpl": 15000}}
+        text = " ".join(month_report.summary(m))
+        self.assertIn("상담 신청은 20건", text)
+        self.assertNotIn("매출", text)
+
+    def test_learning_advice_fits_goal(self):
+        import diagnose as dg
+        st = lambda goal: [{"id": "1", "effective_status": "ACTIVE", "optimization_goal": goal, "learning_stage_info": {"status": "FAIL"}}]     # noqa: E731
+        how = dg.learning_todo(dg.learning(self.rep(), st("LEAD_GENERATION"), 28))["how"]
+        self.assertIn("신청", how)
+        self.assertNotIn("장바구니", how)
+        self.assertEqual(dg.learning(self.rep(), st("LINK_CLICKS"), 28), [], "클릭이 목표인 세트에는 말하지 않음")
+
+    def test_blind_click_account(self):
+        import diagnose as dg
+        st = [{"id": "1", "effective_status": "ACTIVE", "optimization_goal": "LINK_CLICKS"}]
+        self.assertEqual(dg.blind_todo(self.rep(leads=None), st)["type"], "goal")
+        self.assertIsNone(dg.blind_todo(self.rep(), st), "신청이 잡히는 계정은 goal_todo 가 말함")
+        self.assertIsNone(dg.blind_todo(self.rep(leads=None, adsets=[{"id": "1", "name": "세트", "cost": 6}]), st), "거의 안 쓴 계정")
+
 if __name__ == "__main__":
     unittest.main()
 

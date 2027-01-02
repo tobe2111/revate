@@ -101,11 +101,13 @@ def learning(rep: dict, states: list[dict], days: int) -> list[dict]:
         a, info = cost.get(str(s.get("id"))), s.get("learning_stage_info") or {}
         if not a or s.get("effective_status") != "ACTIVE" or a["cost"] / total < MIN_SHARE:
             continue
+        if s.get("optimization_goal") in NO_SALE_GOALS:      # 클릭 · 반응이 목표인 세트에 '결과를 더 모으라'는 말은 맞지 않음 (goal_todo 가 말함)
+            continue
         if info.get("status") not in ("LEARNING", "FAIL") or a.get("verdict") in ("감액", "중단 검토"):     # 손해 나는 세트에 결과를 더 모으라고 하지 않음
             continue
         n = a.get("leads") if a.get("isLead") else a.get("conv")
         need = round(a["cost"] / n * LEARN_WEEKLY / 7, -3) if n and n >= 5 else None
-        out.append({"id": a["id"], "name": a["name"], "campaign": a.get("campaign", ""), "status": info["status"],
+        out.append({"id": a["id"], "name": a["name"], "campaign": a.get("campaign", ""), "status": info["status"], "lead": bool(a.get("isLead")),
                     "perDay": round(a["cost"] / max(days, 1)), "needPerDay": need})
     return out
 
@@ -123,13 +125,31 @@ def learning_todo(rows: list[dict]) -> dict | None:
     need = f" '{x['name']}' 세트는 지금 하루 평균 {x['perDay']:,}원을 쓰는데, 50건을 채우려면 하루 {int(x['needPerDay']):,}원쯤 필요합니다{'' if x['needPerDay'] <= x['perDay'] * 2 else '. 예산만 늘려 채우기는 어렵습니다'}." \
         if x["needPerDay"] and x["needPerDay"] > x["perDay"] else ""
     how = ("같은 캠페인 안에서 비슷한 광고세트를 하나로 합치면 예산을 늘리지 않고도 결과가 한곳에 모입니다." if len(group) > 1 else
+           "지역과 나이를 넓히거나, 신청서 질문을 줄여 신청이 더 쉽게 들어오게 하는 방법이 있습니다. 지금 신청 1건 비용이 괜찮다면 그대로 두어도 됩니다." if x.get("lead") else
            "타깃을 넓히거나, 구매보다 자주 일어나는 행동(장바구니 담기 등)을 목표로 잡는 방법이 있습니다. 지금 이익이 나고 있다면 그대로 두어도 됩니다.")
     return {"type": "learning", "title": f"결과가 모자라 학습이 끝나지 않는 광고세트 {len(lim)}개",
             "why": f"메타는 광고세트마다 일주일에 약 {LEARN_WEEKLY}건의 결과가 있어야 누구에게 보여 줄지 안정됩니다: {names}.{need}", "how": how}
 
 
 CLICK_GOALS = {"LINK_CLICKS": "링크 클릭", "LANDING_PAGE_VIEWS": "페이지 방문"}
+NO_SALE_GOALS = {*CLICK_GOALS, "POST_ENGAGEMENT", "PAGE_LIKES", "THRUPLAY", "REACH", "IMPRESSIONS", "AD_RECALL_LIFT", "PROFILE_VISIT", "PROFILE_AND_PAGE_ENGAGEMENT"}
+ONLY_SHARE = 0.5
+MIN_TODO_COST = 30_000    # 이보다 적게 쓴 계정에는 소재 · 목표 이야기를 하지 않음 (원 계정만)
 GOAL_SHARE = 0.2
+
+
+def blind_todo(rep: dict, states: list[dict]) -> dict | None:
+    """구매도 신청도 세지 않는데 광고비 대부분이 클릭을 목표로 도는 계정: 무엇을 얻었는지 아무도 모름."""
+    if rep["totals"].get("sales") or rep.get("leads"):
+        return None
+    sets = {a["id"]: a for a in rep.get("adsets") or []}
+    total = sum(a["cost"] for a in sets.values())
+    bad = [sets[str(s.get("id"))] for s in states if s.get("optimization_goal") in CLICK_GOALS and s.get("effective_status") == "ACTIVE" and str(s.get("id")) in sets]
+    if total < MIN_TODO_COST or sum(a["cost"] for a in bad) / total < ONLY_SHARE:
+        return None
+    return {"type": "goal", "title": "구매나 신청이 아니라 방문만 늘리는 광고입니다",
+            "why": f"광고비의 {sum(a['cost'] for a in bad) / total * 100:.0f}%가 '잘 누르는 사람'을 찾는 데 쓰였고, 그 뒤에 샀는지 신청했는지는 잡히지 않습니다.",
+            "how": "원하는 것이 구매나 상담이라면 홈페이지에 픽셀을 먼저 달고, 목표가 '판매'나 '잠재 고객'인 캠페인을 작은 예산으로 새로 만들어 견줘 보세요. 방문이 목적이라면 그대로 두어도 됩니다."}
 
 
 def goal_todo(rep: dict, states: list[dict], kind: str) -> dict | None:
@@ -220,7 +240,7 @@ def solo_todo(rep: dict, recent: list[dict]) -> dict | None:
     if not solo:
         return None
     return {"type": "solo", "title": f"소재가 하나뿐인 광고세트 {len(solo)}개",
-            "why": "잘 되고 있지만 지금 소재가 지치면 바로 바꿀 것이 없습니다: " + ", ".join(x["adset"] for x in solo[:4]) + ".",
+            "why": ("잘 되고 있지만 " if rep["totals"].get("sales") or (rep.get("leads") or {}).get("count") else "") + "지금 소재가 지치면 바로 바꿀 것이 없습니다: " + ", ".join(x["adset"] for x in solo[:4]) + ".",
             "how": "지금 소재와 메시지는 같고 모양이 다른 것(영상 · 사진 · 후기)을 2~3개 더 준비해 주세요."}
 
 
@@ -273,7 +293,7 @@ def diagnose(rep: dict, recent: list[dict], prior: list[dict], *, states=(), ran
     lead_ids = {a["id"] for a in rep.get("ads") or [] if a.get("isLead")}
     tests = journey.trials(sale + rows_of(list(daily), rep, "lead"), rep["period"]["since"], lead_ids, basis, f) if daily and not suspect else []
     tests = journey.agree(tests, rep.get("ads") or [])
-    todo = [x for x in (goal_todo(rep, list(states), kind), flow.get("todo"), cause_text(c) if c and c.get("worse") else None, quality_todo(qual), learning_todo(learn), solo_todo(rep, recent)) if x]
+    todo = [x for x in (blind_todo(rep, list(states)), goal_todo(rep, list(states), kind), flow.get("todo"), cause_text(c) if c and c.get("worse") else None, quality_todo(qual), learning_todo(learn), solo_todo(rep, recent)) if x]
     good = cause_text(c) if c and c.get("changed") and not c.get("worse") else None
     return {"kind": kind, "cause": c, "good": good, "todo": todo, "learning": learn, "quality": qual,
             "funnel": flow.get("steps") or [], "trials": tests, "place": pl, "people": pe, "placeNote": segment_note(pl), "peopleNote": segment_note(pe)}

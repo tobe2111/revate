@@ -11,7 +11,7 @@ import datetime as dt
 
 import diagnose as dg
 from analyze_meta import analyze
-from report import MONTH_SYSTEM, won
+from report import MONTH_SYSTEM, lead_only, won
 
 SETTLE_DAY = 8
 
@@ -83,7 +83,7 @@ def summary(m: dict) -> list[str]:
     """AI 없이도 쓰는 요약."""
     t, p, known = m["totals"], m.get("prevMonth"), m["settings"]["marginConfirmed"]
     out = [f"한 달 동안 광고비 {won(t['cost'])}으로 {t['clk']:,}번 클릭을 받았습니다."]
-    if m["mode"] == "profit":
+    if m["mode"] == "profit" and not lead_only(t):
         out.append(f"광고로 생긴 매출은 {won(t['sales'])}이고, 구매는 {t['conv']:,}건입니다.")
         if known:
             out.append(f"원가와 광고비를 빼고 {won(t['profit'])}이 남았습니다." if t["profit"] >= 0 else f"원가와 광고비를 빼면 {won(-t['profit'])} 손해였습니다.")
@@ -113,7 +113,7 @@ def build(ym: str, daily: list[dict], now: list[dict], old: list[dict], s, *, ba
         pa, pb = span(last_month(a))
         prev = {"month": pa.strftime("%Y-%m"), "days": (pb - pa).days + 1, **totals(before)}
     good, weak = pick(rep, known)
-    m = {"channel": "meta", "month": ym, "period": rep["period"], "mode": rep["mode"], "kind": d["kind"], "settings": {"marginConfirmed": known},
+    m = {"channel": "meta", "month": ym, "period": rep["period"], "mode": rep["mode"], "kind": d["kind"], "currency": (account or {}).get("currency") or "KRW", "settings": {"marginConfirmed": known},
          "totals": totals(rep), "prevMonth": prev, "daily": [{k: x[k] for k in ("date", "cost", "sales", "leads", "profit")} for x in rep["daily"]],
          "good": good, "weak": weak, "cause": dg.cause_text(d["cause"], "지난달"), "place": d["place"], "people": d["people"],
          "placeNote": d["placeNote"], "peopleNote": d["peopleNote"], "next": next_todos(d["cause"], todo)}

@@ -84,11 +84,18 @@ def payload(rep: dict) -> dict:
     }
 
 
+def lead_only(t: dict) -> bool:
+    """상담 신청을 받으려고 광고하는 계정: '매출 0원 · 수익률 0%'는 사실이 아니라 세지 않은 것이라 말하지 않음."""
+    return bool(t["cost"]) and not t["sales"] and not t.get("metaSales") and t.get("leadCost", 0) >= t["cost"] / 2
+
+
 def rule_comment(rep: dict) -> list[str]:
     """AI 없이도 보낼 수 있는 기본 요약."""
     t = rep["totals"]
     lines = []
-    if rep["mode"] == "profit":
+    if lead_only(t):
+        lines.append(f"- 최근 {rep['period']['days']}일 메타 광고비 {won(t['cost'])}.")
+    elif rep["mode"] == "profit":
         lines.append(f"- 최근 {rep['period']['days']}일 메타 광고비 {won(t['cost'])}, 누르고 산 매출 {won(t['sales'])} "
                      f"(실제 ROAS {pct(t['realRoas'])}" + (f", 손익분기 {pct(rep['breakEvenRoas'])})." if margin_known(rep) else ")."))
         if not margin_known(rep):
@@ -101,7 +108,9 @@ def rule_comment(rep: dict) -> list[str]:
     else:
         lines.append("- 구매 전환이 잡히지 않아 이익을 계산할 수 없습니다. 메타 픽셀·전환 API 설정을 먼저 권합니다.")
     ld = rep.get("leads")
-    if ld:
+    if ld and not ld["count"]:
+        lines.append(f"- 상담 신청은 아직 없습니다 (신청 광고비 {won(ld['cost'])}).")
+    elif ld:
         lines.append(f"- 상담 신청 {round(ld['count']):,}건, 신청 1건당 {won(ld['cpl'])} (신청 광고비 {won(ld['cost'])}).")
     for m in rep["budgetMoves"][:3]:
         lines.append(f"- 예산 옮기기: {m['from']} → {m['to']} 하루 {won(m['perDay'])}.")
