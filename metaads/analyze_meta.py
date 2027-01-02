@@ -215,6 +215,19 @@ def margin_proof(it: Item, s: Settings) -> bool:
     return ok
 
 
+def raise_proof(it: Item, s: Settings) -> bool:
+    """구매 몇 건이 우연히 몰린 달에 예산을 늘리지 않음: 구매 n건에서 우연의 폭(√n건)을 빼고도 늘릴 기준을 넘을 때만.
+    아니면 '유지'로 바꾸고 False. 매출 성장이 목표인 고객은 덜 남겨도 키우기로 한 것이라 그대로 둠.
+    가상 광고세트 6,000개 × 90일에서 예산을 늘려 얻는 이익이 포화 정도와 상관없이 예전보다 같거나 나았음. 기준 자체를 1.5배로
+    올리는 안은 손익분기의 1.7배쯤 버는 광고까지 막아 모의 운영에서 손해라 쓰지 않음 (2027-01-02)"""
+    if it.verdict != "증액" or s.growth or it.conv <= 0:
+        return True
+    if it.real_roas / it.be * (1 - min(1.0, it.conv ** -0.5)) >= s.up_line:
+        return True
+    set_verdict(it, "유지", s, "잘되고 있지만 우연히 좋았던 기간일 수 있어, 결과가 더 쌓인 뒤에 늘림")
+    return False
+
+
 def fatigue(recent: dict | None, prior: dict | None) -> dict | None:
     """최근 7일 vs 그 전 7일. 피로면 {freq, ctrBefore, ctrNow, level} 반환."""
     if not recent or recent["imp"] < MIN_WINDOW_IMP:
@@ -288,6 +301,10 @@ def analyze(daily: list[dict], recent: list[dict], prior: list[dict], s: Setting
         implied = bool(lead_info and lead_info["valueSource"] == "implied")     # 평균 신청 단가끼리 견주는 것은 마진과 상관없음
         held_items = [it for it in ads + sets + camps if not (implied and it.extra.get("isLead")) and not margin_proof(it, s)]
         margin_held = sum(1 for it in held_items if it.level != "campaign")      # 건수는 지금처럼 광고세트 · 소재만 셈
+    if has_conv:
+        for it in sets + camps:
+            if not (it.extra.get("isLead") and lead_info and lead_info["valueSource"] == "implied"):      # 평균 단가끼리 견주는 것은 이익을 모름
+                raise_proof(it, s)
     if not has_conv:
         judge_efficiency(ads, s)
         judge_efficiency(sets, s)
