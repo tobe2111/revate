@@ -92,6 +92,8 @@ def summary(m: dict) -> list[str]:
     if p and p["cost"]:
         d = (t["cost"] / m["period"]["days"]) / (p["cost"] / p["days"]) - 1
         out.append("하루 평균 광고비는 지난달과 비슷합니다." if abs(d) < 0.05 else f"하루 평균 광고비는 지난달보다 {abs(d) * 100:.0f}% {'늘었습니다' if d > 0 else '줄었습니다'}.")
+    if m.get("gaps"):
+        out.append("구매나 상담 신청이 기록되지 않은 날이 있어, 실제 결과는 이보다 많았을 수 있습니다.")
     if m.get("cause"):
         out.append(m["cause"]["title"] + ". " + m["cause"]["why"])
     return out
@@ -103,10 +105,14 @@ def build(ym: str, daily: list[dict], now: list[dict], old: list[dict], s, *, ba
     if not daily:
         return None
     a, b = span(ym)
-    rep = analyze(daily, [], [], s, basis=basis, since=a.isoformat(), until=b.isoformat(), account=account, find_gaps=False)
+    rep = analyze(daily, [], [], s, basis=basis, since=a.isoformat(), until=b.isoformat(), account=account)
+    tr = rep.get("tracking") or {}
+    gaps = list(tr.get("gaps") or []) + ([{"since": tr["since"], "until": b.isoformat(), "lead": bool(tr.get("lead"))}] if tr.get("suspect") and not tr.get("ratio") else [])
     known, days = bool(s.margin_confirmed), (b - a).days + 1
     rep["period"]["days"] = days
     d = dg.diagnose(rep, now, old, place=place, people=people, basis=basis, vat=s.vat)
+    if gaps:                # 기록이 빠진 달을 지난달과 견주면 '누른 뒤 화면이 나빠졌다'는 틀린 원인이 나옴
+        d["cause"] = None
     prev = None
     if old:
         before = analyze(old, [], [], s, basis=basis, find_gaps=False)
@@ -115,7 +121,7 @@ def build(ym: str, daily: list[dict], now: list[dict], old: list[dict], s, *, ba
     good, weak = pick(rep, known)
     m = {"channel": "meta", "month": ym, "period": rep["period"], "mode": rep["mode"], "kind": d["kind"], "currency": (account or {}).get("currency") or "KRW", "settings": {"marginConfirmed": known},
          "totals": totals(rep), "prevMonth": prev, "daily": [{k: x[k] for k in ("date", "cost", "sales", "leads", "profit")} for x in rep["daily"]],
-         "good": good, "weak": weak, "cause": dg.cause_text(d["cause"], "지난달"), "place": d["place"], "people": d["people"],
+         "good": good, "weak": weak, "gaps": gaps, "cause": dg.cause_text(d["cause"], "지난달"), "place": d["place"], "people": d["people"],
          "placeNote": d["placeNote"], "peopleNote": d["peopleNote"], "next": next_todos(d["cause"], todo)}
     if not known:       # 광고주에게 가는 자료에 가정한 마진으로 낸 이익이 섞이지 않게 자료에서부터 뺌
         for x in [m["totals"], *m["daily"], *([prev] if prev else [])]:

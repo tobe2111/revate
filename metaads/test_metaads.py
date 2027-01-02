@@ -927,6 +927,17 @@ class TrackingGap(unittest.TestCase):
         self.assertTrue(dg.quiet({"totals": {"cost": 900000}, "alerts": [{"type": "stopped"}]}))
         self.assertFalse(dg.quiet({"totals": {"cost": 900000}}))
 
+    def test_month_tells_the_gap(self):
+        now = [_row(ad="1", conv=20), _row(ad="2", conv=20, adset="s2")]
+        make = lambda **k: mr.build("2026-03", self.rows(**k), now, [_row(ad="1", conv=50)], Settings(margin=40, lead_value=45000))      # noqa: E731
+        ok, m = make(), make(gap=range(5, 12))
+        self.assertEqual((ok["gaps"], [g["days"] for g in m["gaps"]]), ([], [7]))
+        self.assertIsNotNone(ok["cause"])
+        self.assertIsNone(m["cause"], "기록이 빠진 달은 원인을 말하지 않음")
+        self.assertEqual(m["totals"]["cost"], ok["totals"]["cost"], "쓴 돈은 그대로")
+        self.assertIn("기록되지 않은", " ".join(m["summary"]))
+        self.assertNotIn("기록되지 않은", " ".join(ok["summary"]))
+
 if __name__ == "__main__":
     unittest.main()
 
