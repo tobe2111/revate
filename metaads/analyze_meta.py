@@ -11,6 +11,7 @@
 
 from __future__ import annotations
 
+import copy
 import datetime as dt
 import math
 import sys
@@ -68,6 +69,30 @@ def _item(key: str, name: str, level: str, rows: list[dict], basis: str) -> Item
                     viewSales=view_val, viewConv=view_conv,
                     ctr=round(it.clk / it.imp, 4) if it.imp else 0)
     return it
+
+
+GONE_DAYS = 3             # 이만큼 한 번도 안 나간 소재는 꺼진 것으로 봄
+
+
+def still_running(daily: list[dict]) -> set:
+    """최근 GONE_DAYS 일에 한 번이라도 나간 소재 번호. 꺼졌거나 메타가 더는 내보내지 않는 소재는 빠짐."""
+    last = max((r["date"] for r in daily), default="")
+    if not last:
+        return set()
+    since = (dt.date.fromisoformat(last) - dt.timedelta(days=GONE_DAYS - 1)).isoformat()
+    return {r["ad_id"] for r in daily if r["date"] >= since and (r["imp"] > 0 or r["spend"] > 0)}
+
+
+def split_running(groups: dict[str, list[dict]], on: set, name: str, level: str, basis: str) -> tuple[list[Item], dict]:
+    """(판단할 항목들, {번호: 전체 숫자 항목}). 꺼졌거나 이번에 끌 소재가 섞인 세트 · 캠페인은 계속 나갈 소재(on)의
+    성과로만 판단: 나쁜 소재의 손해 때문에 좋은 소재까지 줄이거나 통째로 끄지 않게. 모두 나쁘면 전체로 판단. 화면의 숫자는 전체 그대로(whole)."""
+    items, whole = [], {}
+    for k, v in groups.items():
+        live = [r for r in v if r["ad_id"] in on]
+        if live and len(live) < len(v):
+            whole[k] = _item(k, v[0][name], level, v, basis)
+        items.append(_item(k, v[0][name], level, live or v, basis))
+    return items, whole
 
 
 TRACK_DAYS = 4            # 구매 추적 고장 의심: 최근 이만큼의 클릭당 매출을 평소와 견줌 (구글과 같은 기준)
@@ -248,6 +273,27 @@ def stop_proof(it: Item, s: Settings, per_conv: float) -> bool:
     return False
 
 
+def prove_stops(items: list[Item], ads: list[Item], s: Settings) -> None:
+    for lead in (False, True):
+        same = [i for i in ads if bool(i.extra.get("isLead")) == lead]
+        n = sum(i.conv for i in same)
+        for it in items:
+            if bool(it.extra.get("isLead")) == lead:
+                stop_proof(it, s, sum(i.sales for i in same) / n if n else 0)
+
+
+def losing_ads(ads: list[Item], s: Settings) -> set:
+    """이번에 끄라고 할 소재 번호 (ads 는 건드리지 않음). 세트는 이 소재들을 뺀 나머지로 판단."""
+    ads = copy.deepcopy(ads)
+    apply_leads(ads, [], s)
+    if not any(i.conv > 0 or i.sales > 0 for i in ads):
+        return set()
+    for it in ads:
+        evaluate(it, s)
+    prove_stops(ads, ads, s)
+    return {i.id for i in ads if i.verdict == "중단 검토"}
+
+
 def fatigue(recent: dict | None, prior: dict | None) -> dict | None:
     """최근 7일 vs 그 전 7일. 피로면 {freq, ctrBefore, ctrNow, level} 반환."""
     if not recent or recent["imp"] < MIN_WINDOW_IMP:
@@ -303,11 +349,16 @@ def analyze(daily: list[dict], recent: list[dict], prior: list[dict], s: Setting
             by_camp.setdefault(r["campaign_id"], []).append(r)
         days_seen.add(r["date"])
     ads = [_item(k, v[0]["ad"], "ad", v, basis) for k, v in by_ad.items()]
-    sets = [_item(k, v[0]["adset"], "adset", v, basis) for k, v in by_set.items()]
-    camps = [_item(k, v[0]["campaign"], "campaign", v, basis) for k, v in by_camp.items()]     # 예산을 캠페인에 건 경우의 판단 단위
-    for c in camps:
+    running = still_running(daily)
+    losing = losing_ads(ads, s) & running
+    on = running - losing
+    cleaning = {k for g in (by_set, by_camp) for k, v in g.items() if any(r["ad_id"] in losing for r in v) and any(r["ad_id"] in on for r in v)}
+    sets, whole_sets = split_running(by_set, on, "adset", "adset", basis)
+    camps, whole_camps = split_running(by_camp, on, "campaign", "campaign", basis)     # 예산을 캠페인에 건 경우의 판단 단위
+    whole = [*whole_sets.values(), *whole_camps.values()]
+    for c in camps + list(whole_camps.values()):
         c.adgroup = c.adgroup_id = ""
-    lead_info = apply_leads(ads, sets + camps, s)
+    lead_info = apply_leads(ads, sets + camps + whole, s)
     has_conv = any(i.conv > 0 or i.sales > 0 for i in ads)
     for it in ads + sets + camps:
         evaluate(it, s)
@@ -322,15 +373,12 @@ def analyze(daily: list[dict], recent: list[dict], prior: list[dict], s: Setting
         held_items = [it for it in ads + sets + camps if not (implied and it.extra.get("isLead")) and not margin_proof(it, s)]
         margin_held = sum(1 for it in held_items if it.level != "campaign")      # 건수는 지금처럼 광고세트 · 소재만 셈
     if has_conv:
-        for lead in (False, True):
-            same = [i for i in ads if bool(i.extra.get("isLead")) == lead]
-            n = sum(i.conv for i in same)
-            for it in ads + sets + camps:
-                if bool(it.extra.get("isLead")) == lead:
-                    stop_proof(it, s, sum(i.sales for i in same) / n if n else 0)
+        prove_stops(ads + sets + camps, ads, s)
         for it in sets + camps:
             if not (it.extra.get("isLead") and lead_info and lead_info["valueSource"] == "implied"):      # 평균 단가끼리 견주는 것은 이익을 모름
                 raise_proof(it, s)
+            if it.verdict == "증액" and it.id in cleaning:
+                set_verdict(it, "유지", s, "안의 손해 나는 소재부터 끄고, 그 결과를 본 뒤 늘림")
     if not has_conv:
         judge_efficiency(ads, s)
         judge_efficiency(sets, s)
@@ -387,6 +435,19 @@ def analyze(daily: list[dict], recent: list[dict], prior: list[dict], s: Setting
             if it.verdict == "증액":
                 set_verdict(it, "유지", s, why)
                 held_grow += it.level != "campaign"
+
+    for it in whole:
+        evaluate(it, s)
+    for group, full in ((sets, whole_sets), (camps, whole_camps)):
+        for i, it in enumerate(group):
+            w = full.get(it.id)
+            if w:
+                old = w.verdict
+                w.verdict, w.note = it.verdict, it.note
+                if old != it.verdict:
+                    w.note = " · ".join(x for x in (it.note, "손해 나는 소재만 끄고, 남는 소재의 성과로 판단" if it.id in cleaning else "꺼진 소재는 빼고 지금 나가는 소재의 성과로 판단") if x)
+                w.extra.update(runRoas=round(it.real_roas, 4), **({"cpl": round(w.cost / w.extra["leads"])} if w.extra.get("leads") else {}))
+                group[i] = w
 
     pstep = round(min(s.step, BUDGET_STEP_MAX) * 100)
     for it in ads + sets + camps:
@@ -461,7 +522,7 @@ def analyze(daily: list[dict], recent: list[dict], prior: list[dict], s: Setting
         out = []
         for i in sorted(items, key=lambda x: (VERDICT_ORDER.index(x.verdict), -x.cost)):
             d = i.to_dict()
-            d.update({k: i.extra[k] for k in ("metaSales", "viewSales", "ctr", "fatigue", "isLead") if k in i.extra})
+            d.update({k: i.extra[k] for k in ("runRoas", "metaSales", "viewSales", "ctr", "fatigue", "isLead") if k in i.extra})
             d["metaSales"] = round(d.get("metaSales", 0))
             d["viewSales"] = round(d.get("viewSales", 0))
             out.append(d)
