@@ -329,6 +329,9 @@ class RestDayTest(unittest.TestCase):
         self.assertEqual(self.types([30] * 18 + [0]), ["stopped"])            # 주말에도 켜던 가게의 1/1 은 알림
         self.assertEqual(self.types([30] * 14 + [0] * 5 + [30]), [])          # 닷새 쉬고 다시 켠 날
         self.assertEqual(self.types([30] * 14 + [0] * 5 + [90]), ["spike"])   # 진짜 급증은 그대로
+        self.assertEqual(self.types([30] * 14 + [0] * 7 + [10, 30]), [])      # 일주일 쉬고 켠 이튿날: 첫날 조금 나간 것과만 견주지 않음
+        self.assertEqual(self.types([30] * 14 + [0] * 7 + [10, 90]), ["spike"])
+        self.assertEqual(self.types([10, 30]), [])                            # 막 시작한 계정은 '평소'를 모름
 
 
 class PublicLogTest(unittest.TestCase):
@@ -738,6 +741,21 @@ class LogicTest(unittest.TestCase):
         self.assertTrue(any(i["type"] == "exhaust" for i in rep["insights"]))
         self.assertEqual(ga.exhaust_hour([{"hour": h, "cost": 1} for h in range(24)]), 22)     # 고르게 쓰면 밤까지
         self.assertIsNone(ga.exhaust_hour([{"hour": 3, "cost": 0}]))
+
+    def test_full_budget_is_seen_after_rest_week(self):
+        """한 주 통째로 쉰 계정: 나간 날에 예산을 다 쓰는 쇼핑 캠페인은 '예산을 다 씀'으로 봐야 (28일로 나누면 75%만 쓴 것처럼 보임)."""
+        def go(rest):
+            g = self._g()
+            c = next(x for x in g["campaigns"] if str(x["id"]) == "105")
+            days = [d["date"] for d in g["daily"]][-28:]
+            c.update(channel="SHOPPING", lostBudget=0.0, budget=c["cost"] / (28 - rest) / 0.95, bidding="MANUAL_CPC", targetRoas=0)
+            daily = [d for d in g["daily"] if d["date"] not in days[8:8 + rest]]      # 구글은 안 나간 날의 줄을 보내지 않음
+            rep = ga.analyze(g["campaigns"], g["keywords"], g["terms"], daily, Settings.from_dict({"margin": 35}), days=28, purchase=g["purchase"], since=days[0], until=days[-1])
+            return next((p for p in rep["proposals"] if p["op"] == "budget_up" and p["target"]["campaignId"] == "105"), None)
+        self.assertIn("예산을 거의 다 씀", go(0)["reason"])
+        up = go(7)
+        self.assertIsNotNone(up)
+        self.assertAlmostEqual(up["perDayCost"] / up["before"], 0.95, places=1)
 
 
 class DryRunTest(unittest.TestCase):

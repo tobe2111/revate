@@ -20,7 +20,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "naverads"))
 
-from alerts import planned_rest  # noqa: E402
+from alerts import SPIKE_BASE_DAYS, planned_rest, usual_days  # noqa: E402
 from analyze import Item, Settings, evaluate, judge, judge_efficiency, set_verdict, VERDICT_ORDER  # noqa: E402
 
 FATIGUE_FREQ = 2.5        # 최근 7일에 한 사람이 평균 2.5번 넘게 봤고
@@ -153,7 +153,7 @@ def _day(iso: str) -> str:
     return f"{int(iso[5:7])}월 {int(iso[8:10])}일"
 
 
-SPIKE_RATIO = 2.0         # 어제 광고비가 직전 7일 평균의 이 배 이상이면 '광고비 급증' (구글 · 네이버와 같은 기준)
+SPIKE_RATIO = 2.0         # 어제 광고비가 그 전에 광고가 나간 최근 7일 평균의 이 배 이상이면 '광고비 급증' (구글 · 네이버와 같은 기준)
 SPIKE_MIN_COST = 10_000   # 작은 금액의 흔들림은 무시
 STOP_ACTIVE_DAYS = 5      # 직전 7일 중 이만큼 돈이 나간 계정이 어제 0원이면 '광고 멈춤'
 
@@ -172,15 +172,15 @@ def find_alerts(daily: list[dict], until: str = "") -> list[dict]:
         y_day = dt.date.fromisoformat(last)
     except ValueError:
         return []
-    prev = [by.get((y_day - dt.timedelta(days=k)).isoformat(), [0.0, 0.0]) for k in range(1, 8)]
     y = by.get(last, [0.0, 0.0])
-    ran = [x[0] for x in prev if x[0] > 0]
-    avg = sum(ran) / len(ran) if ran else 0      # '평소'는 광고가 나간 날끼리 (구글 · 네이버와 같음). 쉰 날의 0원까지 넣으면 연휴 뒤 다시 켜진 날이 급증으로 울림
+    # '평소'는 광고가 나간 최근 7일 (구글 · 네이버와 같은 셈). 직전 7일만 보면 일주일 쉬었다 켠 뒤 하루 이틀 치와만 견줘 급증으로 울림
+    base = usual_days([{"date": k, "cost": v[0]} for k, v in sorted(by.items()) if k < last] + [{"date": last, "cost": y[0]}])
+    avg = sum(d["cost"] for d in base) / len(base) if len(base) >= SPIKE_BASE_DAYS else 0
     out: list[dict] = []
     if avg > 0 and y[0] >= SPIKE_MIN_COST and y[0] >= avg * SPIKE_RATIO:
         out.append({"type": "spike", "level": "높음", "ratio": round(y[0] / avg, 2), "date": last,
                     "title": f"어제 광고비가 평소의 {y[0] / avg:.1f}배",
-                    "detail": f"어제 {round(y[0]):,}원 (직전 7일 중 광고가 나간 날 평균 {round(avg):,}원). 예산 · 입찰을 누가 바꿨는지 메타 광고 관리자의 "
+                    "detail": f"어제 {round(y[0]):,}원 (그 전에 광고가 나간 {len(base)}일 평균 {round(avg):,}원). 예산 · 입찰을 누가 바꿨는지 메타 광고 관리자의 "
                               "'기록'에서 확인해 주세요. 그동안 예산을 늘리는 판단은 '유지'로 쉬어 갑니다."})
     n, first = 0, min(by)                        # 며칠째 0원인지. 첫날만 보면 다음 날부터 조용해짐 (구글에서 실제로 열흘 놓침)
     at = lambda k: by.get((y_day - dt.timedelta(days=k)).isoformat(), [0.0, 0.0])      # noqa: E731
@@ -193,7 +193,7 @@ def find_alerts(daily: list[dict], until: str = "") -> list[dict]:
         end = y_day - dt.timedelta(days=n)
         out.append({"type": "stopped", "level": "높음", "date": (end + dt.timedelta(days=1)).isoformat(), "days": n,
                     "title": "어제 광고가 한 번도 집행되지 않았습니다" if n == 1 else f"광고가 {n}일째 나가지 않고 있습니다",
-                    "detail": ("" if n == 1 else f"{end.month}월 {end.day}일까지 하루 평균 {round(sum(x[0] for x in before) / 7):,}원씩 쓰다가 멈췄습니다. ") +
+                    "detail": ("" if n == 1 else f"{end.month}월 {end.day}일까지 하루 평균 {round(sum(x[0] for x in before) / sum(1 for x in before if x[0] > 0)):,}원씩 쓰다가 멈췄습니다. ") +
                               "결제 수단 문제, 광고 검토 거절, 광고세트 꺼짐 중 하나일 가능성이 큽니다. 메타 광고 관리자의 알림을 확인해 주세요."})
     return out
 
