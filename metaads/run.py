@@ -61,6 +61,14 @@ def summary(line: str) -> None:
             f.write(line + "\n\n")
 
 
+ALERT_NAMES = {"spike": "광고비 급증", "stopped": "광고 멈춤", "tracking": "구매 · 신청이 잡히지 않음"}
+
+
+def alert_line(al: dict) -> str:
+    """이상 신호 한 줄. GitHub 실행 기록은 공개라 종류만 (배수 · 날짜 수 · 이름은 홈페이지 화면에서)."""
+    return f"🚨 이상 신호: {ALERT_NAMES.get(al.get('type', ''), '확인 필요')}" if CI else f"🚨 {al['title']}"
+
+
 def periods(today: dt.date) -> dict:
     until = today - dt.timedelta(days=1)         # 오늘 치는 아직 집계 중
     return {"since": until - dt.timedelta(days=PERIOD_DAYS - 1), "until": until,
@@ -296,7 +304,7 @@ def cmd_sync(args) -> int:
             n_auto += int((res.get("auto") or {}).get("done", 0))      # 자동 운영을 켠 계정은 홈페이지가 바로 반영
             n_month += add_monthly(api, dash, acct, rep, a, aa)
             for al in rep.get("alerts", []):
-                summary(f"🚨 {al['title']}" + ("" if CI else f" (act_{acct})"))
+                summary(alert_line(al) + ("" if CI else f" (act_{acct})"))
         except MetaAdsError as e:
             failed += 1
             tell_fail(dash, acct, e)
@@ -666,7 +674,7 @@ def cmd_plan(args, do_apply: bool = False) -> int:
     done = applier.execute(api, plan) if do_apply else []
     rep["plan"], rep["applyMode"], rep["applied"] = plan, mode, do_apply
     for al in rep.get("alerts", []):
-        summary(f"🚨 {al['title']}")
+        summary(alert_line(al))
     head = f"✅ {'적용 완료' if do_apply else '적용 계획'} ({mode}): {plan_summary(plan)}"
     if do_apply:
         fails = sum(1 for x in plan if str(x.get("result", "")).startswith("실패"))
@@ -755,7 +763,7 @@ def cmd_report(args) -> int:
     if CI:     # 공개 로그 — 개수만. 결과 파일도 올리지 않음 (워크플로에서 업로드 안 함)
         summary(f"✅ 분석 완료: 소재 {len(rep['ads'])}개 · 판정 {rep['byVerdict']} · 지친 소재 {len(rep['fatigue'])}개")
         for al in rep.get("alerts", []):
-            summary(f"🚨 {al['title']}")
+            summary(alert_line(al))
         return 0
     page, ai_used = save(rep, Path(args.out))
     summary(f"✅ 리포트 완료 ({'AI 코멘트' if ai_used else '기본 요약'}): {page}")

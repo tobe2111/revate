@@ -675,6 +675,14 @@ class MarginUnknown(unittest.TestCase):
         self.assertEqual(asked, [({"currency": "KRW"}, [])])
         self.assertIn("쉬는 계정 1곳 · 월간 보고서 1곳", out.getvalue())
 
+    def test_public_log_has_alert_kind_only(self):
+        al = {"type": "spike", "title": "어제 광고비가 평소의 3.4배"}
+        with mock.patch.object(run, "CI", True):
+            self.assertEqual(run.alert_line(al), "🚨 이상 신호: 광고비 급증")
+            self.assertEqual(run.alert_line({"type": "new", "title": "9원"}), "🚨 이상 신호: 확인 필요")
+        with mock.patch.object(run, "CI", False):
+            self.assertIn("3.4배", run.alert_line(al))
+
     def test_ad_accounts_active(self):
         rows = [{"id": "act_1", "insights": {"data": [{"spend": "12.5"}]}}, {"id": "act_2"}, {"id": "act_3", "insights": {"data": [{"spend": "0"}]}}]
         api = MetaAds("t")

@@ -67,8 +67,9 @@ jobs:
           ANTHROPIC_WORKSPACE_ID: ${{ vars.ANTHROPIC_WORKSPACE_ID || 'wrkspc_01MUuPjkwunNH86fARK6xZDZ' }}
           AI_MODEL: ${{ vars.AI_MODEL }}
           MODE: ${{ inputs.mode || 'sync' }}
-          ACCOUNT: ${{ inputs.account }}
+        # 고객 번호(account)는 env 에 적으면 공개 기록에 그대로 찍혀, 실행 때 받은 값을 파일에서 바로 읽음
         run: |
+          ACCOUNT="$(jq -r '.inputs.account // ""' "$GITHUB_EVENT_PATH")"
           case "$MODE" in
             demo-push) python googleads/run.py demo --push --account "$ACCOUNT" --out googleads-out ;;
             *) python googleads/run.py "$MODE" ${ACCOUNT:+--account "$ACCOUNT"} --out googleads-out ;;
