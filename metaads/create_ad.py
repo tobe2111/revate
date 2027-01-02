@@ -109,6 +109,10 @@ def load_image(src: str, opener=None) -> tuple[bytes, str]:
     raise DraftError("이미지는 JPG 또는 PNG 만 됩니다.")
 
 
+# v27 부터 메타가 새 소재에 카탈로그 상품 진열을 스스로 켤 수 있음. 승인받은 모습 그대로 나가도록 끔
+NO_AUTO_PRODUCTS = {"creative_features_spec": {"product_extensions": {"enroll_status": "OPT_OUT", "action_metadata": {"type": "MANUAL"}}}}
+
+
 def story_spec(d: dict, image_hash: str) -> dict:
     """페이지 이름으로 나가는 링크 광고 게시물 (object_story_spec)."""
     link_data = {"link": d["link"], "message": d["message"], "name": d["headline"], "image_hash": image_hash,
@@ -154,7 +158,8 @@ def create(api: MetaAds, account_id: str, d: dict, image: bytes, ext: str) -> di
             raise MetaAdsError("이미지 올리기 응답에 hash 가 없습니다.")
         done["image_hash"] = image_hash
         cr = api.post(f"{acct}/adcreatives", {"name": d["name"],
-                                              "object_story_spec": json.dumps(story_spec(d, image_hash), ensure_ascii=False)})
+                                              "object_story_spec": json.dumps(story_spec(d, image_hash), ensure_ascii=False),
+                                              "degrees_of_freedom_spec": json.dumps(NO_AUTO_PRODUCTS)})
         done["creative_id"] = cr["id"]
         ad = api.post(f"{acct}/ads", {"name": d["name"], "adset_id": d["adset"],
                                       "creative": json.dumps({"creative_id": cr["id"]}), "status": "PAUSED"})

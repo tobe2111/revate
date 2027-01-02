@@ -8,7 +8,7 @@
   META_ACCESS_TOKEN   메타 앱의 접속 토큰 (읽기 ads_read · 적용 ads_management ·
                       광고하는 페이지 표시 pages_show_list · pages_read_engagement)
   META_APP_SECRET     (선택) 앱 시크릿 — 있으면 요청마다 'appsecret_proof' 서명을 붙여 더 안전하게
-  META_API_VERSION    (선택) 기본 v26.0
+  META_API_VERSION    (선택) 기본 v27.0
 """
 
 from __future__ import annotations
@@ -22,7 +22,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-VERSION = os.environ.get("META_API_VERSION", "").strip() or "v26.0"
+VERSION = os.environ.get("META_API_VERSION", "").strip() or "v27.0"
 BASE = "https://graph.facebook.com"
 
 # 같은 구매가 여러 이름으로 잡히므로 앞에서부터 하나만 씀
