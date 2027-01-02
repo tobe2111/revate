@@ -103,6 +103,17 @@ class FetchTest(unittest.TestCase):
         self.assertTrue(all(m == "GET" for m, _, _ in seen))           # 읽기만
 
 
+class PlainCellTest(unittest.TestCase):
+    def test_answers_never_become_formulas(self):
+        for v in ("=1+1", "+1", "-1", "@a", "\t=1", "\r=1", " =1"):
+            self.assertEqual(L.plain_cell(v), "'" + v)
+        for v in ("", "김민수", "010-1234-5678", "a=b", "'=1"):
+            self.assertEqual(L.plain_cell(v), v)
+        row = L.sheet_row({"id": "L1", "created": "2026-12-14T09:10:00+0000", "name": "=A1", "phone": "+821012345678", "email": "@x", "ad": "-광고", "answers": {"=q": "v"}})
+        self.assertEqual((row["id"], row["name"], row["phone"], row["email"], row["ad"], row["answers"]),
+                         ("L1", "'=A1", "010-1234-5678", "'@x", "'-광고", "'=q: v"))
+
+
 class RunTest(unittest.TestCase):
     def run_cmd(self, *responses, ci=False, **kw):
         out, seen = io.StringIO(), []
