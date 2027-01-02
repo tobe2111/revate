@@ -1236,6 +1236,19 @@ class MonthTest(unittest.TestCase):
         self.assertNotIn("margin", json.dumps(m["settings"]).replace("marginConfirmed", ""), "마진율은 광고주 자료에 싣지 않음")
         self.assertIsNone(mr.build("2026-11", [], [], [], Settings()))
 
+    def test_rested_month_says_so(self):
+        now = [_row(ad="1", conv=20)]
+        daily = [_row(ad="1", conv=1, date=f"2026-11-{i:02d}") for i in range(1, 11)]
+        old = {f"2026-10-{i:02d}": 1000.0 for i in range(1, 32)}
+        m = mr.build("2026-11", daily, now, now, Settings(margin=40), old_costs=old)
+        self.assertEqual((m["run"]["ran"], m["run"]["rested"], m["prevMonth"]["run"]["ran"]), (10, True, 31))
+        self.assertEqual((len(m["daily"]), m["daily"][-1]["cost"], "profit" in m["daily"][-1]), (30, 0, "profit" in m["daily"][0]))
+        text = " ".join(m["summary"])
+        self.assertIn("30일 중 10일만 광고가 나갔습니다", text)
+        self.assertIn("광고가 나간 날만 견주면", text)
+        self.assertNotIn("비즈머니", text)
+        self.assertNotIn("run", mr.build("2026-11", daily, now, now, Settings(margin=40))["prevMonth"])
+
     def test_unknown_margin_has_no_profit_anywhere(self):
         m = self.build(False)
         self.assertNotIn("profit", json.dumps({k: v for k, v in m.items() if k != "mode"}))

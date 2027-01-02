@@ -11,6 +11,7 @@ import copy
 import datetime as dt
 
 from analyze_google import analyze
+from idle_days import fill_days, month_run, spend_line
 
 SETTLE_DAY = 8
 SAME = 0.05            # 이보다 작은 차이는 '비슷'
@@ -29,6 +30,7 @@ MONTH_SYSTEM = """당신은 한국 온라인 광고 대행사의 시니어 퍼�
 - 'cause' 가 없으면 원인을 추측하지 않습니다. 'prevMonth' 가 없으면 지난달 이야기를 하지 않습니다.
 - 'profit' 이 자료에 없으면 이익 · 손해를 말하지 않습니다.
 - 'basis' 가 'all' 이면 '구매'라고 하지 말고 '전환(구글이 센 구매 · 문의)'이라고 씁니다.
+- 'run' 의 'line' 이 있으면 광고가 며칠만 나갔는지를 결과와 함께 밝히고, 지난달보다 줄어든 숫자를 광고가 나빠진 탓으로 쓰지 않습니다. 'ran' 은 광고가 나간 날 수이며, 'prevMonth' 의 'run' 은 지난달 것입니다.
 - 'next' 가 비어 있으면 지금 설정을 유지하며 지켜본다고 씁니다.
 - 인사말 없이 본문만."""
 
@@ -144,16 +146,17 @@ def summary(m: dict) -> list[str]:
         out.append("구매나 문의가 구글에 잡히지 않아 광고가 손님을 데려왔는지는 아직 알 수 없습니다.")
     if "profit" in t:
         out.append(f"원가와 광고비를 빼고 {won(t['profit'])}이 남았습니다." if t["profit"] >= 0 else f"원가와 광고비를 빼면 {won(-t['profit'])} 손해였습니다.")
+    if (m.get("run") or {}).get("line"):
+        out.append(m["run"]["line"])
     if p and p["cost"]:
-        d = (t["cost"] / m["period"]["days"]) / (p["cost"] / p["days"]) - 1
-        out.append("하루 평균 광고비는 지난달과 비슷합니다." if abs(d) < SAME else f"하루 평균 광고비는 지난달보다 {abs(d) * 100:.0f}% {'늘었습니다' if d > 0 else '줄었습니다'}.")
+        out.append(spend_line(t["cost"], m["period"]["days"], m.get("run"), p, SAME))
     if m.get("cause"):
         out.append(m["cause"]["title"] + ". " + m["cause"]["why"])
     return out
 
 
 def build(ym: str, now: dict, old: dict | None, s, *, daily=(), margin_rules=None, plan=()) -> dict | None:
-    """now · old: {campaigns, keywords, terms, purchase}. 그 달에 쓴 돈이 없으면 None."""
+    """now · old: {campaigns, keywords, terms, purchase} (old 는 daily 도). 그 달에 쓴 돈이 없으면 None."""
     if sum(c["cost"] for c in now["campaigns"]) <= 0:
         return None
     a, b = span(ym)
@@ -175,6 +178,10 @@ def build(ym: str, now: dict, old: dict | None, s, *, daily=(), margin_rules=Non
     same = prev if prev and prev["basis"] == basis else None        # 세는 것이 다른 두 달은 결과를 견주지 않음
     if prev and not same:
         prev = {k: prev[k] for k in ("month", "days", "basis", "cost", "imp", "clk")}
+    ran = month_run({d["date"]: d["cost"] for d in daily}, a, b)
+    if prev:
+        before_run = month_run({d["date"]: d["cost"] for d in old.get("daily") or []}, *span(prev["month"]))
+        prev.update({"run": before_run} if before_run else {})
     kws = copy.deepcopy(now.get("keywords") or [])
     if basis == "purchase":
         for k in kws:
@@ -200,6 +207,9 @@ def build(ym: str, now: dict, old: dict | None, s, *, daily=(), margin_rules=Non
          "mode": rep["mode"], "basis": basis, "settings": {"marginConfirmed": known, "vat": bool(s.vat)}, "totals": t, "prevMonth": prev,
          "daily": [{"date": d["date"], "cost": round(d["cost"] * vat)} for d in daily],
          "good": good, "weak": weak, "words": words, "cause": cause(t, same, "구매" if basis == "purchase" else "전환"), "next": next_todos(plan)}
+    if ran:
+        m["run"] = ran
+        m["daily"] = fill_days(m["daily"], {d["date"]: d["cost"] for d in daily}, a, b, {"cost": 0})
     m["summary"] = summary(m)
     return m
 
@@ -235,5 +245,5 @@ def fetch(api, cid: str, ym: str, s, *, margin_rules=None, plan=()) -> dict | No
     now = {"campaigns": camps, "keywords": soft(api.keywords, cid, a, b) or [], "terms": soft(api.search_terms, cid, a, b) or [],
            "purchase": {lvl: api.purchase_values(cid, a, b, lvl) for lvl in ("campaign", "keyword", "term")} if buy else None}
     before, bought = soft(api.campaigns, cid, pa, pb), soft(api.purchase_values, cid, pa, pb, "campaign") if buy else None
-    old = {"campaigns": before, "purchase": {"campaign": bought} if buy else None} if before and (not buy or bought is not None) else None
+    old = {"campaigns": before, "purchase": {"campaign": bought} if buy else None, "daily": soft(api.daily, cid, pa, pb) or []} if before and (not buy or bought is not None) else None
     return build(ym, now, old, s, daily=soft(api.daily, cid, a, b) or [], margin_rules=margin_rules, plan=plan)
