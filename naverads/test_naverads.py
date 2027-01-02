@@ -2354,12 +2354,16 @@ class WatchTest(unittest.TestCase):
     def test_profiles_file_roundtrip(self):
         import watch, run, tempfile
         d = tempfile.mkdtemp()
-        with mock.patch.dict(os.environ, {"HOURLY_PROFILE_FILE": os.path.join(d, "hourly-profile-0.json")}):
+        path = os.path.join(d, "hourly-profile-0.json")
+        with mock.patch.dict(os.environ, {"HOURLY_PROFILE_FILE": path, "DASHBOARD_TOKEN": "열쇠"}):
             run.save_hourly("1", {"days": 14, "until": "2026-11-29", "hour": {"9": {"salesAmt": 1, "clkCnt": 1}}})
             run.save_hourly("2", {"days": 14, "until": "2026-11-29", "hour": {}})
             run.save_hourly("3", None)
-        got = watch.load_profiles(os.path.join(d, "hourly-profile-*.json"))
-        self.assertEqual(sorted(got), ["1", "2"])
+            got = watch.load_profiles(os.path.join(d, "hourly-profile-*.json"))
+            self.assertEqual(sorted(got), ["1", "2"])
+            self.assertNotIn(b"salesAmt", Path(path).read_bytes())            # 캐시로 넘어가는 파일은 잠겨 있음
+        with mock.patch.dict(os.environ, {"DASHBOARD_TOKEN": "바뀐 열쇠"}):
+            self.assertEqual(watch.load_profiles(os.path.join(d, "hourly-profile-*.json")), {})     # 못 열면 처음 도는 날처럼
 
     def test_single_client_rerun_keeps_the_others(self):
         """한 고객만 다시 분석해도 같은 묶음의 다른 고객 값이 남음. 일주일 지난 값은 버리고, 두 파일에 있으면 새것을 씀."""
@@ -2371,9 +2375,9 @@ class WatchTest(unittest.TestCase):
             json.dump({"1": v("2026-11-28"), "2": v("2026-11-29"), "9": v("2026-11-01")}, f)
         with open(path(1), "w") as f:
             json.dump({"2": v("2026-11-20")}, f)
-        with mock.patch.dict(os.environ, {"HOURLY_PROFILE_FILE": path(0)}):
+        with mock.patch.dict(os.environ, {"HOURLY_PROFILE_FILE": path(0), "DASHBOARD_TOKEN": "열쇠"}):      # 잠그기 전에 저장된 옛 파일도 이어받음
             run.save_hourly("1", v("2026-11-29"))
-        got = watch.load_profiles(os.path.join(d, "hourly-profile-*.json"))
+            got = watch.load_profiles(os.path.join(d, "hourly-profile-*.json"))
         self.assertEqual({k: x["until"] for k, x in got.items()}, {"1": "2026-11-29", "2": "2026-11-29"})
 
     def test_workflow_restores_profiles_before_the_run(self):
@@ -2384,7 +2388,16 @@ class WatchTest(unittest.TestCase):
             self.skipTest("naverads 폴더만 떼어 돌릴 때는 작업 파일이 없음")
         with open(yml, encoding="utf-8") as f:
             text = f.read()
-        self.assertLess(text.index("평소 시간대 값 이어받기"), text.index("run: python naverads/run.py"))
+        self.assertLess(text.index("평소 시간대 값 이어받기"), text.index(" python naverads/run.py\n"))
+
+    def test_private_inputs_are_not_printed_by_workflows(self):
+        """손으로 실행할 때 적는 고객 번호 · 광고 문구를 env 나 명령에 그대로 쓰면 공개 기록에 찍힘."""
+        folder = Path(__file__).resolve().parent.parent / ".github" / "workflows"
+        if not folder.exists():
+            self.skipTest("naverads 폴더만 떼어 돌릴 때는 작업 파일이 없음")
+        for name, keys in (("naver-ads-report", "only"), ("google-ads", "account"), ("meta-ad-create", "adset|page|link|headline|message|image_url")):
+            text = (folder / f"{name}.yml").read_text(encoding="utf-8")
+            self.assertNotRegex(text, rf"(?m)^\s*[A-Z_]+: \$\{{\{{[^}}]*inputs\.({keys})\b", name)
 
     def test_unreadable_hours_do_not_raise_stopped(self):
         # 시간대를 못 읽으면 하루 전체 클릭이 0시로 모여 새벽 1시마다 '클릭 0' 알림이 같은 곳에 매일 가던 것
@@ -2526,7 +2539,8 @@ class StabilityTest(unittest.TestCase):
                 with self.assertRaises(SystemExit) as cm:          # 메일 실패 → 실행을 실패로 (조용히 성공 아님)
                     watch.main()
                 self.assertIn("문제", str(cm.exception.code))
-                self.assertNotIn("111:spike", Path(f"{tmp}/s.json").read_text())   # 못 보낸 알림은 '보냄'으로 적지 않음
+                import vault
+                self.assertEqual(vault.read(f"{tmp}/s.json", "watch"), ({"2026-11-30": []}, "ok"))   # 못 보낸 알림은 '보냄'으로 적지 않음
                 self.assertIn("못 보냄", Path(f"{tmp}/sum.md").read_text())
                 fail[0] = False
                 watch.main()                                       # 다음 시간: 다시 보냄
@@ -4018,6 +4032,23 @@ class HolidayTableTest(unittest.TestCase):
         for d in ("2027-01-04", "2027-02-05", "2027-02-10", "2027-05-14"):
             self.assertEqual(m.rest_day(dt.date.fromisoformat(d)), "", d)
 
+    @unittest.skipUnless(HAS_OUTREACH, "광고 폴더만 내려받은 실행 (아침 리포트)")
+    def test_outreach_errors_hide_addresses(self):
+        """메일 서버 오류 원문에는 받는 분 주소가 있음: 공개 기록에는 종류 · 번호 · 아는 말만. 주간 건강 점검이 찾는 말은 남음."""
+        import importlib.util
+        import smtplib
+        spec = importlib.util.spec_from_file_location("outreach_send2", os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "outreach", "send.py"))
+        m = importlib.util.module_from_spec(spec)
+        sys.modules["outreach_send2"] = m
+        spec.loader.exec_module(m)
+        self.assertEqual(m.public_error(smtplib.SMTPDataError(454, b"4.7.1 <someone@shop.example>: Relay access denied")), "SMTPDataError 454 4.7.1 relay access denied")
+        self.assertEqual(m.public_error(smtplib.SMTPRecipientsRefused({"someone@shop.example": (550, b"5.1.1 <someone@shop.example> User unknown")})),
+                         "SMTPRecipientsRefused 550 5.1.1 user unknown")
+        self.assertIn("sending limit exceeded", m.public_error(smtplib.SMTPDataError(550, b"5.4.5 Daily user sending limit exceeded. someone@shop.example")))
+        self.assertEqual(m.public_error(TimeoutError("someone@shop.example")), "TimeoutError")
+        src = Path(m.__file__).read_text(encoding="utf-8")
+        self.assertNotRegex(src, r"log\([^\n]*str\(e\)")
+
 
 if __name__ == "__main__":
     unittest.main()
@@ -4386,6 +4417,117 @@ class ReportStoreTest(unittest.TestCase):
         self.assertNotIn(N._store_key("9", "AD_DETAIL", new), N.REPORT_STORE)        # 최근 날은 보관하지 않음
         api._run_report_jobs("9", [("AD_DETAIL", "2020-01-02")], 30)
         self.assertIn(N._store_key("9", "AD_DETAIL", "2020-01-02"), N.REPORT_STORE)   # 지난날 새로 받은 것은 보관
+
+
+class VaultTest(unittest.TestCase):
+    """실행 사이에 넘기는 파일은 잠가서 저장, 못 열면 처음처럼. 공개 기록에는 고객 숫자 · 문구를 남기지 않음."""
+
+    def setUp(self):
+        import tempfile
+        self.dir = Path(tempfile.mkdtemp())
+        p = mock.patch.dict(os.environ, {"DASHBOARD_TOKEN": "열쇠"})
+        p.start()
+        self.addCleanup(p.stop)
+
+    def test_states(self):
+        import vault
+        f = self.dir / "x.json"
+        self.assertEqual(vault.read(f, "a"), (None, "new"))
+        self.assertTrue(vault.write(f, {"값": 12345}, "a"))
+        self.assertNotIn(b"12345", f.read_bytes())
+        self.assertEqual(vault.read(f, "a"), ({"값": 12345}, "ok"))
+        self.assertEqual(vault.read(f, "b"), (None, "bad"))                       # 파일 종류마다 열쇠가 다름
+        blob = bytearray(f.read_bytes())
+        blob[-1] ^= 1
+        f.write_bytes(bytes(blob))
+        self.assertEqual(vault.read(f, "a"), (None, "bad"))                       # 누가 고친 파일
+        for junk in (b"", b"{broken", b"zzz"):
+            f.write_bytes(junk)
+            self.assertEqual(vault.read(f, "a"), (None, "bad"))
+
+    def test_old_plain_file_is_locked_or_removed(self):
+        import vault
+        f = self.dir / "x.json"
+        f.write_text('{"1": 2}')
+        vault.relock(f, "a")
+        self.assertFalse(f.read_bytes().startswith(b"{"))
+        self.assertEqual(vault.read(f, "a"), ({"1": 2}, "ok"))
+        f.write_text('{"1": 2}')
+        with mock.patch.dict(os.environ, {"DASHBOARD_TOKEN": ""}):
+            self.assertFalse(vault.write(f, {"1": 2}, "a"))
+        self.assertFalse(f.exists())                                              # 열쇠가 없으면 잠기지 않은 채 다시 올라가지 않음
+
+    def watch_run(self, state: bytes) -> list[str]:
+        import watch
+        sent: list[str] = []
+
+        class D:
+            url = "https://site"
+            def __init__(self, *a): pass
+            def sync_clients(self, c, *_a, **_k):
+                return {"clients": {"111": {"enabled": True, "email": "a@b.c", "token": "t", "name": "샵"}}}
+
+        class M:
+            def __init__(self, *a): pass
+            def send(self, msg, to): sent.append(to[0])
+            def close(self): pass
+
+        class Now(dt.datetime):
+            @classmethod
+            def now(cls, tz=None): return dt.datetime(2026, 11, 30, 15, 10, tzinfo=tz)
+        f = self.dir / "s.json"
+        f.write_bytes(state)
+        env = {"NAVER_API_KEY": "k", "NAVER_SECRET_KEY": "s", "NAVER_CUSTOMER_ID": "1", "DASHBOARD_URL": "u",
+               "SMTP_USER": "u", "SMTP_PASS": "p", "REPORT_TO": "me@x.com", "WATCH_STATE": str(f)}
+        with mock.patch.dict(os.environ, env), mock.patch.object(watch, "NaverAds", lambda *a, **k: WatchTest().api(40000, 10)), \
+                mock.patch.object(watch, "Dashboard", D), mock.patch.object(watch, "Mailer", M), \
+                mock.patch.object(watch.dt, "datetime", Now), mock.patch("builtins.print"):
+            watch.main()
+            watch.main()
+        self.assertNotIn(b"111", f.read_bytes())                                  # 고객 번호가 캐시에 그대로 남지 않음
+        return sent
+
+    def test_unreadable_alert_record_never_mails_the_client_twice(self):
+        self.assertEqual(self.watch_run(b"NRS1" + b"x" * 80), ["me@x.com"])       # 누구에게 보냈는지 모르면 고객에겐 안 보냄
+        old = json.dumps({"2026-11-30": ["111:spike", "111:spike:client"]}).encode()
+        self.assertEqual(self.watch_run(old), [])                                 # 잠그기 전 기록은 그대로 이어받아 다시 안 보냄
+
+    def test_result_file_keeps_details_for_the_mail_only(self):
+        import contextlib
+        import run
+        line, secret = "1번째: 대시보드 갱신", "⛔ 자동 브레이크: 어제 98765원"
+        f = self.dir / "ads-summary-0.txt"
+        run.write_summary_file(str(f), f"{line} · {secret}", line)
+        self.assertNotIn(b"98765", f.read_bytes())
+        mails = []
+
+        class M:
+            def __init__(self, *a): pass
+            def send(self, msg, to): mails.append(msg.get_body(("plain",)).get_content())
+            def close(self): pass
+        out = io.StringIO()
+        env = {"MODE": "send", "REPORT_TO": "me@x.com", "SMTP_USER": "u", "SMTP_PASS": "p", "SHARDS": "1", "DASHBOARD_URL": ""}
+        with mock.patch.dict(os.environ, env), mock.patch.object(run, "Mailer", M), contextlib.redirect_stdout(out):
+            run.summarize(str(self.dir))
+        self.assertIn(secret, mails[0])
+        self.assertIn(line, out.getvalue())
+        self.assertNotIn("98765", out.getvalue())
+        with mock.patch.dict(os.environ, {**env, "DASHBOARD_TOKEN": "다른 열쇠", "MODE": "test"}), contextlib.redirect_stdout(out):
+            run.summarize(str(self.dir))
+        self.assertIn("묶음 1 의 결과 파일을 열지 못했습니다", out.getvalue())
+
+    def test_public_texts(self):
+        import rehearsal
+        import run
+        import vault
+        self.assertEqual(run.public_parts("메일 1통 · 알림톡 안 보냄(번호 (없음) 1) · 월간 보고서 저장", "⛔ 자동 브레이크: 9원"),
+                         ("메일 1통 · 알림톡 안 보냄 · 월간 보고서 저장", "⛔ 자동 브레이크로 멈춤"))
+        self.assertEqual(run._public_reason("'원목 침대' 문구가 이미 있음, 1,200원"), "'…' 문구가 이미 있음, #원")
+        self.assertEqual(rehearsal.told({"why": ["“특가 침대” 중복"], "error": None, "shape": "x"}, "why", "error"), "'…' 중복")
+        try:
+            raise RuntimeError("고객 1234 오류")
+        except RuntimeError as e:
+            self.assertRegex(vault.public_trace(e), r"^오류로 멈춤: RuntimeError \(test_naverads\.py:\d+\)$")
 
 
 class BaselineContractTest(unittest.TestCase):
@@ -7222,7 +7364,7 @@ class AiCacheTest(unittest.TestCase):
             kws = json.loads(user.split("키워드: ", 1)[1])
             asked.append(list(kws))
             return {"items": [{"keyword": k, "score": 80} for k in kws]}
-        with mock.patch.dict(os.environ, {"AI_CACHE_FILE": path}), mock.patch.object(ai, "_ask_json", fake_json), \
+        with mock.patch.dict(os.environ, {"AI_CACHE_FILE": path, "DASHBOARD_TOKEN": "열쇠"}), mock.patch.object(ai, "_ask_json", fake_json), \
                 mock.patch.object(ai, "_cache", None):
             self.assertEqual(ai.intent_scores(["침대", "매트리스"], "샵"), {"침대": 80, "매트리스": 80})
             self.assertEqual(ai.intent_scores(["침대", "소파"], "샵"), {"침대": 80, "소파": 80})

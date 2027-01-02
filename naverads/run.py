@@ -37,6 +37,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import dashhttp                                    # noqa: E402
+import vault                                       # noqa: E402
 from ai import _payload, weekly_memo, write_comment   # noqa: E402
 from calibrate import tune                         # noqa: E402
 from channels import attach as attach_channels, fetch_store   # noqa: E402
@@ -213,7 +214,7 @@ def report_zero(today: dt.date) -> None:
         return
     text = f"{ZERO_WARN}\n네이버 광고 리포트 {today}, 대상 0곳"
     if os.environ.get("SUMMARY_FILE"):
-        Path(os.environ["SUMMARY_FILE"]).write_text(text)
+        write_summary_file(os.environ["SUMMARY_FILE"], text, text)
     url, token = os.environ.get("DASHBOARD_URL", "").strip(), os.environ.get("DASHBOARD_TOKEN", "").strip()
     if url and token:
         try:
@@ -283,6 +284,9 @@ def main() -> None:
         sys.exit(f"MODE 는 send / dry-run / test 중 하나여야 합니다: {mode}")
     today = dt.datetime.now(KST).date()
     log(f"시작, 모드 {mode}, 기준일 {today}")
+    for name, label in (("HOURLY_PROFILE_FILE", "hourly"), ("AI_CACHE_FILE", "ai-cache")):
+        if os.environ.get(name):
+            vault.relock(os.environ[name], label)
 
     web_accounts, web_note = dashboard_accounts(everyone=mode == "test")
     if web_note:
@@ -372,7 +376,8 @@ def main() -> None:
     month = monthly_target(today)
     if month:
         log(f"월말 보고서도 만듭니다: {month[0]}-{month[1]:02d}")
-    results = []
+    results = []             # 운영사 결과 메일에 넣는 줄
+    shown: dict[int, str] = {}      # 그중 공개 기록에는 다르게 적을 줄 (results 의 자리: 글)
     fails: list[dict] = []      # 분석하지 못한 고객과 까닭 (건너뜀도 넣음: 권한이 끊긴 고객이 아무 데도 안 보이던 것)
     failed = 0
     done_n = auto_n = skip_n = 0
@@ -486,7 +491,7 @@ def main() -> None:
                     report.setdefault("diagnostics", []).append(f"세팅안 실패: {type(e).__name__}")
             # API 모양 확인은 손으로 켤 때만 (PROBE=1), 공개 로그에 한 계정의 작은 숫자(입찰가 등)가 찍혀서 기본은 끔.
             # 매일 필요한 모양 확인은 운영사만 보는 점검 메모(collect.shape_probe)로 옮겼음
-            if mode in ("test", "send") and not probed and os.environ.get("PROBE", "0") == "1":
+            if mode in ("test", "send") and not probed and os.environ.get("PROBE", "0") == "1" and not os.environ.get("GITHUB_ACTIONS"):
                 probed = True
                 try:
                     import json as _json
@@ -616,10 +621,15 @@ def main() -> None:
             if auto_line.startswith("자동 운영이 오늘 한 일"):
                 auto_n += 1
             # 운영사 요약 메일에 자동 운영이 한 일을 그대로 (개수 · 종류만, 고객 이름 · 키워드는 넣지 않음). 첫 고객부터 매일 아침 눈으로 확인
-            results.append(f"{n}번째: 대시보드 갱신 · {note}" + (f" · ⚠ 빠진 계산: {', '.join(side_failed)}" if side_failed else "")
-                           + (f" · ⚠ 자동 운영 중 못 한 일: {', '.join(auto_faults)}" if auto_faults else "") + (" · 🚀 오늘부터 자동 운영 실제 적용 시작, 첫 주는 조치 기록을 같이 봐 주세요" if stage == "start" else "") + (f" · {auto_line.split(' 대시보드의')[0]}" if auto_line else "")
-                           + (f" · 이상 신호 {alert_n}건" if alert_n else "")
-                           + (f" · 클릭 효율로 판단 ({eff_why(report)})" if eff_tracked(report) else " · 전환 추적 없음" if report.get("mode") == "efficiency" else " · 문의 기준" if report.get("mode") == "leads" else ""))
+            def result_line(note, auto, why):
+                return (f"{n}번째: 대시보드 갱신 · {note}" + (f" · ⚠ 빠진 계산: {', '.join(side_failed)}" if side_failed else "")
+                        + (f" · ⚠ 자동 운영 중 못 한 일: {', '.join(auto_faults)}" if auto_faults else "") + (" · 🚀 오늘부터 자동 운영 실제 적용 시작, 첫 주는 조치 기록을 같이 봐 주세요" if stage == "start" else "") + (f" · {auto}" if auto else "")
+                        + (f" · 이상 신호 {alert_n}건" if alert_n else "")
+                        + (f" · 클릭 효율로 판단{why}" if eff_tracked(report) else " · 전환 추적 없음" if report.get("mode") == "efficiency" else " · 문의 기준" if report.get("mode") == "leads" else ""))
+            auto = auto_line.split(" 대시보드의")[0]
+            line, open_line = result_line(note, auto, f" ({eff_why(report)})"), result_line(*public_parts(note, auto), "")
+            shown[len(results)] = open_line
+            results.append(line)
         except Exception as e:  # 한 고객 실패가 전체를 멈추지 않게
             log(f"{n}번째: 실패 {type(e).__name__}")
             # 공개 저장소 로그라 오류 내용(네이버 응답 본문에 계정·ID 가 들어 있을 수 있음)은 남기지 않음
@@ -639,9 +649,11 @@ def main() -> None:
             failed += 1
 
     label = f" (묶음 {shard + 1}/{shards})" if shards > 1 else ""
-    summary = f"네이버 광고 리포트 {today}{label}, 대상 {len(targets)}곳\n" + "\n".join(results)
+    head = f"네이버 광고 리포트 {today}{label}, 대상 {len(targets)}곳\n"
     if mode == "send" and not only and total_targets == 0 and shard == 0:
-        summary = ZERO_WARN + "\n\n" + summary
+        head = ZERO_WARN + "\n\n" + head
+    summary = head + "\n".join(results)
+    public = public_text(head + "\n".join(shown.get(i, x) for i, x in enumerate(results)))     # 공개 기록 · 실행 요약 칸용
     if mode == "send" and dash and not only:
         try:
             dash.put_run_summary({"date": today.isoformat(), "shard": shard, "shards": shards, "total": total_targets,
@@ -653,12 +665,12 @@ def main() -> None:
         save_report_store(os.environ.get("REPORT_STORE_FILE", ""), os.environ.get("DASHBOARD_TOKEN", ""))
     except Exception as e:  # noqa: BLE001
         log(f"보고서 보관함 저장 실패 ({type(e).__name__})")
-    print("\n" + summary)
+    print("\n" + public)
     if os.environ.get("GITHUB_STEP_SUMMARY"):
         with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as f:
-            f.write("```\n" + summary + "\n```\n")
+            f.write("```\n" + public + "\n```\n")
     if os.environ.get("SUMMARY_FILE"):        # 여러 묶음으로 나눠 돌 때: 결과 메일은 마지막에 한 통으로 (summarize)
-        Path(os.environ["SUMMARY_FILE"]).write_text(summary)
+        write_summary_file(os.environ["SUMMARY_FILE"], summary, public)
     elif mailer and report_to and mode == "send":
         try:
             body = summary + (f"\n\n관리 화면: {dash.url}/super/ads" if dash else "")
@@ -765,6 +777,32 @@ def shard_index(cid, shards: int) -> int:
     return (int(s) if s.isdigit() else zlib.crc32(s.encode())) % shards
 
 
+def public_parts(note: str, auto: str) -> tuple[str, str]:
+    """고객 한 곳의 결과 줄에서 공개 기록에 남길 것만: 홈페이지가 보내는 이유 글(숫자 · 문구가 섞일 수 있음)은 빼고 무슨 일이 있었는지만."""
+    note = re.sub(r"(알림톡 안 보냄)\(.*?\)(?= · |$)", r"\1", note)
+    return note, "⛔ 자동 브레이크로 멈춤" if auto.startswith("⛔") else auto
+
+
+def write_summary_file(path: str, text: str, public: str) -> None:
+    """묶음 결과 파일. 공개 저장소의 결과 파일은 누구나 받을 수 있어 메일용 글은 잠가 둠. 열쇠가 없으면 공개해도 되는 글만."""
+    if not vault.write(path, {"text": text, "public": public}, "summary"):
+        Path(path).write_text(public)
+
+
+def read_summary_file(path: Path) -> tuple[str, str]:
+    """(메일용, 공개용). 잠긴 파일을 못 열면 그 묶음만 못 읽었다고 적음. 워크플로가 직접 쓴 한 줄('오늘은 이미 보냄')은 그대로."""
+    raw = path.read_bytes()
+    if not raw.startswith(b"NRS1"):
+        text = raw.decode(errors="replace")
+        return text, text
+    got = vault.read(path, "summary")[0]
+    if not isinstance(got, dict):
+        no = path.stem.rsplit("-", 1)[-1]
+        bad = f"⚠️ 묶음 {int(no) + 1 if no.isdigit() else no} 의 결과 파일을 열지 못했습니다. GitHub Actions 화면에서 그 묶음을 확인해 주세요."
+        return bad, bad
+    return str(got.get("text", "")), str(got.get("public", ""))
+
+
 def summarize(folder: str) -> None:
     """여러 묶음의 결과를 모아 대표님께 결과 메일 한 통."""
     parts = sorted(Path(folder).glob("**/ads-summary-*.txt"))
@@ -776,14 +814,15 @@ def summarize(folder: str) -> None:
     if not parts and (skipped_all or not missing or os.environ.get("REPORT_RESULT", "") in ("", "skipped")):
         log("모을 결과가 없습니다")
         return
-    texts = [p.read_text() for p in parts]
+    pairs = [read_summary_file(p) for p in parts]
+    texts = [x for x, _ in pairs]
     if texts and not missing and all("오늘은 이미 보냄" in x for x in texts):
         log("모든 묶음이 이미 보낸 날, 결과 메일 생략 (예비 실행)")
         return
-    body = "\n\n".join(texts)
+    before = after = ""
     if missing and os.environ.get("REPORT_RESULT", "") not in ("", "skipped", "success"):
-        body = (f"⚠️ 묶음 {', '.join(missing)} 의 결과가 없습니다, 시작 전에 실패했거나 시간(3시간)을 넘겨 끊겼습니다. "
-                "GitHub Actions 화면에서 그 묶음을 확인해 주세요. 그 묶음 고객은 오늘 리포트를 못 받았을 수 있습니다.\n\n" + body)
+        before = (f"⚠️ 묶음 {', '.join(missing)} 의 결과가 없습니다, 시작 전에 실패했거나 시간(3시간)을 넘겨 끊겼습니다. "
+                  "GitHub Actions 화면에서 그 묶음을 확인해 주세요. 그 묶음 고객은 오늘 리포트를 못 받았을 수 있습니다.\n\n")
     report_to = env("REPORT_TO", required=False)
     url = os.environ.get("DASHBOARD_URL", "").strip().rstrip("/")
     token = os.environ.get("DASHBOARD_TOKEN", "").strip()
@@ -792,14 +831,15 @@ def summarize(folder: str) -> None:
             pulse = (Dashboard(url, token).call("GET", "/ads/api/configs") or {}).get("pulse")
             log(pulse_line(pulse))
             if isinstance(pulse, dict) and pulse.get("dead"):
-                body += "\n\n⚠️ 오류는 없지만 한 곳에서도 결과가 안 나온 기능: " + ", ".join(map(str, pulse["dead"]))
+                after += "\n\n⚠️ 오류는 없지만 한 곳에서도 결과가 안 나온 기능: " + ", ".join(map(str, pulse["dead"]))
             if isinstance(pulse, dict) and pulse.get("dropped"):
-                body += "\n\n⚠️ 며칠 나오던 결과가 일부 업체에서 사라진 기능: " + drop_text(pulse)
+                after += "\n\n⚠️ 며칠 나오던 결과가 일부 업체에서 사라진 기능: " + drop_text(pulse)
         except Exception as e:  # noqa: BLE001
             log(f"작동 점검 실패 ({type(e).__name__})")
     if url:
-        body += f"\n\n관리 화면: {url}/super/ads"
-    print(body)
+        after += f"\n\n관리 화면: {url}/super/ads"
+    body = before + "\n\n".join(texts) + after                         # 운영사 결과 메일
+    print(public_text(before + "\n\n".join(x for _, x in pairs) + after))
     if report_to and os.environ.get("MODE", "send") == "send":
         today = dt.datetime.now(KST).date()
         m = Mailer(env("SMTP_USER"), env("SMTP_PASS"))
@@ -957,20 +997,17 @@ BIDS_ROUNDS = 6           # 입찰가 조정을 하루에 몇 번까지 이어�
 
 
 def save_hourly(cid: str, prof: dict | None) -> None:
-    """1시간 감지에 넘길 '평소 시간대별 광고비 · 클릭'(상세 보고서 14일 합)을 파일로 (GitHub 캐시로 넘어감, 공개 로그엔 안 남음)."""
+    """1시간 감지에 넘길 '평소 시간대별 광고비 · 클릭'(상세 보고서 14일 합)을 파일로 (GitHub 캐시로 넘어가므로 잠가서, 공개 로그엔 안 남음)."""
     path = os.environ.get("HOURLY_PROFILE_FILE", "")
     if not path or not prof:
         return
-    try:
-        cur = json.loads(Path(path).read_text()) if Path(path).exists() else {}
-    except (OSError, ValueError):
-        cur = {}
+    cur = vault.read(path, "hourly")[0]
     # 이어받은 파일에서 일주일 넘은 값은 버림 (떠난 고객 · 다른 묶음으로 옮긴 고객이 쌓이지 않게)
     old = (dt.date.fromisoformat(prof["until"]) - dt.timedelta(days=7)).isoformat()
     cur = {k: v for k, v in cur.items() if isinstance(v, dict) and str(v.get("until", "")) >= old} if isinstance(cur, dict) else {}
     cur[str(cid)] = prof
     try:
-        Path(path).write_text(json.dumps(cur))
+        vault.write(path, cur, "hourly")
     except OSError:
         pass
 
@@ -981,6 +1018,7 @@ def _public_reason(s: str, n: int = 90) -> str:
     if m:
         title = m[1].strip() if re.fullmatch(r"[\x20-\x7e]+", m[1].strip()) else "(콘솔에서 확인)"
         return f"네이버 거절: {re.sub(r'[0-9]+', '#', title)[:60]}" + (f" (코드 {m[2]})" if m[2] else "")
+    s = re.sub(r"'[^']*'|\"[^\"]*\"|‘[^’]*’|“[^”]*”|「[^」]*」", "'…'", s)      # 따옴표 안은 키워드 · 문구 · 캠페인 이름
     return re.sub(r"[0-9][0-9,]*", "#", s)[:n]
 
 
@@ -1037,7 +1075,7 @@ def run_autopilot(dash, cid: str, faults: list[str] | None = None) -> str:
             if isinstance(r.get("stuck"), dict) and "stuck:" + task not in why:
                 # 홈페이지가 '며칠째 같은 이유로 빈손'이라고 알려 준 일 (조건이 이 계정에 맞지 않아 조용히 멈춘 것), 매일 점검이 이 줄을 봄
                 st = r["stuck"]
-                why["stuck:" + task] = f"⚠ 멈춤 의심 {int(st.get('days') or 0)}일째: " + re.sub(r"[0-9][0-9,]*", "#", str(st.get("reason", "")))[:80]
+                why["stuck:" + task] = f"⚠ 멈춤 의심 {int(st.get('days') or 0)}일째: " + _public_reason(str(st.get("reason", "")), 80)
             if task == "bids" and isinstance(r.get("planned"), dict) and "bids_plan" not in why:
                 # 판정 개수는 키워드 이름 · 금액이 아니라 공개 로그에 남겨도 됨 ('왜 오늘 아무것도 안 바꿨나'를 바로 보게)
                 pl = r["planned"]
@@ -1154,7 +1192,8 @@ def log_diagnostics(report: dict, shapes_logged: set) -> None:
     for d in report.get("diagnostics") or []:
         if isinstance(d, str) and d.startswith("모양 ") and d not in shapes_logged:
             shapes_logged.add(d)
-            log(d[:300])
+            # 보고서 줄 수 · 클릭 비율은 그 계정의 크기를 알려 줌, 있음 · 없음만
+            log(re.sub(r"(상세 보고서 줄|클릭 맞춤|보고서 줄) ([\d.,]+)", lambda m: f"{m[1]} {'없음' if m[2] == '0' else '있음'}", d)[:300])
     # 부가 분석이 실패하면 리포트 안에만 적히고 실행 기록에는 안 남아, 며칠씩 조용히 빠져도 몰랐음.
     # 무엇이 · 어떤 오류로 실패했는지만 (업체 · 숫자는 가림)
     fails = sorted({re.sub(r"[0-9][0-9,]*", "#", d)[:80] for d in report.get("diagnostics") or []
@@ -1228,4 +1267,6 @@ if __name__ == "__main__":
         raise
     except Exception as e:
         notify_crash(e)
-        raise
+        if not os.environ.get("GITHUB_ACTIONS"):
+            raise
+        sys.exit(vault.public_trace(e))      # 공개 기록: 오류 문구에 응답 본문이 섞일 수 있어 종류와 위치만 (실패로 끝나는 것은 같음)

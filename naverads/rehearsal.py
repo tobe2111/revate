@@ -22,7 +22,8 @@ from analyze import Settings, exposure_profile, spend_profile, public_text  # no
 from demand import check_line, demand_for  # noqa: E402
 from collect import add_baseline, build_report, code_faults, start_bids, weekly_past  # noqa: E402
 from naver_api import NaverAds  # noqa: E402
-from run import KST, Dashboard, is_managed, pulse_line  # noqa: E402
+from run import KST, Dashboard, _public_reason, is_managed, pulse_line  # noqa: E402
+from vault import public_trace  # noqa: E402
 
 EXTRA = int(os.environ.get("REHEARSAL_EXTRA", "2"))        # 자동 운영 고객 말고 더 돌려 볼 AI 관리 고객 수
 CLIENT_S = 10 * 60
@@ -41,6 +42,12 @@ def reg_read(profile) -> str:
     m = re.match(r"광고 (\d+)개 · 등록일 읽음 (\d+)개", str(profile or ""))
     n, got = (int(m[1]), int(m[2])) if m else (0, 0)
     return "" if not n else "모두" if got == n else "일부" if got else "없음"
+
+
+def told(x: dict, *keys: str) -> str:
+    """홈페이지가 돌려준 이유 글: 문구 · 키워드 · 숫자를 가리고 이어 붙임 (공개 기록)."""
+    got = [y for k in keys for y in (x.get(k) if isinstance(x.get(k), list) else [x.get(k)]) if y]
+    return " / ".join(_public_reason(str(y)) for y in got)
 
 
 def main() -> int:
@@ -111,12 +118,12 @@ def main() -> int:
             line += f" · 자동 운영이 쉴 일 {', '.join(blocked) if blocked else '없음'}"
             c = g.get("copy") or {}
             if c:
-                line += (f" | 새 문구 예행연습(보내지 않음): {c.get('ok')}/{c.get('checked')}개 만들 수 있음 · {c.get('shape') or ''}"
-                         f" {' / '.join(c.get('why') or [])} {c.get('error') or ''}").rstrip()
+                line += (f" | 새 문구 예행연습(보내지 않음): {c.get('ok')}/{c.get('checked')}개 만들 수 있음 · {told(c, 'shape')}"
+                         f" {told(c, 'why', 'error')}").rstrip()
             p = g.get("promo") or {}
             if p:
-                line += (f" | 홍보문구 예행연습(보내지 않음): {p.get('ok')}/{p.get('checked')}개 만들 수 있음 · {p.get('shape') or ''}"
-                         f" {' / '.join(p.get('why') or [])} {p.get('error') or ''}").rstrip()
+                line += (f" | 홍보문구 예행연습(보내지 않음): {p.get('ok')}/{p.get('checked')}개 만들 수 있음 · {told(p, 'shape')}"
+                         f" {told(p, 'why', 'error')}").rstrip()
             if g.get("added"):
                 line += " | 자동 등록한 것의 네이버 상태: " + " · ".join(f"{k} " + ", ".join(f"{s} {n}개" for s, n in v.items()) for k, v in g["added"].items())
             pk = rep.get("positiveKeywords") or []
@@ -130,7 +137,7 @@ def main() -> int:
             if x:
                 line += (f" | 오늘 아침 리포트로 새 키워드 등록을 돌리면: 후보 {x.get('candidates')}개 중 {x.get('fits')}개 등록"
                          f" (빈자리 {x.get('room')} · 시험 중 {x.get('live')}{' · 켠 직후' if x.get('warm') else ''})"
-                         f" {x.get('stop') or ''} {x.get('why') or ''} {x.get('error') or ''}").rstrip()
+                         f" {told(x, 'stop', 'why', 'error')}").rstrip()
             if g.get("contractBreak"):
                 problems.append(f"{tag}: 엔진과 홈페이지 조건이 어긋나 자동 운영이 멈춤 (판단 기준 {rep.get('mode')})")
         try:
@@ -155,4 +162,9 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    try:
+        sys.exit(main())
+    except Exception as e:  # noqa: BLE001
+        if not os.environ.get("GITHUB_ACTIONS"):
+            raise
+        sys.exit(public_trace(e))      # 공개 기록에는 오류 종류와 위치만

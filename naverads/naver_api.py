@@ -53,10 +53,10 @@ def _keystream(key: bytes, nonce: bytes, n: int) -> bytes:
     return bytes(out[:n])
 
 
-def seal(data: bytes, secret: str) -> bytes:
-    """HMAC-SHA256 카운터 방식 암호화 + 위조 확인 꼬리표 (표준 라이브러리만)."""
+def seal(data: bytes, secret: str, label: str = "report-store") -> bytes:
+    """HMAC-SHA256 카운터 방식 암호화 + 위조 확인 꼬리표 (표준 라이브러리만). label: 파일 종류마다 열쇠를 따로 만듦."""
     import os
-    k = hashlib.sha256(("naverads-report-store|" + secret).encode()).digest()
+    k = hashlib.sha256((f"naverads-{label}|" + secret).encode()).digest()
     enc_k, mac_k = k[:16] + b"enc", k[16:] + b"mac"
     nonce = os.urandom(16)
     body = bytes(a ^ b for a, b in zip(data, _keystream(enc_k, nonce, len(data))))
@@ -64,10 +64,10 @@ def seal(data: bytes, secret: str) -> bytes:
     return b"NRS1" + nonce + tag + body
 
 
-def unseal(blob: bytes, secret: str) -> bytes | None:
+def unseal(blob: bytes, secret: str, label: str = "report-store") -> bytes | None:
     if not blob.startswith(b"NRS1") or len(blob) < 52:
         return None
-    k = hashlib.sha256(("naverads-report-store|" + secret).encode()).digest()
+    k = hashlib.sha256((f"naverads-{label}|" + secret).encode()).digest()
     enc_k, mac_k = k[:16] + b"enc", k[16:] + b"mac"
     nonce, tag, body = blob[4:20], blob[20:52], blob[52:]
     if not hmac.compare_digest(tag, hmac.new(mac_k, nonce + body, hashlib.sha256).digest()):

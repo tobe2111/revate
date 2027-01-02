@@ -28,6 +28,7 @@ from calendar_kr import day_off                              # noqa: E402
 from mailer import Mailer, message, stop_url                 # noqa: E402
 from naver_api import NaverAds, NaverAdsError, to_num         # noqa: E402
 from run import KST, Dashboard, env, is_managed, log         # noqa: E402
+import vault                                                 # noqa: E402
 from accounts import dashboard_accounts, load_accounts, nothing_enabled       # noqa: E402
 
 
@@ -41,6 +42,7 @@ def _base(dash) -> str:
 SPIKE_RATIO, SPIKE_MIN = 2.0, 20_000
 STOP_MIN_CLICKS = 20
 STATS_DELAY_HOURS = 1        # 네이버 성과가 쌓이는 데 걸리는 시간, 이만큼 전까지만 '평소 클릭'과 비교
+HOLD_CLIENTS = "hold:clients"      # 오늘 기록에 이 표시가 있으면 고객에게는 보내지 않음
 MIN_HOURS_READ = 3           # 시간대를 이만큼은 읽어야 '평소 이 시간'을 믿음 (insights 의 시간대 규칙과 같음)
 
 
@@ -75,7 +77,7 @@ def load_profiles(pattern: str = "hourly-profile-*.json") -> dict[str, dict]:
     out: dict[str, dict] = {}
     for path in glob.glob(pattern):
         try:
-            for cid, v in json.loads(Path(path).read_text()).items():      # 묶음을 옮긴 고객은 두 파일에 있을 수 있음, 더 새것으로
+            for cid, v in (vault.read(path, "hourly")[0] or {}).items():      # 묶음을 옮긴 고객은 두 파일에 있을 수 있음, 더 새것으로
                 if cid not in out or str(v.get("until", "")) >= str(out[cid].get("until", "")):
                     out[cid] = v
         except (OSError, ValueError, AttributeError):
@@ -240,12 +242,15 @@ def alert_site_down(note: str, now) -> None:
 def main() -> None:
     now = dt.datetime.now(KST)
     state_path = Path(os.environ.get("WATCH_STATE", ".watch-state.json"))
-    try:
-        state = json.loads(state_path.read_text())
-    except (OSError, ValueError):
-        state = {}
+    state, how = vault.read(state_path, "watch")
     today = now.date().isoformat()
-    sent_today = set(state.get(today, []))
+    sent_today = set(state.get(today, [])) if isinstance(state, dict) else set()
+    if how == "plain":
+        vault.write(state_path, state, "watch")
+    elif how == "bad":
+        # 오늘 누구에게 보냈는지 알 수 없음(연동 키를 오늘 바꾼 날 등): 고객에게 같은 메일이 두 번 가지 않게 오늘은 운영사에게만
+        sent_today.add(HOLD_CLIENTS)
+        log("오늘 보낸 알림 기록을 열지 못함, 오늘은 고객 메일 없이 운영사에게만 알림")
 
     dash = Dashboard(env("DASHBOARD_URL"), env("DASHBOARD_TOKEN"))
     web, note = dashboard_accounts()
@@ -257,7 +262,7 @@ def main() -> None:
         if "site_down" not in sent_today:
             alert_site_down(note, now)
             sent_today.add("site_down")
-            state_path.write_text(json.dumps({today: sorted(sent_today)}))
+            vault.write(state_path, {today: sorted(sent_today)}, "watch")
         sys.exit("홈페이지가 오류를 내고 있어 이번 점검은 건너뜀 (운영사에게 알림)")
     if nothing_enabled(os.environ, web, note):
         log("AI 관리가 켜진 광고 계정이 없어 점검할 곳이 없습니다")
@@ -305,7 +310,7 @@ def main() -> None:
     mail_failed = send_alerts(found, sent_today, dash, now) if found else False
 
     state = {today: sorted(sent_today)}          # 오늘 것만 보관
-    state_path.write_text(json.dumps(state))
+    vault.write(state_path, state, "watch")
 
     problems = []
     if mail_failed:
@@ -359,7 +364,7 @@ def send_alerts(found: list[tuple[str, dict, dict]], sent_today: set, dash, now)
             continue
         key = f"{cid}:{a['type']}"
         emails = [e.strip() for e in str(c.get("email", "")).replace(";", ",").split(",") if e.strip()]
-        if a["level"] == "높음" and emails and c.get("enabled") and f"{key}:client" not in sent_today:
+        if a["level"] == "높음" and emails and c.get("enabled") and not {f"{key}:client", HOLD_CLIENTS} & sent_today:
             text = f"{a['title']}\n\n{a['detail']}\n\n대시보드: <{_base(dash)}/ads/r/{c.get('token', '')}>"
             try:                                  # 고객 메일은 '리포트 · 메일 발송'을 켠 고객에게만, 하루 한 번
                 mailer.send(message(", ".join(emails), f"[광고 확인 필요] {c.get('name', '')} 님 · {a['title']}",
@@ -377,4 +382,9 @@ def send_alerts(found: list[tuple[str, dict, dict]], sent_today: set, dash, now)
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except Exception as e:  # noqa: BLE001
+        if not os.environ.get("GITHUB_ACTIONS"):
+            raise
+        sys.exit(vault.public_trace(e))      # 공개 기록에는 오류 종류와 위치만
