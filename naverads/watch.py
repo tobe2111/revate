@@ -91,7 +91,8 @@ def check_client(api: NaverAds, cid: str, now: dt.datetime, profile: dict | None
     if live is not None and biz is not None:
         live["biz"] = round(to_num(biz))
     # 고객이 직접 멈춘 캠페인(PAUSED · userLock)은 빼고 봄, 예전엔 일부러 멈춘 고객에게 '클릭 0' 긴급 메일이 매일 감
-    camps = [c["nccCampaignId"] for c in api.campaigns(cid)
+    every = [c for c in api.campaigns(cid) if str(c.get("status", "")).upper() != "DELETED"]
+    camps = [c["nccCampaignId"] for c in every
              if str(c.get("status", "")).upper() not in ("DELETED", "PAUSED") and not c.get("userLock")]
     if not camps:
         if live is not None:
@@ -133,6 +134,8 @@ def check_client(api: NaverAds, cid: str, now: dt.datetime, profile: dict | None
     if by_hour and avg_cost > 0 and cost >= SPIKE_MIN and cost >= avg_cost * SPIKE_RATIO:
         out.append({"type": "spike", "level": "높음", "title": f"오늘 {hour}시까지 광고비가 평소의 {cost / avg_cost:.1f}배",
                     "detail": f"오늘 지금까지 {won(cost)} (평소 이 시간까지 {won(avg_cost)}). 입찰가·예산 변경을 확인하세요."})
+    elif not by_hour and cost >= SPIKE_MIN:
+        out += no_usual_alert(api, cid, [c["nccCampaignId"] for c in every], today, hour, cost)
     # 노출 시간을 바꾼 지 사흘이 안 되면 '꺼 둔 시간'으로 아직 못 알아봄: 알림은 그대로 두고(진짜 멈춤일 수 있음) 어제도 이때까지 안 나갔다고 알려 줌
     start = (profile or {}).get("lastStart")
     late = isinstance(start, int) and start >= max(1, hour - STATS_DELAY_HOURS) and str((profile or {}).get("until", "")) == week_until
@@ -147,6 +150,25 @@ def check_client(api: NaverAds, cid: str, now: dt.datetime, profile: dict | None
         out.append({"type": "balance", "level": "높음", "title": f"비즈머니 {won(biz)}, 오늘 안에 바닥날 수 있음",
                     "detail": f"평소 하루 광고비 {won(full_day)}의 절반도 안 남았습니다. 바로 충전이 필요합니다."})
     return out
+
+
+def no_usual_alert(api: NaverAds, cid: str, camps: list[str], today: dt.date, hour: int, cost: float) -> list[dict]:
+    """'평소 이 시간' 값이 없는 계정(2주 넘게 쉬던 곳 · 아침 값이 안 넘어온 날)에서 오늘 돈이 나갈 때.
+    예전엔 견줄 값이 없다고 그냥 넘어가, 쉬던 광고가 모르는 사이에 켜져도 아무 알림이 없었음 (2027-01-02).
+    2주 동안 0원이었으면 '다시 나감'(운영사만), 아니면 나간 날의 하루 전체와 견줌: 아직 하루가 안 끝났으니 시간대 비교보다 느슨해 거짓 경보가 적음."""
+    def spent(a: int, b: int) -> float:
+        since, until = ((today - dt.timedelta(days=n)).isoformat() for n in (a, b))
+        return sum(to_num(v.get("salesAmt")) for v in api.stats(cid, camps, since, until).values())
+
+    if spent(14, 1) <= 0:
+        return [{"type": "restart", "level": "주의", "title": f"쉬던 광고가 다시 나가고 있습니다 (오늘 {hour}시까지 {won(cost)})",
+                 "detail": "지난 2주 동안 광고비가 0원이던 계정입니다. 일부러 다시 켠 것이면 그대로 두시면 됩니다. 아니라면 켜져 있는 캠페인을 확인해 주세요."}]
+    ran = [c for c in (spent(n, n) for n in range(1, 8)) if c > 0]
+    usual = sum(ran) / len(ran) if ran else 0
+    if len(ran) < 2 or cost < usual * SPIKE_RATIO:      # 하루치만 보고 '평소'라고 하지 않음
+        return []
+    return [{"type": "spike", "level": "높음", "title": f"오늘 {hour}시까지 광고비가 평소 하루치의 {cost / usual:.1f}배",
+             "detail": f"오늘 지금까지 {won(cost)} (지난주 광고가 나간 날 하루 평균 {won(usual)}). 입찰가·예산 변경을 확인하세요."}]
 
 
 def unless_resting(conf: dict, live: dict, alerts: list[dict]) -> list[dict]:
@@ -304,7 +326,7 @@ def main() -> None:
     kinds: dict[str, int] = {}
     for _, _, a in found:
         kinds[a.get("type", "기타")] = kinds.get(a.get("type", "기타"), 0) + 1
-    KIND = {"spike": "급증", "stopped": "클릭 0", "balance": "잔액", "runaway": "돈 새는 키워드", "rest_off": "쉬기 전날", "rest_leak": "쉬는데 나감", "rest_on": "다시 켤 때", "rest_late": "아직 안 켬"}
+    KIND = {"spike": "급증", "restart": "쉬다가 다시 나감", "stopped": "클릭 0", "balance": "잔액", "runaway": "돈 새는 키워드", "rest_off": "쉬기 전날", "rest_leak": "쉬는데 나감", "rest_on": "다시 켤 때", "rest_late": "아직 안 켬"}
     log(f"새 알림 {len(found)}건" + (" (" + " · ".join(f"{KIND.get(k, k)} {n}" for k, n in sorted(kinds.items())) + ")" if kinds else ""))
 
     mail_failed = send_alerts(found, sent_today, dash, now) if found else False
