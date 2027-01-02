@@ -327,7 +327,8 @@ def add_effects(api, dash, acct: str, rep: dict, args, today: dt.date | None = N
         return
     tr = rep.get("tracking") or {}
     blind = list(tr.get("gaps") or []) + ([{"since": tr["since"], "until": "9999"}] if tr.get("suspect") else [])
-    eff, sm = effects.measure(api, acts, settings(args), rep.get("mode") == "profit", today or dt.date.today(), basis=args.basis, blind=blind)
+    eff, sm = effects.measure(api, acts, settings(args), rep.get("mode") == "profit", today or dt.date.today(), basis=args.basis, blind=blind,
+                              per_lead=float((rep.get("leads") or {}).get("perLead") or 0))
     if eff:
         rep["effects"], rep["effectsSummary"] = eff, sm
         summary(f"📏 적용 효과: {sm['measured']}건 중 좋아짐 {sm['better']} · 나빠짐 {sm['worse']}")
