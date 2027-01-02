@@ -52,6 +52,11 @@ def _act(kind, level, item, why, **kw) -> dict:
             "before": None, "after": None, "skip": None, **kw}
 
 
+def _roas(a: dict) -> float:
+    """판단에 쓴 실제 ROAS: 꺼진 · 끌 소재를 뺀 값(runRoas)이 있으면 그 값."""
+    return a.get("runRoas") or a.get("realRoas", 0)
+
+
 def build_plan(rep: dict, live: dict, *, currency: str = "KRW", min_budget: int = 0,
                step: float = STEP_MAX, max_changes: int = MAX_CHANGES, now: dt.datetime | None = None,
                cooldown_days: int = COOLDOWN_DAYS) -> list[dict]:
@@ -69,8 +74,8 @@ def build_plan(rep: dict, live: dict, *, currency: str = "KRW", min_budget: int 
         elif v in ("증액", "감액"):
             sign = 1 if v == "증액" else -1
             acts.append(_act("budget", "adset", a, f"하루 예산 {'+' if sign > 0 else '-'}{round(step * 100)}% "
-                                                   f"(실제 ROAS {round(a.get('realRoas', 0) * 100)}%)",
-                             sign=sign, roas=a.get("realRoas", 0)))
+                                                   f"(실제 ROAS {round(_roas(a) * 100)}%)",
+                             sign=sign, roas=_roas(a)))
     for a in rep.get("ads", []):
         if a.get("verdict") == "중단 검토" and a.get("adgroupId") not in paused_sets:
             acts.append(_act("pause", "ad", a, "이 소재가 계속 손해라 끔 (같은 세트의 다른 소재는 그대로)"))
@@ -89,8 +94,8 @@ def build_plan(rep: dict, live: dict, *, currency: str = "KRW", min_budget: int 
         if v in ("증액", "감액", "중단 검토") and camp_budget(c["id"]):
             sign = 1 if v == "증액" else -1
             acts.append(_act("budget", "campaign", c, f"캠페인 하루 예산 {'+' if sign > 0 else '-'}{round(step * 100)}% "
-                                                      f"(실제 ROAS {round(c.get('realRoas', 0) * 100)}%)",
-                             sign=sign, roas=c.get("realRoas", 0)))
+                                                      f"(실제 ROAS {round(_roas(c) * 100)}%)",
+                             sign=sign, roas=_roas(c)))
 
     for x in acts:
         obj = live.get(x["id"])

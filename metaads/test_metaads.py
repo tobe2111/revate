@@ -848,6 +848,43 @@ class StopProofTest(unittest.TestCase):
         self.assertEqual(self.new_set(40000, 0, organic=30)[0], "중단 검토")
 
 
+class MixedSetTest(unittest.TestCase):
+    """좋은 소재와 나쁜 소재가 한 세트에 섞인 경우 (구매 1건 5만 원 · 마진 40% → 본전 2만 원)."""
+
+    def rep(self, bad_until=28, good_conv=3, bad_conv=0, bad_spend=60000, **kw):
+        rows = []
+        for d in range(1, 29):
+            day = f"2026-11-{d:02d}"
+            rows.append(_row(ad="1", date=day, spend=30000, clk=60, conv=good_conv))
+            if d <= bad_until:
+                rows.append(_row(ad="2", date=day, spend=bad_spend, clk=120, conv=bad_conv))
+        return analyze(rows, [], [], Settings(margin=40, **kw), until="2026-11-28")
+
+    def test_bad_ad_does_not_stop_the_set(self):
+        r = self.rep()
+        self.assertEqual({a["id"]: a["verdict"] for a in r["ads"]}, {"1": "증액", "2": "중단 검토"})
+        self.assertEqual((r["adsets"][0]["verdict"], r["campaigns"][0]["verdict"]), ("유지", "유지"))      # 통째로 끄지도, 끄면서 늘리지도 않음
+        self.assertEqual(r["adsets"][0]["cost"], 28 * 90000)        # 화면 숫자는 전체 그대로
+        live = {i: {"id": i, "name": i, "status": "ACTIVE", "effective_status": "ACTIVE", "daily_budget": "90000" if i == "s1" else None} for i in ("s1", "1", "2", "c1")}
+        plan = applier.build_plan(r, live)
+        self.assertEqual([(x["level"], x["kind"], x["id"]) for x in plan if not x["skip"]], [("ad", "pause", "2")])
+
+    def test_ad_already_off(self):
+        r = self.rep(bad_until=20)
+        self.assertEqual(r["adsets"][0]["verdict"], "증액")
+        self.assertIn("꺼진 소재는 빼고", r["adsets"][0]["note"])
+        self.assertAlmostEqual(r["adsets"][0]["runRoas"], 5.0)
+        self.assertEqual(self.rep(bad_until=26)["adsets"][0]["verdict"], "유지")      # 어제까지 나간 소재는 아직 켜진 것으로 봄
+
+    def test_all_bad_stops_the_set(self):
+        r = self.rep(good_conv=0, bad_conv=1)
+        self.assertEqual(r["adsets"][0]["verdict"], "중단 검토")
+
+    def test_margin_unknown_keeps_old_way(self):
+        r = self.rep(margin_confirmed=False)
+        self.assertNotIn("증액", [a["verdict"] for a in r["adsets"]])
+
+
 class RestDayTest(unittest.TestCase):
     """늘 쉬는 요일 · 주말에 쉬는 가게의 공휴일은 멈춤이 아니고, 연휴 뒤 다시 켜진 날은 급증이 아님."""
     def types(self, clicks):
