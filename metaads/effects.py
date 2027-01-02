@@ -7,6 +7,8 @@ N = 바꾼 뒤 지난 날수(최대 14일). 7일이 안 됐으면 아직 재지 
 - 구매가 안 잡히는 계정: 예산은 클릭 1번당 광고비 변화, 끄기는 아낀 광고비로 판정
 - 상담 신청 광고는 신청 1건 가치(per_lead)를 매출로 쳐서 똑같이 판정 (예전엔 신청을 세지 않아 늘리면 늘 '나빠짐'이었음)
 - 계정 광고가 3일 넘게 통째로 멈춘 날은 빼고, 광고가 나간 날끼리 견줌 (naverads/idle_days.py)
+- 차이가 우연히 날 수 있는 만큼이면 luck 표시: 화면 · 메일은 단정하지 않음. 판정은 그대로 둠.
+  (자동 운영이 늘린 예산을 되돌리는 것까지 미루면, 더 써도 안 팔리는 계정이 크게 손해였음)
 경쟁 · 계절 · 다른 변경이 섞일 수 있어 참고용입니다.
 """
 from __future__ import annotations
@@ -26,6 +28,7 @@ MAX_ACTIONS = 30
 SAME_PCT = 0.05          # 이익 변화가 바꾸기 전 광고비의 5% 안이면 '비슷'
 SAME_MIN = 5_000         # 또는 5천원 안이면 '비슷'
 LEAD_OBJECTIVES = {"OUTCOME_LEADS", "LEAD_GENERATION"}      # analyze_meta 와 같음
+LUCK_Z = 1.28            # 달라진 것이 없어도 우연히 이만큼 차이 날 확률이 한쪽으로 10%
 CPC_PCT = 0.10           # 클릭당 광고비가 10% 넘게 오르내려야 판정
 
 
@@ -49,6 +52,15 @@ def windows(done_at: str, today: dt.date) -> tuple[str, str, str, str, int] | No
 def _profit(w: dict, s) -> float:
     m = s.margin / 100
     return w["sales"] * (1 - s.organic / 100) * (1 - getattr(s, "refund", 0) / 100) * m - w["cost"] * (1.1 if s.vat else 1)
+
+
+def lucky(gain: float, before: dict, after: dict, s) -> bool:
+    """예산을 바꾼 앞뒤 차이가 우연히 날 수 있는 만큼인지. 결과 n건은 우연만으로도 √n 만큼 오르내림."""
+    n = before.get("conv", 0) + after.get("conv", 0)
+    if n <= 0:
+        return False
+    each = (before["sales"] + after["sales"]) / n * (1 - s.organic / 100) * (1 - getattr(s, "refund", 0) / 100) * s.margin / 100
+    return abs(gain) < LUCK_Z * each * n ** 0.5
 
 
 def judge(kind: str, before: dict, after: dict, s, profit_mode: bool) -> tuple[float, str]:
@@ -105,12 +117,13 @@ def measure(api, actions: list[dict], s, profit_mode: bool, today: dt.date, basi
             if per_lead <= 0:       # 신청 1건 가치를 모르면 이익을 말할 수 없음
                 continue
             for x in (before, after):
-                x["sales"] = x.get("leads", 0) * per_lead
+                x["sales"], x["conv"] = x.get("leads", 0) * per_lead, x.get("leads", 0)
         gain, verdict = judge(a.get("kind", ""), before, after, s, profit_mode)
+        luck = profit_mode and a.get("kind") == "budget" and verdict in ("좋아짐", "나빠짐") and lucky(gain, before, after, s)
         out.append({"actionId": a.get("id"), "kind": a.get("kind"), "level": a.get("level"), "name": a.get("name", ""),
                     "from": a.get("before"), "to": a.get("after"), "doneAt": a.get("doneAt"), "days": sh[1], **({"halted": sh[2]} if sh[2] else {}),
                     "before": {k: round(v) for k, v in before.items() if k != "objective"}, "after": {k: round(v) for k, v in after.items() if k != "objective"},
-                    "gain": gain, "verdict": verdict, **({"lead": True} if lead else {})})
+                    "gain": gain, "verdict": verdict, **({"lead": True} if lead else {}), **({"luck": True} if luck else {})})
     summary = {"measured": len(out), "better": sum(1 for e in out if e["verdict"] == "좋아짐"),
                "worse": sum(1 for e in out if e["verdict"] == "나빠짐"), "profitGain": sum(e["gain"] for e in out)}
     return out, summary

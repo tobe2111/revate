@@ -1440,6 +1440,26 @@ class EffectsTest(unittest.TestCase):
         api = Api(); api.obj = "OUTCOME_SALES"      # noqa: E702
         self.assertTrue(go(api)[0]["lead"], "목적이 달라도 신청만 들어오면 신청 광고")
         self.assertEqual(go(Api(), 0), [], "신청 1건 가치를 모르면 말하지 않음")
+        # 20 → 26건은 우연히도 나는 차이, 200 → 260건은 아님. 판정은 그대로 두고 표시만
+        self.assertTrue(go(Api())[0]["luck"])
+        api = Api(); api.n = (200, 260)      # noqa: E702
+        self.assertEqual((go(api)[0]["verdict"], "luck" in go(api)[0]), ("좋아짐", False))
+
+    def test_luck_on_purchases(self):
+        import effects
+        s = Settings(margin=40, vat=False)
+        w = lambda n, cost: {"cost": cost, "sales": n * 50000, "conv": n, "clk": 300}      # noqa: E731
+        act = lambda kind: [{"id": 1, "objId": "5", "kind": kind, "doneAt": "2026-03-15T00:00:00Z"}]      # noqa: E731
+
+        class Api:
+            def __init__(self, b, a): self.r = (b, a)      # noqa: E704
+            def object_window(self, _o, since, *a, **k): return dict(self.r[since > "2026-03-15"], leads=0, objective="OUTCOME_SALES")      # noqa: E704
+        go = lambda b, a, kind="budget", prof=True: effects.measure(Api(b, a), act(kind), s, prof, dt.date(2026, 3, 30))[0][0]      # noqa: E731
+        self.assertTrue(go(w(30, 300000), w(26, 330000))["luck"])
+        self.assertNotIn("luck", go(w(60, 300000), w(20, 330000)))
+        self.assertNotIn("luck", go(w(5, 300000), w(0, 0), "pause"), "끈 것은 안 쓴 돈이라 그대로")
+        self.assertNotIn("luck", go(w(30, 300000), w(30, 300000)), "비슷은 그대로")
+        self.assertNotIn("luck", go(w(30, 300000), w(26, 390000), prof=False))
 
     def test_object_window_reads_leads(self):
         import meta_api
