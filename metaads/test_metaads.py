@@ -807,6 +807,22 @@ class BetterResultsTest(unittest.TestCase):
             self.assertIsNone(run.restart_plan(api, "1", {}, {}, _parse(["sync"])))
 
 
+class RaiseProofTest(unittest.TestCase):
+    """구매 몇 건이 우연히 몰린 것만으로 예산을 늘리지 않음. 같은 효율이라도 건수가 쌓이면 늘림."""
+
+    def verdicts(self, n, **kw):
+        # 구매 1건에 광고비 1만 원 · 매출 5만 원 · 마진 40% → 손익분기의 2배
+        rep = analyze([_row(spend=n * 10000, clk=n * 20, conv=n)], [], [], Settings(margin=40, **kw))
+        return rep["adsets"][0]["verdict"], rep["campaigns"][0]["verdict"], rep["ads"][0]["verdict"]
+
+    def test_few_sales_wait(self):
+        self.assertEqual(self.verdicts(5), ("유지", "유지", "증액"))      # 소재의 '증액'은 비슷한 소재를 더 만들라는 뜻이라 그대로
+        self.assertEqual(self.verdicts(20), ("증액", "증액", "증액"))
+
+    def test_growth_goal_keeps(self):
+        self.assertEqual(self.verdicts(5, goal="growth")[0], "증액")
+
+
 class RestDayTest(unittest.TestCase):
     """늘 쉬는 요일 · 주말에 쉬는 가게의 공휴일은 멈춤이 아니고, 연휴 뒤 다시 켜진 날은 급증이 아님."""
     def types(self, clicks):
@@ -890,7 +906,9 @@ class TrackingGap(unittest.TestCase):
         self.assertEqual(base["tracking"]["gaps"], [])
         self.assertEqual(rep["tracking"]["gaps"], [{"since": "2026-03-12", "until": "2026-03-21", "days": 10, "lead": False}])
         self.assertFalse(rep["tracking"]["suspect"])
-        self.assertEqual([a["verdict"] for a in rep["adsets"]], [a["verdict"] for a in base["adsets"]])
+        # 빠진 날만큼 구매 기록이 적어 '늘리기'는 미룰 수 있어도(raise_proof), 줄이라고 하지는 않음
+        self.assertEqual({a["verdict"] for a in base["adsets"]}, {"증액"})
+        self.assertEqual({a["verdict"] for a in rep["adsets"]}, {"유지"})
         old = analyze(self.rows(gap=range(10, 20)), [], [], Settings(margin=40), until=self.UNTIL.isoformat(), find_gaps=False)
         self.assertTrue([a for a in old["adsets"] if a["verdict"] in ("감액", "중단 검토")], "빼지 않으면 손해로 보임")
         self.assertEqual(rep["totals"]["cost"], base["totals"]["cost"], "실제로 쓴 돈은 그대로")
