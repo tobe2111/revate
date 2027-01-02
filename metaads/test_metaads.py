@@ -911,6 +911,11 @@ class RecentDropTest(unittest.TestCase):
         self.assertNotIn("최근 10일", " ".join(x["note"] for x in r.values()))       # 비수기일 수 있어 전체 기간으로만 판단
         self.assertNotIn("중단 검토", [x["verdict"] for x in r.values()])
 
+    def test_others_dropped_by_a_third(self):
+        # 평소 6건이던 다른 광고가 4건: 평소에 최근 10일을 섞으면 '그대로'로 보여 비수기에 광고를 끄게 됨
+        self.assertNotIn("최근 10일", " ".join(x["note"] for x in self.rep(1, other_now=4).values()))
+        self.assertEqual(self.rep(1, other_now=5)["s1"]["verdict"], "중단 검토")
+
     def test_mild_or_steady(self):
         self.assertEqual(self.rep(2)["s1"]["verdict"], "감액")
         self.assertEqual(self.rep(4)["s1"]["verdict"], "증액")        # 덜 팔려도 아직 이익

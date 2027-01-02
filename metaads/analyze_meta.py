@@ -311,7 +311,7 @@ def recent_drop(items: list[Item], rows_of, ads: list[Item], daily: list[dict], 
             continue
         ids = {r["ad_id"] for r in mine}
         rest = [r for r in daily if r["ad_id"] not in ids and lead_of.get(r["ad_id"]) == lead]
-        n_all, c_all = total(rest, lead)
+        n_all, c_all = total([r for r in rest if r["date"] < since], lead)      # 평소 = 최근을 뺀 앞 기간 (섞으면 다 같이 떨어진 것이 가려짐)
         n_new, c_new = total([r for r in rest if r["date"] >= since], lead)
         usual = n_all / c_all * c_new if c_all else 0
         if usual < 5 or n_new < usual * DROP_OTHERS:      # 다 같이 떨어졌거나 견줄 광고가 없으면 전체 기간으로만 판단
