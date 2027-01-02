@@ -838,7 +838,7 @@ def _extras(api, cid, s, result, daily, camp_name, group_names, product_items, t
                                        f"검색수를 확인한 것만 골랐습니다. 예) {', '.join(k['term'] + f'(월 {k['monthly']:,}회)' for k in ai_kw[:3])}"})
     if out.get("positiveKeywords"):
         soft("새 키워드 시작 입찰가", lambda: start_bids(api, cid, out["positiveKeywords"]))
-    # 시험 키워드는 확장 운영 업체에만 있으므로 그 업체만 조회 (판정에는 안 쓰는 값)
+    # 시험 키워드는 확장 운영 업체에만 있으므로 그 업체만 조회
     p3_stat: dict = {}
     p3 = soft("3위 예상 입찰가", lambda: pos3_bids(api, cid, result["items"], p3_stat)) if use_ai and creative_ai else None
     if p3_stat:
@@ -906,6 +906,8 @@ def _extras(api, cid, s, result, daily, camp_name, group_names, product_items, t
     elif result["mode"] == "efficiency":
         from optimize import efficiency_bids
         soft("가성비 입찰가", lambda: efficiency_bids(api, cid, result["items"], s, diagnostics))
+        if p3:
+            p3_stat["eased"] = soft("비싼 자리 낮추기", lambda: ease_top(result["items"], p3, s)) or 0
     # 순위별 예상표: '1위가 좋은가'를 전환 · 클릭률로 답함 (입찰가는 바꾸지 않음)
     from optimize import rank_table
     rt = soft("순위별 예상표", lambda: rank_table(api, cid, result["items"], s, diagnostics, has_conv=result["mode"] != "efficiency"))
@@ -1461,7 +1463,7 @@ def brand_keyword(api, cid: str, items: list[Item], brand: str) -> dict | None:
 
 def pos3_bids(api, cid: str, items: list[Item], stat: dict | None = None) -> dict[str, int]:
     """1~2위에 있는데 아직 전환이 없는 키워드의 3위 예상 입찰가 {키워드 번호: 원}, 광고비 큰 50개까지.
-    홈페이지가 '시험 중인 새 키워드'가 비싼 자리에 있을 때만 이 값 쪽으로 낮춤 (판정에는 쓰지 않음)."""
+    홈페이지가 비싼 자리의 '시험 중인 새 키워드'를 이 값 쪽으로 낮추고, 밑지는 계정의 기존 키워드는 ease_top 이 씀."""
     top = sorted((i for i in items if i.level == "keyword" and i.bid > 0 and i.cost > 0 and 0 < i.rank <= 2 and not i.conv and not i.sales),
                  key=lambda i: -i.cost)[:50]
     got = api.position_bids(cid, {i.id: NEW_KW_POSITION for i in top}) if top else {}
@@ -1469,6 +1471,32 @@ def pos3_bids(api, cid: str, items: list[Item], stat: dict | None = None) -> dic
     if stat is not None:      # 개수만: 네이버가 답을 안 준 것인지, 답은 왔는데 지금보다 비싼 것인지 가르려고
         stat.update(asked=len(top), got=sum(1 for i in top if got.get(i.id, 0) > 0), cheaper=len(out))
     return out
+
+
+EASE_CLICKS, EASE_STEP = 5, 0.15      # 클릭이 이만큼 있고 · 한 주에 이만큼까지만
+
+
+def ease_top(items: list[Item], pos3: dict[str, int], s: Settings) -> int:
+    """매출이 광고비보다 적은 계정(효율 기준)에서, 비싼 1~2위에 있는데 전환이 없는 '판단 보류' 키워드를 3위 쪽으로 조금 낮춤.
+    잘 되는 계정에 쓰면 오히려 나빠지는 곳이 있어 계정 전체가 밑질 때만 함 (SIMULATION.md 2027-01-02). 바꾼 개수를 돌려줌."""
+    kw = [i for i in items if i.level == "keyword"]
+    cost, sales = sum(i.cost for i in kw), sum(i.sales for i in kw)
+    if not 0 < sales < cost:      # 매출이 아예 안 잡히면 밑지는지 알 수 없음
+        return 0
+    n = 0
+    for it in kw:
+        x = it.extra
+        if it.verdict != "판단 보류" or it.clk < EASE_CLICKS or it.conv or it.sales or not 0 < it.rank <= 2 or it.bid <= 0 \
+                or any(x.get(k) for k in ("brand", "untracked", "soldKeep", "soldBefore")):
+            continue
+        nb = max(70, round(max(pos3.get(it.id) or it.bid, it.bid * (1 - EASE_STEP)) / 10) * 10)
+        if nb >= it.bid:
+            continue
+        set_verdict(it, "감액", s, f"{it.rank:.1f}위에 있는데 아직 전환이 없음, 3위 예상 입찰가 {pos3[it.id]:,}원 쪽으로 조금만 낮춤")
+        it.suggested_bid = nb
+        it.action = f"입찰가 {round(it.bid):,}원 → {nb:,}원"
+        n += 1
+    return n
 
 
 def buy_first(cands: list[dict], brand: str) -> list[dict]:

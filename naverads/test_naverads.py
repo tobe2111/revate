@@ -582,6 +582,27 @@ class AlertTest(unittest.TestCase):
         self.assertEqual(Api.asked, {"nkw-a": 3, "nkw-b": 3})
         self.assertEqual(pos3_bids(Api(), "1", []), {})
 
+    def test_ease_top(self):
+        from analyze import Settings
+        from collect import ease_top
+
+        def it(i, **k):
+            x = Item(id=i, name=i, level="keyword", imp=100, clk=8, cost=8000, conv=0, sales=0, bid=1000, rank=1.3)
+            x.verdict = "판단 보류"
+            x.extra.update(k.pop("extra", {}))
+            for a, v in k.items():
+                setattr(x, a, v)
+            return x
+
+        def run(sold):
+            items = [it("a"), it("b"), it("few", clk=4), it("low", rank=3.0), it("brand", extra={"brand": True}), it("before", extra={"soldBefore": True}),
+                     it("keep", verdict="유지"), it("noquote"), it("sold", conv=1, sales=sold, verdict="유지")]
+            n = ease_top(items, {"a": 400, "b": 950, "few": 400, "low": 400, "brand": 400, "before": 400, "keep": 400, "sold": 400}, Settings())
+            return n, {x.id: x.suggested_bid for x in items if x.verdict == "감액"}
+        self.assertEqual(run(20000), (2, {"a": 850, "b": 950}))      # 3위 값이 멀면 15%까지만, 가까우면 3위 값으로
+        self.assertEqual(run(900000), (0, {}))                       # 매출이 광고비보다 많은 계정은 그대로
+        self.assertEqual(run(0), (0, {}))                            # 매출이 안 잡히는 계정은 밑지는지 몰라 그대로
+
     def test_start_bids(self):
         from collect import start_bids
         asked = {}
