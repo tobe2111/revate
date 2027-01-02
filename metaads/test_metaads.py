@@ -95,7 +95,7 @@ class ApiTest(unittest.TestCase):
 
     def test_paging_and_appsecret_proof(self):
         seen = []
-        nxt = "https://graph.facebook.com/v26.0/act_1/insights?after=x&access_token=t"
+        nxt = "https://graph.facebook.com/v27.0/act_1/insights?after=x&access_token=t"
         api = MetaAds("t", app_secret="s", opener=opener_of(
             {"data": [{"ad_id": "1"}], "paging": {"next": nxt}}, {"data": [{"ad_id": "2"}]}, seen=seen))
         rows = api.daily_ad_rows("1", "2026-11-01", "2026-11-28")

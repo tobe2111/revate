@@ -43,7 +43,7 @@ def fake_api(*responses, seen):
     def op(req, timeout=0):
         assert req.get_header("Authorization", "").startswith("Bearer ")
         u = urllib.parse.urlparse(req.full_url)
-        seen.append((req.get_method(), u.path.split("/v26.0/")[-1], urllib.parse.parse_qs(u.query)))
+        seen.append((req.get_method(), u.path.split("/v27.0/")[-1], urllib.parse.parse_qs(u.query)))
         r = queue.pop(0)
         if isinstance(r, tuple):
             raise urllib.error.HTTPError(req.full_url, r[0], "err", {}, io.BytesIO(json.dumps(r[1]).encode()))

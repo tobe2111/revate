@@ -42,7 +42,7 @@ def fake_api(*responses, seen):
     def op(req, timeout=0):
         assert req.get_header("Authorization", "").startswith("Bearer ")
         body = urllib.parse.parse_qs(req.data.decode()) if req.data else None
-        seen.append((req.get_method(), req.full_url.split("?")[0].split("/v26.0/")[-1], body))
+        seen.append((req.get_method(), req.full_url.split("?")[0].split("/v27.0/")[-1], body))
         r = queue.pop(0)
         if isinstance(r, tuple):
             raise urllib.error.HTTPError(req.full_url, r[0], "err", {}, io.BytesIO(json.dumps(r[1]).encode()))
@@ -127,6 +127,8 @@ class CreateTest(unittest.TestCase):
         posts = [(path, body) for m, path, body in seen if m == "POST"]
         self.assertEqual([p for p, _ in posts], ["act_123/adimages", "act_123/adcreatives", "act_123/ads"])
         spec = json.loads(posts[1][1]["object_story_spec"][0])
+        off = json.loads(posts[1][1]["degrees_of_freedom_spec"][0])["creative_features_spec"]["product_extensions"]
+        self.assertEqual(off["enroll_status"], "OPT_OUT")      # 메타가 카탈로그 상품을 스스로 붙이지 않게
         self.assertEqual((spec["page_id"], spec["link_data"]["image_hash"]), ("789", "H1"))
         ad = posts[2][1]
         self.assertEqual(ad["status"], ["PAUSED"])                    # 언제나 꺼진 상태
