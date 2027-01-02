@@ -3140,6 +3140,51 @@ class ConsultTest(unittest.TestCase):
                 except SystemExit:
                     pass
 
+    def test_fuzz_broken_naver_answers(self):
+        """네이버 답에 이상한 줄(빈 값 · 다른 모양 · 번호 없음)이 섞여도 리포트는 나옴. 통째로 못 쓰는 답만 네이버 오류로 (다시 받음)."""
+        import random
+        from naver_api import NaverAdsError
+        junk = [None, "", 0, -1, "-", "NaN", "1,234", [], {}, True, "가"]
+        paths = ["/ncc/campaigns", "/ncc/adgroups", "/ncc/keywords", "/stats", "/ncc/ads", "/billing/bizmoney", "/ncc/ad-extensions", "/keywordstool"]
+
+        def mess(x, r, p):
+            if isinstance(x, dict):
+                return {k: (r.choice(junk) if r.random() < p / 2 else mess(v, r, p)) for k, v in x.items() if r.random() > p / 2}
+            if isinstance(x, list):
+                return [mess(v, r, p) for v in x if r.random() > p] + ([r.choice([None, {}, "x", []])] if r.random() < p else [])
+            return x
+
+        class Api(FakeAPI):
+            def get(self, path, customer_id=None, **k):
+                try:
+                    d = FakeAPI.get(self, path, customer_id, **k)
+                except KeyError:          # 지어낸 번호
+                    d = []
+                return mess(d, self.r, self.p) if path in self.bad else d
+        made = 0
+        for seed in range(80):
+            r = random.Random(seed)
+            api = Api()
+            api.r, api.p, api.bad = r, r.choice([0.05, 0.15, 0.4]), r.sample(paths, r.choice([1, 2]))
+            try:
+                rep = build_report(api, {"id": "111", "name": "샵1"}, Settings(margin=25), dt.date(2026, 11, 30), use_ai=False)
+            except NaverAdsError:
+                continue
+            made += 1
+            json.dumps(rep, ensure_ascii=False, allow_nan=False)
+            wrong = [d for d in rep.get("diagnostics") or [] if re.search(r"(Type|Key|Attribute|Value|Index)Error", str(d))]
+            self.assertEqual(wrong, [], f"{seed} {api.bad}")
+        self.assertGreater(made, 60)
+
+    def test_clean_rows(self):
+        from naver_api import NaverAdsError, clean_rows
+        ok = {"nccKeywordId": "nkw-1", "keyword": "가"}
+        self.assertEqual(clean_rows([None, ok, {"keyword": "번호 없음"}, "x"], "nccKeywordId"), [ok])
+        self.assertEqual(clean_rows([{**ok, "keyword": 123, "nccQi": None}], "nccKeywordId"), [{**ok, "keyword": "123", "nccQi": {}}])
+        self.assertEqual(clean_rows(None, "nccKeywordId"), [])
+        with self.assertRaises(NaverAdsError):      # 전부 못 쓰는 답은 '광고 없음'이 아니라 오류
+            clean_rows([None, {}], "nccKeywordId")
+
     def test_review_fixes(self):
         """독립 검토에서 확인된 7가지, 다시 생기지 않게."""
         import tempfile
