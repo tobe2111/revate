@@ -11,6 +11,7 @@ import datetime as dt
 
 import diagnose as dg
 from analyze_meta import analyze
+from idle_days import fill_days, month_run, spend_line
 from report import MONTH_SYSTEM, lead_only, won
 
 SETTLE_DAY = 8
@@ -89,9 +90,10 @@ def summary(m: dict) -> list[str]:
             out.append(f"원가와 광고비를 빼고 {won(t['profit'])}이 남았습니다." if t["profit"] >= 0 else f"원가와 광고비를 빼면 {won(-t['profit'])} 손해였습니다.")
     if t["leads"]:
         out.append(f"상담 신청은 {t['leads']:,}건, 1건에 {won(t['cpl'] or 0)}이 들었습니다.")
+    if (m.get("run") or {}).get("line"):
+        out.append(m["run"]["line"])
     if p and p["cost"]:
-        d = (t["cost"] / m["period"]["days"]) / (p["cost"] / p["days"]) - 1
-        out.append("하루 평균 광고비는 지난달과 비슷합니다." if abs(d) < 0.05 else f"하루 평균 광고비는 지난달보다 {abs(d) * 100:.0f}% {'늘었습니다' if d > 0 else '줄었습니다'}.")
+        out.append(spend_line(t["cost"], m["period"]["days"], m.get("run"), p))
     if m.get("gaps"):
         out.append("구매나 상담 신청이 기록되지 않은 날이 있어, 실제 결과는 이보다 많았을 수 있습니다.")
     if m.get("cause"):
@@ -100,8 +102,8 @@ def summary(m: dict) -> list[str]:
 
 
 def build(ym: str, daily: list[dict], now: list[dict], old: list[dict], s, *, basis: str = "click", account: dict | None = None,
-          place=(), people=(), todo=()) -> dict | None:
-    """daily: 그 달 하루별 행, now/old: 그 달 · 전달 합계 행 (광고별)."""
+          place=(), people=(), todo=(), old_costs: dict | None = None) -> dict | None:
+    """daily: 그 달 하루별 행, now/old: 그 달 · 전달 합계 행 (광고별), old_costs: 전달 하루별 광고비."""
     if not daily:
         return None
     a, b = span(ym)
@@ -118,6 +120,12 @@ def build(ym: str, daily: list[dict], now: list[dict], old: list[dict], s, *, ba
         before = analyze(old, [], [], s, basis=basis, find_gaps=False)
         pa, pb = span(last_month(a))
         prev = {"month": pa.strftime("%Y-%m"), "days": (pb - pa).days + 1, **totals(before)}
+        before_run = month_run(old_costs or {}, pa, pb)
+        prev.update({"run": before_run} if before_run else {})
+    costs: dict[str, float] = {}
+    for x in daily:
+        costs[x["date"]] = costs.get(x["date"], 0) + x["spend"]
+    ran = month_run(costs, a, b)
     good, weak = pick(rep, known)
     m = {"channel": "meta", "month": ym, "period": rep["period"], "mode": rep["mode"], "kind": d["kind"], "currency": (account or {}).get("currency") or "KRW", "settings": {"marginConfirmed": known},
          "totals": totals(rep), "prevMonth": prev, "daily": [{k: x[k] for k in ("date", "cost", "sales", "leads", "profit")} for x in rep["daily"]],
@@ -126,6 +134,9 @@ def build(ym: str, daily: list[dict], now: list[dict], old: list[dict], s, *, ba
     if not known:       # 광고주에게 가는 자료에 가정한 마진으로 낸 이익이 섞이지 않게 자료에서부터 뺌
         for x in [m["totals"], *m["daily"], *([prev] if prev else [])]:
             x.pop("profit", None)
+    if ran:
+        m["run"] = ran
+        m["daily"] = fill_days(m["daily"], costs, a, b, {"cost": 0, "sales": 0, "leads": 0, **({"profit": 0} if known else {})})
     m["summary"] = summary(m)
     return m
 
@@ -156,7 +167,8 @@ def fetch(api, acct: str, ym: str, s, basis: str, account: dict, todo) -> dict |
             return f(*x)
         except Exception:   # noqa: BLE001
             return []
+    spent = soft(api.daily_spend, acct, pa.isoformat(), pb.isoformat())
     return build(ym, daily, api.window_ad_rows(acct, a.isoformat(), b.isoformat()), soft(api.window_ad_rows, acct, pa.isoformat(), pb.isoformat()),
-                 s, basis=basis, account=account, todo=todo,
+                 s, basis=basis, account=account, todo=todo, old_costs=spent if isinstance(spent, dict) else None,
                  place=soft(api.segment_rows, acct, a.isoformat(), b.isoformat(), "publisher_platform,platform_position"),
                  people=soft(api.segment_rows, acct, a.isoformat(), b.isoformat(), "age,gender"))

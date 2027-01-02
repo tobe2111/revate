@@ -42,3 +42,59 @@ def share(halted: set[str], w: tuple) -> tuple[float, int, int] | None:
         return 1.0, w[4], 0
     rb, ra = w[4] - hb, w[4] - ha
     return (ra / rb, ra, hb + ha) if min(ra, rb) >= MIN_RUN else None
+
+
+def run_line(daily: list[dict], tail_help: str = "충전금(비즈머니)과 캠페인이 켜져 있는지 확인해 주세요") -> tuple[str, bool]:
+    """광고가 나간 날 수. (문장, 많이 쉬었는지)"""
+    from calendar_kr import day_off
+    from setup_plan import WEEKDAY_NAMES, off_weekdays
+    ran = [d for d in daily if d.get("cost")]
+    if len(daily) < 28 or not ran or len(daily) - len(ran) < 3:
+        return "", False
+    # 늘 쉬는 요일 · 주말에 쉬는 가게의 공휴일은 쉬기로 한 날이라 '며칠만 나갔다'고 하지 않음
+    off, wd = off_weekdays(daily), lambda d: dt.date.fromisoformat(str(d["date"])).weekday()
+    planned = [d for d in daily if not d.get("cost") and (wd(d) in off or ({5, 6} & set(off) and day_off(d["date"])))]
+    names = f"늘 쉬는 {' · '.join(WEEKDAY_NAMES[w] for w in off)}요일" + ("과 공휴일" if any(wd(d) not in off for d in planned) else "")
+    work = len(daily) - len(planned)
+    if planned and work - len(ran) < 3:
+        return (f"{names}을 빼고 매일 광고가 나갔습니다 ({len(ran)}일)." if work == len(ran) else ""), False
+    last = max(str(d["date"]) for d in ran)
+    tail = sum(1 for d in daily if str(d["date"]) > last and d not in planned)
+    line = f"{names}을 뺀 {work}일 중 {len(ran)}일만 광고가 나갔습니다" if planned else f"{len(daily)}일 중 {len(ran)}일만 광고가 나갔습니다"
+    if tail >= 3:
+        line += f". {int(last[5:7])}월 {int(last[8:10])}일이 마지막이고 그 뒤로는 나가지 않았으니, {tail_help}"
+    return line + ".", len(ran) < work * 0.9
+
+
+MEDIA_TAIL = "쉬기로 하신 것이 아니면 캠페인이 켜져 있는지와 결제 수단을 확인해 주세요"
+
+
+def month_run(costs: dict[str, float], since: dt.date, until: dt.date) -> dict | None:
+    """구글 · 메타 월간 보고서: 그 달에 광고가 며칠 나갔는지. 안 나간 날은 자료에 아예 없으므로 0원으로 채움.
+    예전엔 쉰 달을 '광고비가 지난달보다 줄었습니다'로만 말해, 광고가 나빠진 것처럼 읽혔음 (2027-01-02)."""
+    if not any(v > 0 for v in costs.values()):
+        return None
+    days = [(since + dt.timedelta(days=i)).isoformat() for i in range((until - since).days + 1)]
+    daily = [{"date": d, "cost": max(0, costs.get(d) or 0)} for d in days]
+    line, rested = run_line(daily, MEDIA_TAIL)
+    return {"days": len(days), "ran": sum(1 for d in daily if d["cost"]), "rested": rested, "line": line}
+
+
+def fill_days(rows: list[dict], costs: dict[str, float], since: dt.date, until: dt.date, blank: dict) -> list[dict]:
+    """일별 그래프에 쉰 날을 0원으로 넣음 (빠진 채면 쉬기 전날과 다시 켠 날이 붙어 그려짐). 광고비가 있는데 줄이 없는 날은 지어내지 않음."""
+    have = {r["date"] for r in rows}
+    days = ((since + dt.timedelta(days=i)).isoformat() for i in range((until - since).days + 1))
+    return sorted([*rows, *({"date": d, **blank} for d in days if d not in have and not costs.get(d))], key=lambda r: r["date"])
+
+
+def spend_line(cost: float, days: int, run: dict | None, prev: dict, same: float = 0.05) -> str:
+    """하루 평균 광고비를 지난달과 견준 문장. 어느 달이든 많이 쉬었으면 나간 날만으로 견줌. prev: {cost, days, run?}."""
+    old = prev.get("run")
+    rested = bool((run and run["rested"]) or (old and old["rested"]))
+    by_ran = bool(rested and run and old and min(run["ran"], old["ran"]) >= HALT_RUN)
+    d = (cost / (run["ran"] if by_ran else days)) / (prev["cost"] / (old["ran"] if by_ran else prev["days"])) - 1
+    head = "광고가 나간 날만 견주면 하루 평균 광고비는" if by_ran else "하루 평균 광고비는"
+    out = f"{head} 지난달과 비슷합니다." if abs(d) < same else f"{head} 지난달보다 {abs(d) * 100:.0f}% {'늘었습니다' if d > 0 else '줄었습니다'}."
+    if run and run["rested"] and not by_ran and d <= -same:
+        out += " 줄어든 데에는 광고가 쉰 날의 몫이 있습니다."
+    return out

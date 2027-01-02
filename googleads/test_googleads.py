@@ -1062,6 +1062,33 @@ class MonthTest(unittest.TestCase):
         self.assertIsNone(m["prevMonth"])
         self.assertNotIn("지난달", " ".join(m["summary"]))
 
+    def test_rested_month_says_so(self):
+        """쉰 달을 '광고비가 줄었습니다'로만 말하지 않음. 안 나간 날이 자료에 아예 없어도 0원으로 셈."""
+        day = lambda y, m, n, c: [{"date": f"{y}-{m:02d}-{i:02d}", "cost": c} for i in range(1, n + 1)]      # noqa: E731
+        s = Settings.from_dict({"margin": 35, "marginConfirmed": True})
+        go = lambda now, old: self.mg.build("2026-12", self.now, {**self.old, "daily": old}, s, daily=now)    # noqa: E731
+        m = go(day(2026, 12, 12, 9000), day(2026, 11, 30, 9000))
+        text = " ".join(m["summary"])
+        self.assertEqual((m["run"]["ran"], m["run"]["rested"], m["prevMonth"]["run"]["ran"]), (12, True, 30))
+        self.assertIn("31일 중 12일만 광고가 나갔습니다. 12월 12일이 마지막", text)
+        self.assertIn("결제 수단", text)
+        self.assertEqual(([len(m["daily"])], m["daily"][-1]), ([31], {"date": "2026-12-31", "cost": 0}))
+        self.assertNotIn("비즈머니", text)
+        self.assertIn("광고가 나간 날만 견주면 하루 평균 광고비는", text)
+        full = go(day(2026, 12, 31, 9000), day(2026, 11, 30, 9000))
+        self.assertEqual(full["run"]["line"], "")
+        self.assertNotIn("나간 날만", " ".join(full["summary"]))
+        self.assertNotIn("run", go([], []), "하루별 자료를 못 읽었으면 말하지 않음")
+
+    def test_spend_line(self):
+        from idle_days import spend_line
+        run = lambda n, r: {"ran": n, "rested": r}      # noqa: E731
+        old = {"cost": 300000, "days": 30}
+        self.assertEqual(spend_line(100000, 30, run(10, True), {**old, "run": run(30, False)}), "광고가 나간 날만 견주면 하루 평균 광고비는 지난달과 비슷합니다.")
+        self.assertIn("67% 줄었습니다. 줄어든 데에는 광고가 쉰 날의 몫", spend_line(100000, 30, run(10, True), old))
+        self.assertEqual(spend_line(300000, 30, run(30, False), {"cost": 100000, "days": 30, "run": run(10, True)}), "광고가 나간 날만 견주면 하루 평균 광고비는 지난달과 비슷합니다.")
+        self.assertEqual(spend_line(150000, 30, run(30, False), {**old, "run": run(30, False)}), "하루 평균 광고비는 지난달보다 50% 줄었습니다.")
+
     def test_cause(self):
         c = self.mg.cause
         base = {"cost": 100000, "clk": 1000, "conv": 50}

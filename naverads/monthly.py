@@ -4,8 +4,7 @@ from __future__ import annotations
 import datetime as dt
 
 from analyze import eff_tracked, off_keyword_line, won
-from calendar_kr import day_off
-from setup_plan import WEEKDAY_NAMES, off_weekdays
+from idle_days import run_line
 
 SAME = 0.05            # 이보다 작은 변화는 '비슷'
 PLACE_ID = "-06-"      # 네이버 캠페인 번호의 종류 칸: 06 = 플레이스
@@ -15,27 +14,6 @@ def place_only(rep: dict) -> bool:
     """돈을 쓴 캠페인이 모두 플레이스인지 (홈페이지가 없어 추적 코드를 붙일 수 없는 고객)."""
     spent = [c for c in rep.get("campaigns") or [] if c.get("cost")]
     return bool(spent) and all(PLACE_ID in str(c.get("id") or "") for c in spent)
-
-
-def _run_line(rep: dict) -> tuple[str, bool]:
-    """광고가 나간 날 수. (문장, 많이 쉬었는지)"""
-    daily = rep.get("daily") or []
-    ran = [d for d in daily if d.get("cost")]
-    if len(daily) < 28 or not ran or len(daily) - len(ran) < 3:
-        return "", False
-    # 늘 쉬는 요일 · 주말에 쉬는 가게의 공휴일은 쉬기로 한 날이라 '며칠만 나갔다'고 하지 않음
-    off, wd = off_weekdays(daily), lambda d: dt.date.fromisoformat(str(d["date"])).weekday()
-    planned = [d for d in daily if not d.get("cost") and (wd(d) in off or ({5, 6} & set(off) and day_off(d["date"])))]
-    names = f"늘 쉬는 {' · '.join(WEEKDAY_NAMES[w] for w in off)}요일" + ("과 공휴일" if any(wd(d) not in off for d in planned) else "")
-    work = len(daily) - len(planned)
-    if planned and work - len(ran) < 3:
-        return (f"{names}을 빼고 매일 광고가 나갔습니다 ({len(ran)}일)." if work == len(ran) else ""), False
-    last = max(str(d["date"]) for d in ran)
-    tail = sum(1 for d in daily if str(d["date"]) > last and d not in planned)
-    line = f"{names}을 뺀 {work}일 중 {len(ran)}일만 광고가 나갔습니다" if planned else f"{len(daily)}일 중 {len(ran)}일만 광고가 나갔습니다"
-    if tail >= 3:
-        line += f". {int(last[5:7])}월 {int(last[8:10])}일이 마지막이고 그 뒤로는 나가지 않았으니, 충전금(비즈머니)과 캠페인이 켜져 있는지 확인해 주세요"
-    return line + ".", len(ran) < work * 0.9
 
 
 def _compare_line(rep: dict, rested: bool) -> str:
@@ -62,7 +40,7 @@ def month_lines(rep: dict, lines: list[str], tracking: dict | None = None) -> li
         pc = (rep.get("prevMonth") or {}).get("cost") or 0
         return [f"{m}월에는 광고가 나가지 않았습니다." + (f" 전달에는 {won(pc)}을 썼습니다." if pc else ""),
                 "쉬는 중이면 그대로 두셔도 됩니다. 다시 시작하시려면 담당자에게 말씀해 주세요."]
-    run, rested = _run_line(rep)
+    run, rested = run_line(rep.get("daily") or [])
     mid = [x for x in (run, _compare_line(rep, rested)) if x]
     if rep.get("mode") != "efficiency" or eff_tracked(rep):
         head = lines[:1]
