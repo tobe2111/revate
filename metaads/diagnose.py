@@ -18,6 +18,7 @@
 
 from __future__ import annotations
 
+import datetime as dt
 import math
 
 import journey
@@ -136,6 +137,12 @@ NO_SALE_GOALS = {*CLICK_GOALS, "POST_ENGAGEMENT", "PAGE_LIKES", "THRUPLAY", "REA
 ONLY_SHARE = 0.5
 MIN_TODO_COST = 30_000    # 이보다 적게 쓴 계정에는 소재 · 목표 이야기를 하지 않음 (원 계정만)
 GOAL_SHARE = 0.2
+
+
+def quiet(rep: dict) -> bool:
+    """새 소재 · 학습 이야기를 할 때가 아닌 계정: 광고가 멈춰 있거나(그것부터), 쓴 돈이 너무 적음."""
+    cur = (rep.get("account") or {}).get("currency") or "KRW"
+    return any(a.get("type") == "stopped" for a in rep.get("alerts") or []) or (cur == "KRW" and rep["totals"].get("cost", MIN_TODO_COST) < MIN_TODO_COST)
 
 
 def blind_todo(rep: dict, states: list[dict]) -> dict | None:
@@ -283,8 +290,11 @@ def segment_rows(raw: list[dict], rep: dict, kind: str) -> list[dict]:
 def diagnose(rep: dict, recent: list[dict], prior: list[dict], *, states=(), ranks=(), place=(), people=(), daily=(), basis: str = "click", vat: bool = True) -> dict:
     """리포트 → {todo, cause, learning, quality, place, people, placeNote, peopleNote}. 자료가 없는 칸은 빔."""
     f, kind = (1.1 if vat else 1.0), kind_of(rep)
-    suspect = bool((rep.get("tracking") or {}).get("suspect"))
-    c = None if suspect else cause(rows_of(recent, rep, kind), rows_of(prior, rep, kind), kind, basis, f)      # 추적 고장이면 구매율 이야기는 틀림
+    track = rep.get("tracking") or {}
+    suspect, gaps = bool(track.get("suspect")), track.get("gaps") or []
+    half = (dt.date.fromisoformat(rep["period"]["until"]) - dt.timedelta(days=13)).isoformat() if gaps else ""
+    daily = [r for r in daily if not any(g["since"] <= r.get("date", "") <= g["until"] for g in gaps)]      # 결과가 잡히지 않던 날은 뺌
+    c = None if suspect or any(g["until"] >= half for g in gaps) else cause(rows_of(recent, rep, kind), rows_of(prior, rep, kind), kind, basis, f)      # 추적 고장이면 구매율 이야기는 틀림
     learn, qual = learning(rep, list(states), rep["period"]["days"]), quality(rep, list(ranks))
     pl = segments(segment_rows(list(place), rep, kind), kind, basis, f, place_label)
     pe = segments(segment_rows(list(people), rep, kind), kind, basis, f, people_label)
@@ -293,7 +303,7 @@ def diagnose(rep: dict, recent: list[dict], prior: list[dict], *, states=(), ran
     lead_ids = {a["id"] for a in rep.get("ads") or [] if a.get("isLead")}
     tests = journey.trials(sale + rows_of(list(daily), rep, "lead"), rep["period"]["since"], lead_ids, basis, f) if daily and not suspect else []
     tests = journey.agree(tests, rep.get("ads") or [])
-    todo = [x for x in (blind_todo(rep, list(states)), goal_todo(rep, list(states), kind), flow.get("todo"), cause_text(c) if c and c.get("worse") else None, quality_todo(qual), learning_todo(learn), solo_todo(rep, recent)) if x]
+    todo = [x for x in (blind_todo(rep, list(states)), goal_todo(rep, list(states), kind), flow.get("todo"), cause_text(c) if c and c.get("worse") else None, quality_todo(qual), learning_todo(learn), solo_todo(rep, recent)) if x and not quiet(rep)]
     good = cause_text(c) if c and c.get("changed") and not c.get("worse") else None
     return {"kind": kind, "cause": c, "good": good, "todo": todo, "learning": learn, "quality": qual,
             "funnel": flow.get("steps") or [], "trials": tests, "place": pl, "people": pe, "placeNote": segment_note(pl), "peopleNote": segment_note(pe)}

@@ -103,13 +103,13 @@ def build(ym: str, daily: list[dict], now: list[dict], old: list[dict], s, *, ba
     if not daily:
         return None
     a, b = span(ym)
-    rep = analyze(daily, [], [], s, basis=basis, since=a.isoformat(), until=b.isoformat(), account=account)
+    rep = analyze(daily, [], [], s, basis=basis, since=a.isoformat(), until=b.isoformat(), account=account, find_gaps=False)
     known, days = bool(s.margin_confirmed), (b - a).days + 1
     rep["period"]["days"] = days
     d = dg.diagnose(rep, now, old, place=place, people=people, basis=basis, vat=s.vat)
     prev = None
     if old:
-        before = analyze(old, [], [], s, basis=basis)
+        before = analyze(old, [], [], s, basis=basis, find_gaps=False)
         pa, pb = span(last_month(a))
         prev = {"month": pa.strftime("%Y-%m"), "days": (pb - pa).days + 1, **totals(before)}
     good, weak = pick(rep, known)
