@@ -2277,6 +2277,40 @@ class WatchTest(unittest.TestCase):
         self.assertEqual([x["type"] for x in a], ["balance"])                 # 하루 24,000원의 절반 미만
         self.assertEqual(watch.check_client(self.api(5000, 5), "1", self.now(10)), [])
 
+    def test_unreadable_numbers_are_not_zero(self):
+        """네이버가 이상한 값을 주면 '충전금 0원' · '클릭 0' 긴급 알림을 내지 않음. 정말 0이면 그대로 알림. 평소 값이 깨져도 점검은 계속."""
+        import watch
+        for v, want in [("-", None), ("", None), ([], None), (True, None), (None, None), (0, 0), ("1,200", 1200), (-5, 0)]:
+            n = NaverAds("k", "s", "1"); n.get = lambda *a, **k: {"bizmoney": v}
+            self.assertEqual(n.bizmoney("1"), want, v)
+        prof = {"days": 14, "until": "2026-11-29", "hour": {str(h): {"salesAmt": 14000, "clkCnt": 28} for h in range(24)}}
+
+        def kinds(*rows, p=prof):
+            api, left = self.hourly_api({}), list(rows)
+            api.stats = lambda *a, **k: left.pop(0) if len(left) > 1 else left[0]
+            return [x["type"] for x in watch.check_client(api, "1", self.now(22), p)]
+        zero, ok = {"cmp-1": {"salesAmt": 0, "clkCnt": 0}}, {"cmp-1": {"salesAmt": 9000, "clkCnt": 9}}
+        self.assertEqual(kinds(zero), ["stopped"])
+        self.assertEqual(kinds({}), ["stopped"])                                       # 두 번 물어도 아무것도 없으면 정말 안 나간 것
+        self.assertEqual(kinds({}, ok), [])                                            # 한 번 빈 답을 준 것
+        self.assertEqual(kinds({"cmp-1": {"salesAmt": 9000}}), [])
+        self.assertEqual(kinds({"cmp-1": {"salesAmt": 0, "clkCnt": "-"}}), [])
+        for bad in [{**prof, "days": "가", "off": 3, "offWeekdays": "x"}, {**prof, "hour": {**prof["hour"], "3": None, "4": {"salesAmt": []}}}]:
+            self.assertEqual(kinds(zero, p=bad), ["stopped"])
+        for bad in [{**prof, "hour": 3}, [], "x", {"hour": {"1": 2}}]:
+            self.assertEqual(kinds(zero, p=bad), [])
+        # 평소 시간대가 일부만 온 날: 하루 전체와 맞춰 보고, 정말 많이 쓴 날만 급증으로 알림
+        part = {"days": 14, "until": "2026-11-29", "hour": {str(h): {"salesAmt": 14000, "clkCnt": 14} for h in range(6)}}      # 실제 하루 24,000원 중 6,000원만
+
+        def spike(today, p):
+            api = self.hourly_api({})
+            api.stats = lambda cid, ids, since, until, *a, **k: {"cmp-1": {"salesAmt": today if since == "2026-11-30" else 24000, "clkCnt": 9}}
+            return [x["type"] for x in watch.check_client(api, "1", self.now(22), p)]
+        self.assertEqual(spike(22000, part), [])
+        self.assertEqual(spike(60000, part), ["spike"])
+        w = [{"id": "a", "avg": 100}, {"id": "b", "avg": 100}]
+        self.assertEqual(watch.runaway_candidates(w, {"a": {"salesAmt": 9000, "ccnt": "-"}, "b": {"salesAmt": 9000, "ccnt": 0}}), [{"id": "b", "today": 9000, "conv": 0}])
+
     def test_live_balance_goes_to_website(self):
         """1시간마다 읽은 잔액 · 오늘 광고비를 콘솔에 넘김. 꺼 둔 고객은 잔액만, 넘기기에 실패해도 점검은 계속."""
         import watch
@@ -2315,7 +2349,7 @@ class WatchTest(unittest.TestCase):
         import watch
         prof = {"days": 14, "until": "2026-11-29", "hour": {str(h): {"salesAmt": 14000, "clkCnt": 14} for h in range(24)}}
         api = self.hourly_api({})
-        api.stats = lambda cid, ids, since, until, fields=None, chunk=100: {"cmp-1": {"salesAmt": 40000, "clkCnt": 10}}
+        api.stats = lambda cid, ids, since, until, fields=None, chunk=100: {"cmp-1": {"salesAmt": 40000 if since == "2026-11-30" else 24000, "clkCnt": 10}}
         self.assertEqual(watch.check_client(api, "1", self.now(15)), [])                       # 평소 값이 없고 하루 평균의 2배도 아니면 조용히
         self.assertEqual([x["type"] for x in watch.check_client(api, "1", self.now(15), prof)], ["spike"])
         old = dict(prof, until="2026-11-20")                                                     # 오래된 값은 쓰지 않음
@@ -2328,7 +2362,7 @@ class WatchTest(unittest.TestCase):
         import watch
         prof = {"days": 14, "runDays": 5, "until": "2026-11-29", "hour": {str(h): {"salesAmt": 7000, "clkCnt": 14} for h in range(24)}}
         api = self.hourly_api({})
-        api.stats = lambda cid, ids, since, until, fields=None, chunk=100: {"cmp-1": {"salesAmt": 25000, "clkCnt": 10}}
+        api.stats = lambda cid, ids, since, until, fields=None, chunk=100: {"cmp-1": {"salesAmt": 25000 if since == "2026-11-30" else 12000, "clkCnt": 10}}
         self.assertEqual(watch.check_client(api, "1", self.now(15), prof), [])                                     # 평소 15시까지 21,000원
         self.assertEqual([x["type"] for x in watch.check_client(api, "1", self.now(15), {**prof, "runDays": 14})], ["spike"])
         full = {**prof, "runDays": 14, "hour": {str(h): {"salesAmt": 14000, "clkCnt": 14} for h in range(24)}}     # 하루 24,000원

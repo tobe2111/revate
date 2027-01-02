@@ -679,7 +679,7 @@ class NaverAds:
         except NaverAdsError:
             return None
         v = res.get("bizmoney") if isinstance(res, dict) else None
-        return to_num(v) if v is not None else None
+        return to_num(v) if is_num(v) else None      # 읽을 수 없는 값을 0원으로 보면 '충전금이 바닥났다'는 거짓 경보가 감 (2027-01-02)
 
     def related_keywords(self, cid: str, hints: list[str]) -> list[dict]:
         """연관 키워드와 월간 검색수 (힌트는 최대 5개)."""
@@ -691,6 +691,16 @@ class NaverAds:
 
 
 MAX_REASONABLE = 1e11     # 광고 지표로 나올 수 없는 크기(1,000억)는 잘못 들어온 값으로 봄
+
+
+def is_num(v) -> bool:
+    """숫자로 읽히는 값인지. to_num 은 못 읽은 값도 0으로 돌려주므로, '정말 0'과 '못 읽음'이 다른 뜻일 때 먼저 확인."""
+    if isinstance(v, bool) or v is None:
+        return False
+    try:
+        return math.isfinite(float(str(v).replace(",", "").strip()))
+    except ValueError:
+        return str(v).strip().startswith("<")
 
 
 def to_num(v) -> float:
