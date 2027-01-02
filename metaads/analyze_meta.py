@@ -94,6 +94,37 @@ def tracking_check(daily: list[dict], basis: str = "click") -> dict:
     return info
 
 
+GAP_DAYS = 3              # 클릭은 있는데 결과가 이만큼 이어서 0건이고
+GAP_EXPECT = 8            # 평소대로면 이만큼은 나왔어야 하면 '잡히지 않은 기간' (우연히 0건일 확률 0.03%)
+
+
+def blind_runs(rows: list[dict], lead: bool, basis: str = "click") -> list[dict]:
+    """구매(신청)가 아예 잡히지 않은 기간 [{since, until, days, clicks, open}]. open = 어제까지 이어짐.
+    고친 뒤에도 그 날들이 28일 안에 남아 멀쩡한 광고가 손해로 보이므로, 판단에서 빼려고 찾음."""
+    k = "lead" if lead else "conv"
+    by: dict[str, list[float]] = {}
+    for r in rows:
+        d = by.setdefault(r["date"], [0.0, 0.0])
+        d[0] += r["link_clk"]
+        d[1] += r.get(f"{k}_click", 0) + (r.get(f"{k}_view", 0) if basis == "all" else 0)
+    days = [(d, *by[d]) for d in sorted(by) if by[d][0] > 0]
+    total, clicks = sum(x[2] for x in days), sum(x[1] for x in days)
+    out, run = [], []
+    for x in [*days, None]:
+        if x and x[2] <= 0:
+            run.append(x)
+            continue
+        c = sum(y[1] for y in run)
+        if len(run) >= GAP_DAYS and clicks > c and c * total / (clicks - c) >= GAP_EXPECT:
+            out.append({"since": run[0][0], "until": run[-1][0], "days": len(run), "clicks": round(c), "open": x is None})
+        run = []
+    return out
+
+
+def _day(iso: str) -> str:
+    return f"{int(iso[5:7])}월 {int(iso[8:10])}일"
+
+
 SPIKE_RATIO = 2.0         # 어제 광고비가 직전 7일 평균의 이 배 이상이면 '광고비 급증' (구글 · 네이버와 같은 기준)
 SPIKE_MIN_COST = 10_000   # 작은 금액의 흔들림은 무시
 STOP_ACTIVE_DAYS = 5      # 직전 7일 중 이만큼 돈이 나간 계정이 어제 0원이면 '광고 멈춤'
@@ -225,8 +256,9 @@ def budget_moves(adsets: list[Item], days: int, step: float) -> tuple[list[dict]
 
 
 def analyze(daily: list[dict], recent: list[dict], prior: list[dict], s: Settings, *,
-            basis: str = "click", since: str = "", until: str = "", account: dict | None = None) -> dict:
+            basis: str = "click", since: str = "", until: str = "", account: dict | None = None, find_gaps: bool = True) -> dict:
     """daily: 광고별·하루별 행, recent/prior: 광고별 최근 7일 / 그 전 7일 합계 행 (meta_api.normalize 형식)."""
+    every = list(daily)
     by_ad: dict[str, list[dict]] = {}
     by_set: dict[str, list[dict]] = {}
     by_camp: dict[str, list[dict]] = {}
@@ -283,11 +315,24 @@ def analyze(daily: list[dict], recent: list[dict], prior: list[dict], s: Setting
 
     # 구매 추적 고장 의심이면 구매 광고의 '줄이기 · 끄기' 판단을 보류 (고친 뒤 다시 판단). 예산 옮기기도 이 판정을 따라 멈춤
     track = tracking_check(daily, basis) if has_conv else {"suspect": False}
+    lead_ad = {i.id for i in ads if i.extra.get("isLead")}
+    off_ad = {i.id for i in ads if i.extra.get("objective") in NON_SALES}
+    gaps = []
+    for lead in (False, True) if find_gaps else ():
+        gaps += [{**g, "lead": lead} for g in blind_runs([r for r in daily if (r["ad_id"] in lead_ad) == lead and r["ad_id"] not in off_ad], lead, basis)]
+    now_blind = next((g for g in gaps if g["open"]), None)
+    if now_blind and not track["suspect"]:
+        track = {"suspect": True, "ratio": 0, "recentClicks": now_blind["clicks"], "since": now_blind["since"]}
+    if track["suspect"]:
+        track.update(lead=bool(now_blind and now_blind["lead"]), **({"since": now_blind["since"], "recentClicks": now_blind["clicks"]} if now_blind else {}))
+    gaps = [g for g in gaps if not g["open"]]
+    track["gaps"] = [{k: g[k] for k in ("since", "until", "days", "lead")} for g in gaps]
+    what = "상담 신청" if track.get("lead") else "구매"
     held = 0
     if track["suspect"]:
         for it in ads + sets + camps:
-            if not it.extra.get("isLead") and it.verdict in ("감액", "중단 검토"):
-                set_verdict(it, "판단 보류", s, "구매가 갑자기 거의 잡히지 않아 추적 고장일 수 있음, 고친 뒤 다시 판단")
+            if bool(it.extra.get("isLead")) == track["lead"] and it.verdict in ("감액", "중단 검토"):
+                set_verdict(it, "판단 보류", s, f"{what}이 갑자기 거의 잡히지 않아 추적 고장일 수 있음, 고친 뒤 다시 판단".replace("구매이", "구매가"))
                 held += it.level != "campaign"
 
     # 어제 광고비가 튀었으면 늘리는 판단은 '유지'로 쉼 (원인을 모른 채 더 쓰게 하지 않음). 줄이기 판단은 그대로
@@ -328,10 +373,22 @@ def analyze(daily: list[dict], recent: list[dict], prior: list[dict], s: Setting
 
     insights = []
     if track["suspect"]:
-        insights.append({"type": "tracking_drop", "title": "구매가 갑자기 거의 잡히지 않습니다. 픽셀 · 결제 페이지를 먼저 확인해 주세요",
-                         "detail": f"{track['since']} 부터 최근 {TRACK_DAYS}일 클릭은 {track['recentClicks']:,}번으로 평소대로인데, 클릭당 매출이 평소의 "
-                                   f"{track['ratio'] * 100:.0f}% 입니다. 메타 픽셀 · 전환 API · 결제 완료 페이지 · 품절을 확인해 주세요. "
-                                   f"잘못된 숫자로 줄이지 않도록 줄이기 · 끄기 판단 {held}건을 보류했습니다."})
+        if track["lead"]:
+            title = "상담 신청이 갑자기 잡히지 않습니다. 신청서와 픽셀을 먼저 확인해 주세요"
+            detail = (f"{_day(track['since'])}부터 클릭은 {track['recentClicks']:,}번 있었는데 신청이 0건입니다. 휴대폰으로 직접 신청해 보고, "
+                      "신청서 오류 · 알림 번호 · 메타 픽셀을 확인해 주세요.")
+        else:
+            title = "구매가 갑자기 거의 잡히지 않습니다. 픽셀 · 결제 페이지를 먼저 확인해 주세요"
+            detail = (f"{_day(track['since'])}부터 클릭은 {track['recentClicks']:,}번으로 평소대로인데, " +
+                      ("구매가 0건입니다. " if not track["ratio"] else f"클릭당 매출이 평소의 {track['ratio'] * 100:.0f}% 입니다. ") +
+                      "직접 주문해 보고, 메타 픽셀 · 전환 API · 결제 완료 페이지 · 품절을 확인해 주세요.")
+        hold = f" 잘못된 숫자로 줄이지 않도록 줄이기 · 끄기 판단 {held}건을 보류했습니다." if held else ""
+        insights.append({"type": "tracking_drop", "title": title, "detail": detail + hold})
+        alerts.append({"type": "tracking", "level": "높음", "date": track["since"], "title": title, "detail": detail})
+    for g in gaps:
+        insights.append({"type": "tracking_gap", "title": f"{_day(g['since'])}부터 {g['days']}일 동안 {'상담 신청이' if g['lead'] else '구매가'} 잡히지 않았습니다",
+                         "detail": "그 기간에 클릭은 평소처럼 있었습니다. 광고가 나빠진 것이 아니라 기록이 빠진 것으로 보여, 광고마다의 판단에서는 그 날들을 뺐습니다. "
+                                   "위의 합계에는 들어 있어 실제보다 나빠 보일 수 있습니다."})
     if has_conv and view_share >= VIEW_SHARE_WARN:
         insights.append({"type": "view", "title": f"메타 매출의 {round(view_share * 100)}%는 '보기만 하고 산' 구매",
                          "detail": "광고를 누르지 않고 보기만 한 뒤 하루 안에 산 구매도 메타는 광고 덕으로 셉니다. "
@@ -386,7 +443,7 @@ def analyze(daily: list[dict], recent: list[dict], prior: list[dict], s: Setting
                                   - v["buyCost"] * (1.1 if s.vat else 1)) if has_conv else 0}
                  for k, v in sorted(by_day.items())]
 
-    return {
+    out = {
         "channel": "meta",
         "account": account or {},
         "period": {"since": since or min(days_seen, default=""), "until": until or max(days_seen, default=""),
@@ -419,3 +476,15 @@ def analyze(daily: list[dict], recent: list[dict], prior: list[dict], s: Setting
         "marginHeld": margin_held,
         "daily": daily_out,
     }
+    if gaps and not track["suspect"]:
+        # 광고마다의 판단은 잡히지 않은 날을 빼고 다시. 합계 · 날짜별 표는 실제로 쓴 돈이라 그대로
+        gone = {(d, g["lead"]) for g in gaps for d in {r["date"] for r in every} if g["since"] <= d <= g["until"]}
+        keep = [r for r in every if (r["date"], r["ad_id"] in lead_ad) not in gone]
+        clean = analyze(keep, recent, prior, s, basis=basis, since=since, until=until, account=account, find_gaps=False)
+        for k in ("ads", "adsets", "campaigns"):
+            seen = {x["id"] for x in clean[k]}
+            lost = [{**x, "verdict": "판단 보류", "note": "결과가 잡히지 않던 기간에만 나간 광고라 판단하지 않음"} for x in out[k] if x["id"] not in seen]
+            out[k] = clean[k] + lost
+        out.update({k: clean[k] for k in ("budgetMoves", "fatigue", "byVerdict", "lossCost", "saving", "held", "heldGrow", "marginHeld")})
+        out["insights"] = [i for i in out["insights"] if i["type"] not in ("budget", "saving", "fatigue")] + [i for i in clean["insights"] if i["type"] in ("budget", "saving", "fatigue")]
+    return out

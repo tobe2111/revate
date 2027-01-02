@@ -479,7 +479,9 @@ class ApplyTest(unittest.TestCase):
         down = self._cbo()["c1"]
         self.assertEqual((down["kind"], down["level"], down["after"]), ("budget", "campaign", {"daily_budget": 40000}))
         self.assertEqual(self._cbo("중단 검토")["c1"]["after"], {"daily_budget": 40000})
-        self.assertIn("총액", self._cbo("증액")["c1"]["skip"])                         # 줄인 돈이 없으면 전체의 10%까지만
+        up = self._cbo("증액")["c1"]                                                  # 줄인 돈이 없으면 전체의 10%까지만: 20% 대신 10%
+        self.assertEqual((up["skip"], up["after"]), (None, {"daily_budget": 55000}))
+        self.assertIn("+10%", up["why"])
         self.assertNotIn("c1", self._cbo("유지"))
         self.assertNotIn("c1", self._cbo(budget=0))                                   # 광고세트 예산이면 캠페인은 건드리지 않음
         self.assertIn("캠페인 단위", self._cbo(sets=(("s1", "감액"),))["s1"]["skip"])
@@ -862,6 +864,68 @@ class LeadOnlyAccount(unittest.TestCase):
         self.assertEqual(dg.blind_todo(self.rep(leads=None), st)["type"], "goal")
         self.assertIsNone(dg.blind_todo(self.rep(), st), "신청이 잡히는 계정은 goal_todo 가 말함")
         self.assertIsNone(dg.blind_todo(self.rep(leads=None, adsets=[{"id": "1", "name": "세트", "cost": 6}]), st), "거의 안 쓴 계정")
+
+
+class TrackingGap(unittest.TestCase):
+    """구매(신청)가 며칠 잡히지 않다가 고쳐진 계정: 그 날들 때문에 멀쩡한 광고를 줄이지 않는지 (가상 숫자)."""
+    UNTIL = dt.date(2026, 3, 29)
+
+    def rows(self, gap=(), lead=False, per=4):
+        out = []
+        for k in range(28):
+            d = (self.UNTIL - dt.timedelta(days=27 - k)).isoformat()
+            for ad in ("1", "2"):
+                n = 0 if k in gap else per
+                r = {"date": d, "campaign_id": "9", "campaign": "가상", "adset_id": "s" + ad, "adset": "세트" + ad, "ad_id": ad, "ad": "소재" + ad,
+                     "objective": "OUTCOME_LEADS" if lead else "OUTCOME_SALES", "spend": 50000, "imp": 6000, "reach": 5000, "freq": 1.2, "link_clk": 100,
+                     "conv_click": 0 if lead else n, "conv_view": 0, "value_click": 0 if lead else n * 45000, "value_view": 0, "lead_click": n if lead else 0, "lead_view": 0}
+                out.append(r)
+        return out
+
+    def run_it(self, **k):
+        return analyze(self.rows(**k), [], [], Settings(margin=40, lead_value=45000), since="2026-03-02", until=self.UNTIL.isoformat())
+
+    def test_closed_gap_is_left_out(self):
+        base, rep = self.run_it(), self.run_it(gap=range(10, 20))
+        self.assertEqual(base["tracking"]["gaps"], [])
+        self.assertEqual(rep["tracking"]["gaps"], [{"since": "2026-03-12", "until": "2026-03-21", "days": 10, "lead": False}])
+        self.assertFalse(rep["tracking"]["suspect"])
+        self.assertEqual([a["verdict"] for a in rep["adsets"]], [a["verdict"] for a in base["adsets"]])
+        old = analyze(self.rows(gap=range(10, 20)), [], [], Settings(margin=40), until=self.UNTIL.isoformat(), find_gaps=False)
+        self.assertTrue([a for a in old["adsets"] if a["verdict"] in ("감액", "중단 검토")], "빼지 않으면 손해로 보임")
+        self.assertEqual(rep["totals"]["cost"], base["totals"]["cost"], "실제로 쓴 돈은 그대로")
+        self.assertTrue(any(i["type"] == "tracking_gap" for i in rep["insights"]))
+
+    def test_open_gap_alerts(self):
+        for lead in (False, True):
+            rep = self.run_it(gap=(25, 26, 27), lead=lead)
+            self.assertTrue(rep["tracking"]["suspect"])
+            self.assertEqual(rep["tracking"]["lead"], lead)
+            al = [a for a in rep["alerts"] if a["type"] == "tracking"]
+            self.assertEqual((al[0]["level"], al[0]["date"]), ("높음", "2026-03-27"))
+            self.assertIn("신청" if lead else "구매", al[0]["title"])
+
+    def test_rare_results_are_not_a_gap(self):
+        from analyze_meta import blind_runs
+        rare = [{"date": f"2026-03-{d:02d}", "link_clk": 50, "conv_click": 1 if d % 6 == 0 else 0} for d in range(1, 29)]
+        self.assertEqual(blind_runs(rare, False), [], "원래 드문 계정의 0건은 고장이 아님")
+
+    def test_effects_skip_gap(self):
+        import effects
+        class Api:      # noqa: E306
+            def object_window(self, *a, **k):
+                return {"cost": 100000, "sales": 500000, "clk": 100}
+        acts = [{"id": 1, "objId": "5", "kind": "budget", "doneAt": "2026-03-15T00:00:00Z"}]
+        run = lambda b: effects.measure(Api(), acts, Settings(margin=40), True, dt.date(2026, 3, 30), blind=b)[1]["measured"]     # noqa: E731
+        self.assertEqual((run([]), run([{"since": "2026-03-20", "until": "2026-03-22"}])), (1, 0))
+
+    def test_diagnosis_with_gap_and_quiet_account(self):
+        import diagnose as dg
+        rep = self.run_it(gap=range(10, 20))
+        self.assertIsNone(dg.diagnose(rep, self.rows(), self.rows(), daily=self.rows(gap=range(10, 20)))["cause"])
+        self.assertTrue(dg.quiet({"totals": {"cost": 6}}))
+        self.assertTrue(dg.quiet({"totals": {"cost": 900000}, "alerts": [{"type": "stopped"}]}))
+        self.assertFalse(dg.quiet({"totals": {"cost": 900000}}))
 
 if __name__ == "__main__":
     unittest.main()

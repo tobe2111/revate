@@ -68,13 +68,15 @@ def judge(kind: str, before: dict, after: dict, s, profit_mode: bool) -> tuple[f
     return round(gain), ("좋아짐" if ca < cb else "나빠짐")
 
 
-def measure(api, actions: list[dict], s, profit_mode: bool, today: dt.date, basis: str = "click") -> tuple[list[dict], dict]:
+def measure(api, actions: list[dict], s, profit_mode: bool, today: dt.date, basis: str = "click", blind=()) -> tuple[list[dict], dict]:
     """홈페이지 반영 기록(actions)마다 앞뒤 성과를 메타에서 재서 (effects, summary)."""
     out = []
     for a in (actions or [])[:MAX_ACTIONS]:
         w = windows(a.get("doneAt", ""), today)
         obj = str(a.get("objId", ""))
         if not w or not obj.isdigit():
+            continue
+        if any(b["since"] <= w[3] and w[0] <= b["until"] for b in blind):      # 결과가 잡히지 않던 날이 섞이면 늘 '나빠짐'으로 보임
             continue
         try:
             before = api.object_window(obj, w[0], w[1], basis=basis)

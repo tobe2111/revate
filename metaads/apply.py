@@ -30,6 +30,7 @@ COOLDOWN_DAYS = 3
 MAX_CHANGES = 10
 STEP_MAX = 0.2
 NET_UP_MAX = 0.1
+STEP_MIN = 0.05           # 총액 한도에 맞춰 줄인 폭이 이보다 작으면 바꾸지 않음
 MODES = ("off", "approve", "auto")
 LIVE_FIELDS = "id,name,status,effective_status,daily_budget,lifetime_budget,updated_time"
 
@@ -146,7 +147,16 @@ def build_plan(rep: dict, live: dict, *, currency: str = "KRW", min_budget: int 
                  if x["kind"] == "pause" and x["level"] == "adset")
     room = freed + total * NET_UP_MAX
     for x in sorted((x for x in ok if x["kind"] == "budget" and x["sign"] > 0), key=lambda x: -x["roas"]):
-        up = x["after"]["daily_budget"] - x["before"]["daily_budget"]
+        cur = x["before"]["daily_budget"]
+        up = x["after"]["daily_budget"] - cur
+        if up > room:
+            # 광고세트가 한두 개인 계정은 20%가 늘 한도(전체의 10%)를 넘어 영영 못 늘림: 한도에 맞는 만큼만
+            unit = 100 if currency == "KRW" else 1
+            fit = int((cur + room + 1e-6) // unit * unit)
+            if fit - cur >= cur * STEP_MIN:
+                x["after"] = {"daily_budget": fit}
+                x["why"] = x["why"].replace(f"+{round(step * 100)}%", f"+{round((fit / cur - 1) * 100)}%", 1)
+                up = fit - cur
         if up > room:
             x["skip"] = "오늘 올릴 수 있는 예산 총액을 넘음 (줄인 금액 + 전체의 10%까지)"
             x["before"] = x["after"] = None

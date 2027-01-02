@@ -325,7 +325,9 @@ def add_effects(api, dash, acct: str, rep: dict, args, today: dt.date | None = N
         return
     if not acts:
         return
-    eff, sm = effects.measure(api, acts, settings(args), rep.get("mode") == "profit", today or dt.date.today(), basis=args.basis)
+    tr = rep.get("tracking") or {}
+    blind = list(tr.get("gaps") or []) + ([{"since": tr["since"], "until": "9999"}] if tr.get("suspect") else [])
+    eff, sm = effects.measure(api, acts, settings(args), rep.get("mode") == "profit", today or dt.date.today(), basis=args.basis, blind=blind)
     if eff:
         rep["effects"], rep["effectsSummary"] = eff, sm
         summary(f"📏 적용 효과: {sm['measured']}건 중 좋아짐 {sm['better']} · 나빠짐 {sm['worse']}")
@@ -577,7 +579,7 @@ def add_creatives(rep: dict, views: list[dict], made: list[dict]) -> None:
         c = creatives.build(rep, views, made)
         if c:
             rep["diagnosis"]["creative"] = c
-            rep["diagnosis"]["todo"] = list(rep["diagnosis"].get("todo") or []) + creatives.todo(c)
+            rep["diagnosis"]["todo"] = list(rep["diagnosis"].get("todo") or []) + ([] if diagnose.quiet(rep) else creatives.todo(c))
     except Exception as e:     # noqa: BLE001
         summary(f"⚠️ 소재 성적표 1곳을 만들지 못했습니다 ({type(e).__name__})")
 
