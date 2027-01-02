@@ -2295,7 +2295,7 @@ class WatchTest(unittest.TestCase):
         prof = {"days": 14, "until": "2026-11-29", "hour": {str(h): {"salesAmt": 14000, "clkCnt": 14} for h in range(24)}}
         api = self.hourly_api({})
         api.stats = lambda cid, ids, since, until, fields=None, chunk=100: {"cmp-1": {"salesAmt": 40000, "clkCnt": 10}}
-        self.assertEqual(watch.check_client(api, "1", self.now(15)), [])                       # 평소 값이 없으면 판단 안 함
+        self.assertEqual(watch.check_client(api, "1", self.now(15)), [])                       # 평소 값이 없고 하루 평균의 2배도 아니면 조용히
         self.assertEqual([x["type"] for x in watch.check_client(api, "1", self.now(15), prof)], ["spike"])
         old = dict(prof, until="2026-11-20")                                                     # 오래된 값은 쓰지 않음
         self.assertEqual(watch.check_client(api, "1", self.now(15), old), [])
@@ -2364,6 +2364,32 @@ class WatchTest(unittest.TestCase):
             self.assertNotIn(b"salesAmt", Path(path).read_bytes())            # 캐시로 넘어가는 파일은 잠겨 있음
         with mock.patch.dict(os.environ, {"DASHBOARD_TOKEN": "바뀐 열쇠"}):
             self.assertEqual(watch.load_profiles(os.path.join(d, "hourly-profile-*.json")), {})     # 못 열면 처음 도는 날처럼
+
+    def test_spending_without_usual_hours(self):
+        """평소 시간대 값이 없어도: 2주 쉬던 계정이 돈을 쓰면 알리고, 나가던 계정은 하루 평균의 2배부터 급증."""
+        import watch
+
+        def kinds(today, by_day, prof=None):
+            api, calls = self.hourly_api({}), []
+            def stats(cid, ids, since, until, fields=None, chunk=100):
+                calls.append(since)
+                if since == "2026-11-30":
+                    return {"cmp-1": {"salesAmt": today, "clkCnt": 5}}
+                return {"cmp-1": {"salesAmt": sum(v for d, v in by_day.items() if since <= d <= until), "clkCnt": 1}}
+            api.stats = stats
+            a = watch.check_client(api, "1", self.now(15), prof)
+            return [(x["type"], x["level"]) for x in a], len(calls)
+
+        self.assertEqual(kinds(30000, {})[0], [("restart", "주의")])                               # 고객에게는 안 감
+        self.assertEqual(kinds(30000, {"2026-11-10": 90000})[0], [("restart", "주의")])            # 2주보다 옛날은 셈하지 않음
+        self.assertEqual(kinds(19000, {}), ([], 1))                                                # 적은 돈이면 더 묻지도 않음
+        usual = {"2026-11-29": 20000, "2026-11-27": 30000}
+        self.assertEqual(kinds(50000, usual)[0], [("spike", "높음")])                              # 쉰 날은 평균에서 뺌
+        self.assertEqual(kinds(49000, usual)[0], [])
+        self.assertEqual(kinds(90000, {"2026-11-29": 20000})[0], [])                               # 하루치만으로 판단 안 함
+        self.assertEqual(kinds(90000, {"2026-11-18": 20000})[0], [])
+        prof = {"days": 14, "until": "2026-11-29", "hour": {str(h): {"salesAmt": 70000, "clkCnt": 14} for h in range(24)}}
+        self.assertEqual(kinds(50000, {}, prof), ([], 1))                                          # 평소 값이 있으면 예전 그대로
 
     def test_single_client_rerun_keeps_the_others(self):
         """한 고객만 다시 분석해도 같은 묶음의 다른 고객 값이 남음. 일주일 지난 값은 버리고, 두 파일에 있으면 새것을 씀."""
