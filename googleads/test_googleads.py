@@ -355,8 +355,14 @@ geff = _load("g_effects", "effects.py")
 
 class EffectsTest(unittest.TestCase):
     class FakeApi:
+        rest = ()
+
         def __init__(self):
             self.queries = []
+
+        def daily(self, cid, since, until):
+            days = (dt.date.fromisoformat(since) + dt.timedelta(days=i) for i in range((dt.date.fromisoformat(until) - dt.date.fromisoformat(since)).days + 1))
+            return [{"date": d.isoformat(), "cost": 0 if d.isoformat() in self.rest else 5000} for d in days]
 
         def search(self, cid, q):
             self.queries.append(q)
@@ -401,6 +407,12 @@ class MarketTest(unittest.TestCase):
     """시장 보정: 계정 전체가 같이 오른 만큼은 내 변경의 공이 아님."""
 
     class Api:
+        rest = ()
+
+        def daily(self, cid, since, until):
+            days = (dt.date.fromisoformat(since) + dt.timedelta(days=i) for i in range((dt.date.fromisoformat(until) - dt.date.fromisoformat(since)).days + 1))
+            return [{"date": d.isoformat(), "cost": 0 if d.isoformat() in self.rest else 5000} for d in days]
+
         def search(self, cid, q):
             before = "'2026-11-17' AND '2026-11-30'" in q
             acct = "FROM customer" in q
@@ -409,6 +421,16 @@ class MarketTest(unittest.TestCase):
                 return [{"metrics": {"conversions": 1, "conversionsValue": v}}]
             cost = (500000 if before else 550000) if acct else 50000
             return [{"metrics": {"costMicros": str(cost * 1_000_000), "clicks": 1000 if acct else 100}}]
+
+    def test_rest_days_are_left_out(self):
+        """바꾼 뒤 5일을 쉬었으면 앞 기간도 나간 날수(9일)만큼만 쳐서 견줌. 너무 오래 쉬었으면 아직 말하지 않음."""
+        acts = [{"id": 1, "op": "budget_up", "doneAt": "2026-12-01T03:00:00Z", "target": {"campaignId": "102"}}]
+        api = self.Api()
+        api.rest = {f"2026-12-{d:02d}" for d in range(5, 10)}
+        e = geff.measure(api, "1", acts, Settings(margin=40), dt.date(2026, 12, 16))[0]
+        self.assertEqual((e["days"], e["halted"], e["before"]["sales"]), (9, 5, round(100000 * 9 / 14)))
+        api.rest = {f"2026-12-{d:02d}" for d in range(3, 13)}
+        self.assertEqual(geff.measure(api, "1", acts, Settings(margin=40), dt.date(2026, 12, 16)), [])
 
     def test_market_rise_is_not_my_credit(self):
         s = Settings(margin=40)

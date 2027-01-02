@@ -937,6 +937,51 @@ class TrackingGap(unittest.TestCase):
         run = lambda b: effects.measure(Api(), acts, Settings(margin=40), True, dt.date(2026, 3, 30), blind=b)[1]["measured"]     # noqa: E731
         self.assertEqual((run([]), run([{"since": "2026-03-20", "until": "2026-03-22"}])), (1, 0))
 
+    def test_effects_leave_out_rest_days(self):
+        """예산을 늘린 뒤 가게가 5일 쉬면: 쉰 날을 빼고 하루끼리 견줘 '나빠짐'이 아니어야. 쉬던 때와 견준 '좋아짐'도 마찬가지."""
+        import effects
+        act = [{"id": 1, "objId": "5", "kind": "budget", "doneAt": "2026-03-15T00:00:00Z"}]
+
+        def go(rest, per=(50000, 50000)):
+            class Api:
+                def object_window(self, _o, a, b, **k):
+                    days = [d for d in (dt.date.fromisoformat(a) + dt.timedelta(days=i) for i in range(14)) if d.isoformat() <= b and d.isoformat() not in rest]
+                    return {"cost": 10000.0 * len(days), "sales": float(per[a > "2026-03-15"]) * len(days), "clk": 10.0 * len(days), "leads": 0.0, "objective": "OUTCOME_SALES"}
+            costs = lambda a, b: {d.isoformat(): 10000.0 for d in (dt.date.fromisoformat(a) + dt.timedelta(days=i) for i in range(60)) if d.isoformat() <= b and d.isoformat() not in rest}     # noqa: E731
+            m = lambda c: effects.measure(Api(), act, Settings(margin=40, vat=True), True, dt.date(2026, 3, 30), costs=c)[0]      # noqa: E731
+            return m(None), m(costs)
+        after, before = {f"2026-03-{d}" for d in range(20, 25)}, {f"2026-03-{d:02d}" for d in range(5, 10)}
+        old, new = go(after)
+        self.assertEqual((old[0]["verdict"], new[0]["verdict"], new[0]["days"], new[0]["halted"], new[0]["gain"]), ("나빠짐", "비슷", 9, 5, 0))
+        old, new = go(before)
+        self.assertEqual((old[0]["verdict"], new[0]["verdict"], new[0]["days"]), ("좋아짐", "비슷", 14))
+        self.assertEqual(go(after, (50000, 20000))[1][0]["verdict"], "나빠짐", "정말 나빠진 것은 그대로 잡음")
+        self.assertEqual(go({f"2026-03-{d}" for d in range(18, 28)})[1], [], "열흘을 쉬어 견줄 날이 모자라면 아직 말하지 않음")
+        self.assertNotIn("halted", go({"2026-03-21", "2026-03-22"})[1][0], "주말 이틀은 평소 모습")
+        from idle_days import halted_days
+        self.assertEqual(halted_days({"2026-03-01": 1, "2026-03-05": 1}, "2026-03-01", "2026-03-07"), {"2026-03-02", "2026-03-03", "2026-03-04"})
+
+    def test_effects_wait_when_daily_spend_fails(self):
+        class Api:
+            def daily_spend(self, *a):
+                raise run.MetaAdsError("x", 1)
+
+        class Dash:
+            def actions(self, acct):
+                return [{"id": 7, "objId": "5", "kind": "budget", "doneAt": "2026-12-05T01:00:00Z"}]
+        rep = {"mode": "profit"}
+        with contextlib_redirect():
+            run.add_effects(Api(), Dash(), "1", rep, _parse(["sync"]), today=dt.date(2026, 12, 20))
+        self.assertNotIn("effects", rep)
+
+    def test_daily_spend_reads_account_level(self):
+        import meta_api
+        api = meta_api.MetaAds.__new__(meta_api.MetaAds)
+        seen = []
+        api.pages = lambda path, params: seen.append((path, params)) or [{"date_start": "2026-03-01", "spend": "1200"}]
+        self.assertEqual(api.daily_spend("1", "2026-03-01", "2026-03-02"), {"2026-03-01": 1200.0})
+        self.assertEqual((seen[0][0], seen[0][1]["level"], seen[0][1]["time_increment"]), ("act_1/insights", "account", 1))
+
     def test_diagnosis_with_gap_and_quiet_account(self):
         import diagnose as dg
         rep = self.run_it(gap=range(10, 20))
@@ -1306,6 +1351,9 @@ class EffectsTest(unittest.TestCase):
             def object_window(self, obj, since, until, basis="click"):
                 calls.append((obj, since, until))
                 return {"cost": 90000.0, "sales": 400000.0, "clk": 300.0} if since < "2026-12-05" else {"cost": 108000.0, "sales": 380000.0, "clk": 320.0}
+
+            def daily_spend(self, acct, since, until):
+                return {f"2026-{m}-{d:02d}": 9000.0 for m, last in (("11", 30), ("12", 19)) for d in range(1, last + 1)}
 
         class Dash:
             def actions(self, acct):
