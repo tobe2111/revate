@@ -965,6 +965,9 @@ def save_hourly(cid: str, prof: dict | None) -> None:
         cur = json.loads(Path(path).read_text()) if Path(path).exists() else {}
     except (OSError, ValueError):
         cur = {}
+    # 이어받은 파일에서 일주일 넘은 값은 버림 (떠난 고객 · 다른 묶음으로 옮긴 고객이 쌓이지 않게)
+    old = (dt.date.fromisoformat(prof["until"]) - dt.timedelta(days=7)).isoformat()
+    cur = {k: v for k, v in cur.items() if isinstance(v, dict) and str(v.get("until", "")) >= old} if isinstance(cur, dict) else {}
     cur[str(cid)] = prof
     try:
         Path(path).write_text(json.dumps(cur))

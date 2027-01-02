@@ -25,11 +25,16 @@ import json
 import os
 import re
 import sys
+import time
 import urllib.request
 from email.header import decode_header as _decode_header
 from email.utils import parsedate_to_datetime
 
 IMAP_HOST, IMAP_PORT = "imap.gmail.com", 993
+# 기다리는 시간 한도. 예전엔 한도가 없어 메일 서버나 보안메일 화면이 멈추면 20분을 기다리다 작업이 통째로 취소됐음 (2027-01-01)
+IMAP_WAIT = 60            # 메일 서버가 이만큼(초) 답이 없으면 끊고 다시
+PAGE_WAIT = 5000          # 보안메일 화면의 누르기 · 채우기 (밀리초)
+SECURE_BUDGET = 600       # 보안메일을 여는 데 쓰는 시간 모두 합쳐(초). 넘으면 나머지는 금액 없이 저장하고 다음 실행이 다시 봄
 KST = dt.timezone(dt.timedelta(hours=9))
 
 NTS_SENDER = re.compile(r"국세청|hometax|nts\.go\.kr", re.I)
@@ -134,6 +139,7 @@ class SecureMailReader:
         self.ok = 0
         self.fail: dict[str, int] = {}
         self._pw = self._browser = None
+        self.spent = 0.0
 
     def _start(self) -> bool:
         if self._browser:
@@ -151,8 +157,18 @@ class SecureMailReader:
         self.fail[why] = self.fail.get(why, 0) + 1
 
     def read(self, html: bytes) -> str | None:
-        if len(self.biz_no) != 10 or not self._start():
+        if len(self.biz_no) != 10:
             return None
+        if self.spent >= SECURE_BUDGET:
+            self._note("시간이 모자라 다음에")
+            return None
+        t0 = time.monotonic()
+        try:
+            return self._read(html) if self._start() else None
+        finally:
+            self.spent += time.monotonic() - t0
+
+    def _read(self, html: bytes) -> str | None:
         import tempfile
         path = None
         page = None
@@ -161,6 +177,7 @@ class SecureMailReader:
                 f.write(html)
                 path = f.name
             page = self._browser.new_page(viewport={"width": 1280, "height": 1600})
+            page.set_default_timeout(PAGE_WAIT)
             page.on("dialog", lambda d: (self._note("알림창: 비밀번호 오류?"), d.dismiss()))
             page.goto("file://" + path, wait_until="load", timeout=60000)
             page.wait_for_timeout(1500)
@@ -246,7 +263,7 @@ def folders(imap: imaplib.IMAP4_SSL) -> list[str]:
 def scan(user: str, password: str, days: int, reader: "SecureMailReader | None" = None) -> list[dict]:
     since = (dt.date.today() - dt.timedelta(days=days)).strftime("%d-%b-%Y")
     found: dict[str, dict] = {}
-    imap = imaplib.IMAP4_SSL(IMAP_HOST, IMAP_PORT)
+    imap = imaplib.IMAP4_SSL(IMAP_HOST, IMAP_PORT, timeout=IMAP_WAIT)
     try:
         imap.login(user, password)
         for box in folders(imap):
@@ -325,7 +342,12 @@ def main() -> None:
     biz_no = os.environ.get("BIZ_NO", "").strip()
     reader = SecureMailReader(biz_no) if biz_no else None
     try:
-        invoices = scan(user, password, int(os.environ.get("DAYS", "60") or 60), reader)
+        days = int(os.environ.get("DAYS", "60") or 60)
+        try:
+            invoices = scan(user, password, days, reader)
+        except (OSError, imaplib.IMAP4.abort) as e:      # 연결이 끊기거나 답이 없음: 한 번만 처음부터 다시
+            print(f"메일 서버 연결이 끊겨 다시 시도합니다 ({type(e).__name__})")
+            invoices = scan(user, password, days, reader)
     finally:
         if reader:
             reader.close()

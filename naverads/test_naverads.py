@@ -2361,6 +2361,31 @@ class WatchTest(unittest.TestCase):
         got = watch.load_profiles(os.path.join(d, "hourly-profile-*.json"))
         self.assertEqual(sorted(got), ["1", "2"])
 
+    def test_single_client_rerun_keeps_the_others(self):
+        """한 고객만 다시 분석해도 같은 묶음의 다른 고객 값이 남음. 일주일 지난 값은 버리고, 두 파일에 있으면 새것을 씀."""
+        import watch, run, tempfile
+        d = tempfile.mkdtemp()
+        path = lambda n: os.path.join(d, f"hourly-profile-{n}.json")
+        v = lambda day: {"days": 14, "until": day, "hour": {"9": {"salesAmt": 1, "clkCnt": 1}}}
+        with open(path(0), "w") as f:
+            json.dump({"1": v("2026-11-28"), "2": v("2026-11-29"), "9": v("2026-11-01")}, f)
+        with open(path(1), "w") as f:
+            json.dump({"2": v("2026-11-20")}, f)
+        with mock.patch.dict(os.environ, {"HOURLY_PROFILE_FILE": path(0)}):
+            run.save_hourly("1", v("2026-11-29"))
+        got = watch.load_profiles(os.path.join(d, "hourly-profile-*.json"))
+        self.assertEqual({k: x["until"] for k, x in got.items()}, {"1": "2026-11-29", "2": "2026-11-29"})
+
+    def test_workflow_restores_profiles_before_the_run(self):
+        """실행 전에 앞의 값을 이어받는 단계가 작업 파일에 있어야 위의 합치기가 뜻이 있음."""
+        import run
+        yml = os.path.join(os.path.dirname(os.path.abspath(run.__file__)), "..", ".github", "workflows", "naver-ads-report.yml")
+        if not os.path.exists(yml):
+            self.skipTest("naverads 폴더만 떼어 돌릴 때는 작업 파일이 없음")
+        with open(yml, encoding="utf-8") as f:
+            text = f.read()
+        self.assertLess(text.index("평소 시간대 값 이어받기"), text.index("run: python naverads/run.py"))
+
     def test_unreadable_hours_do_not_raise_stopped(self):
         # 시간대를 못 읽으면 하루 전체 클릭이 0시로 모여 새벽 1시마다 '클릭 0' 알림이 같은 곳에 매일 가던 것
         import watch
