@@ -120,6 +120,29 @@ class NaverAdsError(RuntimeError):
             pass
 
 
+_TEXT_KEYS = ("name", "keyword", "campaignTp", "type", "status", "statusReason", "inspectStatus", "relKeyword", "regTm", "editTm",
+              "nccCampaignId", "nccAdgroupId", "nccKeywordId", "nccAdId")
+_DICT_KEYS = ("ad", "referenceData", "adAttr", "nccQi")
+
+
+def clean_rows(rows, id_key: str = "", where: str = "") -> list[dict]:
+    """네이버가 준 목록에서 못 쓰는 줄(객체가 아님 · 번호 없음)만 빼고, 글자여야 할 칸이 글자가 아니면 바로잡음.
+    예전엔 이상한 줄 하나가 그 고객의 리포트 전체를 멈췄음 (2027-01-02, 이상한 응답을 섞은 시험에서 발견).
+    쓸 줄이 하나도 안 남으면 '없음'으로 여기지 않고 오류를 내 다시 받게 함 (광고가 없는 계정으로 잘못 보지 않게)."""
+    if not rows:
+        return []
+    out = []
+    for r in rows if isinstance(rows, list) else []:
+        if not isinstance(r, dict) or (id_key and not (isinstance(r.get(id_key), str) and r[id_key])):
+            continue
+        fix = {k: "" if r[k] is None or isinstance(r[k], (list, dict, bool)) else str(r[k]) for k in _TEXT_KEYS if k in r and not isinstance(r[k], str)}
+        fix.update({k: {} for k in _DICT_KEYS if k in r and not isinstance(r[k], dict)})
+        out.append({**r, **fix} if fix else r)
+    if not out:
+        raise NaverAdsError(502, "응답 모양이 다름", where)
+    return out
+
+
 def mask_path(path: str) -> str:
     """경로 속 번호 · ID 를 가림 (공개 로그용): /ncc/keywords/nkw-a001-01-0000 → /ncc/keywords/:id"""
     return "/".join(":id" if re.search(r"\d", seg) else seg for seg in path.split("/"))
@@ -284,17 +307,17 @@ class NaverAds:
         return out
 
     def campaigns(self, cid: str) -> list[dict]:
-        return self.get("/ncc/campaigns", cid) or []
+        return clean_rows(self.get("/ncc/campaigns", cid), "nccCampaignId", "GET /ncc/campaigns")
 
     def channels(self, cid: str) -> list[dict]:
         """비즈채널 (광고가 연결된 홈페이지 · 플레이스). 플레이스 채널의 이름이 가게 이름."""
-        return self.get("/ncc/channels", cid) or []
+        return clean_rows(self.get("/ncc/channels", cid), where="GET /ncc/channels")
 
     def adgroups(self, cid: str, campaign_id: str) -> list[dict]:
-        return self.get("/ncc/adgroups", cid, nccCampaignId=campaign_id) or []
+        return clean_rows(self.get("/ncc/adgroups", cid, nccCampaignId=campaign_id), "nccAdgroupId", "GET /ncc/adgroups")
 
     def keywords(self, cid: str, adgroup_id: str) -> list[dict]:
-        return self.get("/ncc/keywords", cid, nccAdgroupId=adgroup_id) or []
+        return clean_rows(self.get("/ncc/keywords", cid, nccAdgroupId=adgroup_id), "nccKeywordId", "GET /ncc/keywords")
 
     def stats(self, cid: str, ids: list[str], since: str, until: str,
               fields: list[str] = STAT_FIELDS, chunk: int = 100) -> dict[str, dict]:
@@ -306,7 +329,7 @@ class NaverAds:
             part = ids[i:i + chunk]
             for row in self._stats_rows(cid, part, fields=fields, timeRange={"since": since, "until": until},
                                         timeIncrement="allDays"):
-                if row.get("id"):
+                if isinstance(row.get("id"), str) and row["id"]:
                     out[row["id"]] = row
         return out
 
@@ -315,7 +338,7 @@ class NaverAds:
     # 하나씩 물어도 전부 거절되면 대상 문제가 아니라 요청 자체의 문제이므로 원래 오류를 그대로 낸다.
     def _stats_rows(self, cid: str, part: list[str], **params) -> list[dict]:
         def rows_of(res):
-            return list(res.get("data", []) if isinstance(res, dict) else (res or []))
+            return clean_rows(res.get("data") if isinstance(res, dict) else res, where="GET /stats")
         try:
             return rows_of(self._stats_call(cid, ids=",".join(part), **params) or {})
         except NaverAdsError as e:
@@ -433,11 +456,11 @@ class NaverAds:
 
     def ad_extensions(self, cid: str, adgroup_id: str) -> list[dict]:
         """광고그룹에 붙은 확장소재(이미지 · 서브링크 · 가격 · 홍보문구 · 전화 등). 읽기만."""
-        return self.get("/ncc/ad-extensions", cid, ownerId=adgroup_id) or []
+        return clean_rows(self.get("/ncc/ad-extensions", cid, ownerId=adgroup_id), where="GET /ncc/ad-extensions")
 
     def ads(self, cid: str, adgroup_id: str) -> list[dict]:
         """광고그룹의 소재(문구 광고·쇼핑 상품 광고)."""
-        return self.get("/ncc/ads", cid, nccAdgroupId=adgroup_id) or []
+        return clean_rows(self.get("/ncc/ads", cid, nccAdgroupId=adgroup_id), "nccAdId", "GET /ncc/ads")
 
     def stats_breakdown(self, cid: str, ids: list[str], since: str, until: str, breakdown: str,
                         fields: list[str] = STAT_FIELDS, chunk: int = 100) -> dict[str, dict]:
@@ -664,7 +687,7 @@ class NaverAds:
         if not hints:
             return []
         res = self.get("/keywordstool", cid, hintKeywords=",".join(hints), showDetail=1) or {}
-        return res.get("keywordList", [])
+        return clean_rows(res.get("keywordList") if isinstance(res, dict) else res, "relKeyword", "GET /keywordstool")
 
 
 MAX_REASONABLE = 1e11     # 광고 지표로 나올 수 없는 크기(1,000억)는 잘못 들어온 값으로 봄
