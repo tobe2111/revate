@@ -343,8 +343,9 @@ def analyze(daily: list[dict], recent: list[dict], prior: list[dict], s: Setting
                  if len(ranked) > 1 else "입니다." if ranked else "")
         tail = ("" if lead_info["valueSource"] == "manual" else
                 " 신청 1건이 평균 얼마의 매출이 되는지(계약률 × 계약 금액) 알려 주시면 실제 이익까지 계산합니다.")
-        insights.append({"type": "leads", "title": f"상담 신청 {round(lead_info['count']):,}건 · 건당 {lead_info['cpl']:,}원",
-                         "detail": (best + worst + tail).strip()})
+        insights.append({"type": "leads", "title": f"상담 신청 {round(lead_info['count']):,}건 · 건당 {lead_info['cpl']:,}원" if lead_info["count"] else "아직 상담 신청이 없습니다",
+                         "detail": (best + worst + tail).strip() if lead_info["count"] else
+                                   "막 시작했다면 며칠은 지켜봐 주세요. 사흘 넘게 0건이면 직접 신청해 보고, 메타에 잡히는지부터 확인하세요."})
     if tired:
         insights.append({"type": "fatigue", "title": f"지친 소재 {len(tired)}개",
                          "detail": "같은 사람에게 너무 자주 보여 클릭률이 떨어졌습니다. 같은 메시지를 새 이미지·영상으로 바꿔 보세요: "
@@ -396,7 +397,7 @@ def analyze(daily: list[dict], recent: list[dict], prior: list[dict], s: Setting
         "breakEvenRoas": round(1 / m, 3),
         "totals": {"cost": round(cost), "imp": round(sum(i.imp for i in ads)), "clk": round(sum(i.clk for i in ads)),
                    "metaSales": round(meta_sales), "clickSales": round(click_sales), "viewSales": round(view_sales),
-                   "sales": round(real), "profit": round(profit + lead_profit), "buyCost": round(buy_cost),
+                   "sales": round(real), "conv": round(sum(i.conv for i in ads if not i.extra.get("isLead"))), "profit": round(profit + lead_profit), "buyCost": round(buy_cost),
                    "leadCost": round(cost - buy_cost), "leadProfit": round(lead_profit),
                    "metaRoas": round(meta_sales / buy_cost, 3) if buy_cost else 0,
                    "realRoas": round(real / buy_cost, 3) if buy_cost else 0,
