@@ -6,10 +6,10 @@ name: 광고 분석 검사
 # 고객 계정 · 네트워크 · 비밀 값을 쓰지 않음 (가상 계정만).
 on:
   pull_request:
-    paths: [naverads/**, outreach/send.py, .github/workflows/outreach.yml, .github/workflows/naverads-ci.yml]
+    paths: [naverads/**, invoices/**, outreach/send.py, .github/workflows/outreach.yml, .github/workflows/naverads-ci.yml]
   push:
     branches: [main]
-    paths: [naverads/**, outreach/send.py, .github/workflows/outreach.yml, .github/workflows/naverads-ci.yml]
+    paths: [naverads/**, invoices/**, outreach/send.py, .github/workflows/outreach.yml, .github/workflows/naverads-ci.yml]
   workflow_dispatch:
 
 permissions:
@@ -31,6 +31,8 @@ jobs:
       - run: pip install --quiet -r naverads/requirements.txt
       - name: 시험
         run: python -m unittest naverads/test_naverads.py
+      - name: 시험 (세금계산서 메일 확인)
+        run: python -m unittest invoices/test_invoices.py
       # 아침 리포트는 naverads 폴더만 내려받음. 다른 폴더에 기대는 시험이 들어오면 아침에야 깨지므로 같은 조건으로 한 번 더
       - name: 아침 실행과 같은 조건으로 시험 (naverads 폴더만)
         run: |

@@ -39,7 +39,7 @@ sys.path.insert(0, str(HERE.parent / "naverads"))
 
 from analyze import Settings                                    # noqa: E402
 from analyze_google import analyze, conversion_check              # noqa: E402
-from google_api import GoogleAds, GoogleAdsError, dashed, digits  # noqa: E402
+from google_api import HINTS, GoogleAds, GoogleAdsError, dashed, digits  # noqa: E402
 import demo as demo_data                                        # noqa: E402
 import effects                                                  # noqa: E402
 import month_google                                             # noqa: E402
@@ -61,6 +61,19 @@ def summary(line: str) -> None:
     if path:
         with open(path, "a", encoding="utf-8") as f:
             f.write(line + "\n\n")
+
+
+ALERT_NAMES = {"spike": "광고비 급증", "stopped": "광고 멈춤"}
+
+
+def alert_line(al: dict) -> str:
+    """이상 신호 한 줄. GitHub 실행 기록은 공개라 종류만 (배수 · 날짜 수 · 금액은 홈페이지 화면과 메일에서)."""
+    return f"🚨 이상 신호: {ALERT_NAMES.get(al.get('type', ''), '확인 필요')}" if CI else f"🚨 {al.get('title', '')}"
+
+
+def hint(e: GoogleAdsError) -> str:
+    """고칠 방법. 모르는 오류는 구글이 보낸 말에 계정 번호 · 이름이 섞일 수 있어 공개 기록에는 남기지 않음."""
+    return e.hint if not CI or e.hint in HINTS.values() else "구글 광고 API 오류 (내 컴퓨터에서 돌리면 자세한 말이 나옵니다)"
 
 
 def periods(today: dt.date) -> tuple[dt.date, dt.date]:
@@ -267,7 +280,7 @@ def build(api: GoogleAds, cid: str, s: Settings, today: dt.date, brand_terms=Non
                 rep["setupPlan"] = plan
         except GoogleAdsError as e:     # 키워드 도구는 '기본 접근' 이상 개발자 토큰이 있어야 함
             rep.setdefault("diagnostics", []).append(f"세팅안 실패: {e.code}")
-            summary(f"⚠️ 세팅안을 만들지 못했습니다 ({e.code}) → {e.hint}")
+            summary(f"⚠️ 세팅안을 만들지 못했습니다 ({e.code}) → {hint(e)}")
     for key, what, read in (("ends", "캠페인 종료일", api.campaign_ends), ("policy", "광고 제한 이유", api.ad_policy)):
         try:
             rep[key] = read(cid)
@@ -415,7 +428,7 @@ def dry_run(api: GoogleAds, cid: str) -> bool:
             summary(f"  ✅ {name}: {n}줄")
         except GoogleAdsError as e:
             ok = False
-            summary(f"  ❌ {name} 실패 ({e.code}) → {e.hint}")
+            summary(f"  ❌ {name} 실패 ({e.code}) → {hint(e)}")
         except Exception as e:      # noqa: BLE001
             ok = False
             summary(f"  ❌ {name} 실패 ({type(e).__name__})")
@@ -427,12 +440,15 @@ def dry_run(api: GoogleAds, cid: str) -> bool:
         summary(f"  ✅ 시험 분석: 제안 {len(rep['proposals'])}건" + (" (" + ", ".join(f"{k} {v}" for k, v in by.items()) + ")" if by else "")
                 + " · 아무것도 바꾸지 않았습니다")
         for al in rep.get("alerts", []):
-            summary(f"     🚨 {al.get('title', '')}")
-        for i in rep.get("insights", [])[:5]:
-            summary(f"     · {i.get('title', '')}")
+            summary("     " + alert_line(al))
+        if CI:      # 안내 제목에는 금액 · 개수가 들어 있음
+            summary(f"     · 안내 {len(rep.get('insights', []))}개")
+        else:
+            for i in rep.get("insights", [])[:5]:
+                summary(f"     · {i.get('title', '')}")
     except Exception as e:      # noqa: BLE001
         ok = False
-        summary(f"  ❌ 시험 분석 실패 ({type(e).__name__}: {str(e)[:120]})")
+        summary(f"  ❌ 시험 분석 실패 ({type(e).__name__}" + ("" if CI else f": {str(e)[:120]}") + ")")
     return ok
 
 
@@ -447,14 +463,14 @@ def cmd_check(args) -> int:
         api.access_token()
         summary("✅ 구글 로그인(갱신 토큰) 정상")
     except GoogleAdsError as e:
-        summary(f"❌ 구글 로그인 실패 ({e.code}) → {e.hint}")
+        summary(f"❌ 구글 로그인 실패 ({e.code}) → {hint(e)}")
         return 1
     ok = True
     try:
         acc = api.accessible()
         summary(f"✅ 이 로그인으로 바로 볼 수 있는 계정: {len(acc)}개")
     except GoogleAdsError as e:
-        summary(f"❌ 계정 목록 실패 ({e.code}) → {e.hint}")
+        summary(f"❌ 계정 목록 실패 ({e.code}) → {hint(e)}")
         return 1
     if api.login_customer_id:
         try:
@@ -463,7 +479,7 @@ def cmd_check(args) -> int:
             summary(f"✅ 관리자 계정 아래 광고 계정 {len(kids)}개" + (f" (테스트 계정 {tests}개)" if tests else ""))
         except GoogleAdsError as e:
             ok = False
-            summary(f"⚠️ 관리자 계정의 하위 계정 목록 실패 ({e.code}) → {e.hint}")
+            summary(f"⚠️ 관리자 계정의 하위 계정 목록 실패 ({e.code}) → {hint(e)}")
     else:
         summary("⚠️ GOOGLE_ADS_LOGIN_CUSTOMER_ID(관리자 계정 번호)가 없습니다. 대행사 관리자 계정으로 여러 광고주를 보려면 넣어 주세요.")
     cids = [args.account] if args.account else []
@@ -483,7 +499,7 @@ def cmd_check(args) -> int:
                 summary("⚠️ 원화(KRW)가 아닌 계정입니다. 금액은 그 통화 그대로 계산됩니다.")
         except GoogleAdsError as e:
             ok = False
-            summary(f"❌ 광고 계정 {show} 확인 실패 ({e.code}) → {e.hint}")
+            summary(f"❌ 광고 계정 {show} 확인 실패 ({e.code}) → {hint(e)}")
             continue
         ok = dry_run(api, cid) and ok
     try:
@@ -503,7 +519,7 @@ def cmd_report(args) -> int:
     try:
         rep = build(api, cid, settings_of(None, args), dt.date.today())
     except GoogleAdsError as e:
-        summary(f"❌ 구글 성과 조회 실패 ({e.code}) → {e.hint}")
+        summary(f"❌ 구글 성과 조회 실패 ({e.code}) → {hint(e)}")
         return 1
     if CI:     # 공개 로그: 개수만. 결과 파일도 올리지 않음
         summary(f"✅ 분석 완료: 캠페인 {len(rep['campaigns'])}개 · 키워드 {len(rep['keywords'])}개 · 제안 {len(rep['proposals'])}건")
@@ -585,11 +601,11 @@ def cmd_sync(args) -> int:
             props += len(rep["proposals"])
             months += add_monthly(api, dash, cid, a, s, rep)
             for al in rep.get("alerts", []):    # 그날 바로 알아야 하는 일 (계정 번호는 CI 로그에 남기지 않음)
-                summary(f"🚨 {al['title']}" + ("" if CI else f" ({dashed(cid)})"))
+                summary(alert_line(al) + ("" if CI else f" ({dashed(cid)})"))
         except GoogleAdsError as e:
             failed += 1
             tell_fail(dash, cid, e)
-            summary(f"⚠️ 계정 1곳 실패 ({e.code}) → {e.hint}" if CI else f"⚠️ {dashed(cid)} 실패 ({e.code}) → {e.hint}")
+            summary(f"⚠️ 계정 1곳 실패 ({e.code}) → {hint(e)}" if CI else f"⚠️ {dashed(cid)} 실패 ({e.code}) → {hint(e)}")
         except Exception as e:     # noqa: BLE001
             failed += 1
             tell_fail(dash, cid, e)

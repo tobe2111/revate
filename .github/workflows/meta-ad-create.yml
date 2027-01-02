@@ -55,17 +55,12 @@ jobs:
           META_ACCESS_TOKEN: ${{ secrets.META_ACCESS_TOKEN }}
           META_APP_SECRET: ${{ secrets.META_APP_SECRET }}
           META_AD_ACCOUNT_ID: ${{ secrets.META_AD_ACCOUNT_ID }}
-          ADSET: ${{ inputs.adset }}
-          PAGE: ${{ inputs.page }}
-          LINK: ${{ inputs.link }}
-          HEADLINE: ${{ inputs.headline }}
-          MESSAGE: ${{ inputs.message }}
-          IMAGE_URL: ${{ inputs.image_url }}
-          CTA: ${{ inputs.cta }}
-          CONFIRM: ${{ inputs.confirm }}
+        # 문구 · 번호를 env 에 적으면 공개 기록에 그대로 찍혀, 실행 때 받은 값을 파일에서 바로 읽음
         run: |
+          val() { jq -r --arg k "$1" '.inputs[$k] // ""' "$GITHUB_EVENT_PATH"; }
+          CONFIRM="$(val confirm)"
           EXTRA=""
           if [ "$CONFIRM" = "만들기" ]; then EXTRA="--yes"; elif [ -n "$CONFIRM" ]; then
             echo "확인 칸에는 '만들기' 만 넣을 수 있습니다. 아무것도 만들지 않았습니다."; exit 1; fi
-          python metaads/create_ad.py --adset "$ADSET" --page "$PAGE" --link "$LINK" \
-            --headline "$HEADLINE" --message "$MESSAGE" --image "$IMAGE_URL" --cta "$CTA" $EXTRA
+          python metaads/create_ad.py --adset "$(val adset)" --page "$(val page)" --link "$(val link)" \
+            --headline "$(val headline)" --message "$(val message)" --image "$(val image_url)" --cta "$(val cta)" $EXTRA

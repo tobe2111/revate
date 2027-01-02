@@ -110,6 +110,12 @@ function leadSheet_(accountId) {
   return sh;
 }
 
+/** 신청자가 적은 글이 수식으로 읽히지 않고 글자 그대로 들어가게 (앞의 ' 는 시트가 '글자'로 보라는 표시, 화면에는 안 보임). */
+function plain_(v) {
+  const s = String(v || '');
+  return /^(\s*[=+\-@]|[\t\r\n])/.test(s) ? "'" + s : s;
+}
+
 /** 새 신청자만 쌓고, 개수만 돌려줌. */
 function append_(accountId, leads) {
   accountId = cleanId_(accountId);
@@ -123,8 +129,8 @@ function append_(accountId, leads) {
     const id = String(x.id || '');
     if (!id || seen[id]) return;
     seen[id] = true;
-    rows.push([String(x.created || ''), String(x.name || ''), String(x.phone || ''), String(x.email || ''),
-               String(x.answers || ''), String(x.ad || ''), id, now]);
+    rows.push([plain_(x.created), plain_(x.name), plain_(x.phone), plain_(x.email),
+               plain_(x.answers), plain_(x.ad), plain_(id), now]);
   });
   if (rows.length) sh.getRange(sh.getLastRow() + 1, 1, rows.length, HEAD.length).setValues(rows);
   return { added: rows.length, skipped: leads.length - rows.length };

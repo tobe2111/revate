@@ -167,7 +167,7 @@ jobs:
         timeout-minutes: 3
         run: python -m unittest -b naverads/test_naverads.py
 
-      # AI 답 보관함 (키워드 · 검색어 뜻은 날마다 안 바뀜, 30일 보관해 같은 질문을 매일 다시 묻지 않음)
+      # AI 답 보관함 (키워드 · 검색어 뜻은 날마다 안 바뀜, 30일 보관해 같은 질문을 매일 다시 묻지 않음). 아래 세 파일은 모두 대시보드 열쇠로 암호화됨 (naverads/vault.py)
       - name: AI 답 보관함 꺼내기
         if: steps.done.outputs.cache-hit != 'true'
         uses: actions/cache/restore@v4
@@ -202,7 +202,6 @@ jobs:
           AI_CACHE_FILE: .ai-cache.json
           REPORT_STORE_FILE: .report-store.bin
           HOURLY_PROFILE_FILE: hourly-profile-${{ matrix.shard }}.json
-          ONLY: ${{ inputs.only }}
           # 'resend' 를 켠 손 실행만 오늘 이미 보낸 고객에게도 다시 보냄 (기본은 못 받은 고객에게만)
           FORCE_RESEND: ${{ github.event_name == 'workflow_dispatch' && inputs.resend && '1' || '' }}
           MONTH: ${{ inputs.month }}
@@ -232,7 +231,9 @@ jobs:
           SMTP_USER: ${{ secrets.SMTP_USER }}
           SMTP_PASS: ${{ secrets.SMTP_PASS }}
           REPORT_TO: ${{ secrets.REPORT_TO }}
-        run: python naverads/run.py
+        # 고객 번호(only)는 env 에 적으면 공개 기록에 그대로 찍혀, 실행 때 받은 값을 파일에서 바로 읽음
+        run: |
+          ONLY="$(jq -r '.inputs.only // ""' "$GITHUB_EVENT_PATH")" python naverads/run.py
 
       - name: 보고서 보관함 저장
         if: always() && steps.run.outcome != 'skipped' && hashFiles('.report-store.bin') != ''

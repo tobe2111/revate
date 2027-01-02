@@ -151,11 +151,17 @@ def kst(t: str) -> str:
         return t or ""
 
 
+def plain_cell(v: str) -> str:
+    """신청자가 적은 글이 시트에서 수식으로 읽히지 않고 글자 그대로 보이게 (앞에 ' 를 붙이면 시트가 글자로 봄, 화면에는 안 보임)."""
+    v = str(v or "")
+    return "'" + v if re.match(r"\s*[=+\-@]|[\t\r\n]", v) else v
+
+
 def sheet_row(lead: dict) -> dict:
     """시트에 보낼 한 줄 (사람이 읽기 좋게)."""
-    return {"id": lead["id"], "created": kst(lead["created"]), "name": lead["name"], "phone": kr_phone(lead["phone"]),
-            "email": lead["email"], "ad": lead["ad"],
-            "answers": " / ".join(f"{k}: {v}" for k, v in lead["answers"].items() if v)}
+    return {"id": lead["id"], "created": kst(lead["created"]), "name": plain_cell(lead["name"]), "phone": plain_cell(kr_phone(lead["phone"])),
+            "email": plain_cell(lead["email"]), "ad": plain_cell(lead["ad"]),
+            "answers": plain_cell(" / ".join(f"{k}: {v}" for k, v in lead["answers"].items() if v))}
 
 
 def masked(lead: dict) -> str:

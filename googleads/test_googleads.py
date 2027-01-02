@@ -15,6 +15,7 @@ import sys
 import tempfile
 import unittest
 import urllib.error
+from unittest import mock
 from pathlib import Path
 
 for _k in [k for k in os.environ if k.startswith(("GOOGLE_ADS_", "ANTHROPIC_", "ACTIONS_ID_TOKEN_", "GITHUB_", "DASHBOARD_"))]:
@@ -328,6 +329,21 @@ class RestDayTest(unittest.TestCase):
         self.assertEqual(self.types([30] * 18 + [0]), ["stopped"])            # 주말에도 켜던 가게의 1/1 은 알림
         self.assertEqual(self.types([30] * 14 + [0] * 5 + [30]), [])          # 닷새 쉬고 다시 켠 날
         self.assertEqual(self.types([30] * 14 + [0] * 5 + [90]), ["spike"])   # 진짜 급증은 그대로
+
+
+class PublicLogTest(unittest.TestCase):
+    def test_kind_only_in_public_log(self):
+        run = _load("g_run_public", "run.py")
+        from google_api import HINTS, GoogleAdsError
+        al = {"type": "stopped", "title": "광고가 19일째 나가지 않고 있습니다"}
+        known, other = GoogleAdsError(401, "UNAUTHENTICATED", "x"), GoogleAdsError(400, "OTHER", "customer 123-456-7890 '이름'")
+        with mock.patch.object(run, "CI", True):
+            self.assertEqual(run.alert_line(al), "🚨 이상 신호: 광고 멈춤")
+            self.assertEqual(run.hint(known), HINTS["UNAUTHENTICATED"])
+            self.assertNotIn("123", run.hint(other))
+        with mock.patch.object(run, "CI", False):
+            self.assertIn("19일", run.alert_line(al))
+            self.assertIn("123", run.hint(other))
 
 
 if __name__ == "__main__":

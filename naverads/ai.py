@@ -430,7 +430,7 @@ INTENT_MAX_TERMS = 60
 
 # ───────── AI 답 보관 (같은 질문을 매일 다시 묻지 않음) ─────────
 # 키워드 · 검색어의 '뜻'은 날마다 바뀌지 않음. 매일 17곳 × 수백 개를 다시 묻던 것을 30일 보관해 비용을 줄임.
-# AI_CACHE_FILE 이 있을 때만 (매일 실행이 GitHub 캐시로 이어 붙임). 업체 · 검색어는 해시로만 남김.
+# AI_CACHE_FILE 이 있을 때만 (매일 실행이 GitHub 캐시로 이어 붙임). 업체 · 검색어는 해시로만 남기고, 답에 검색어가 섞일 수 있어 파일은 잠가서 저장 (vault).
 CACHE_DAYS = 30
 _cache: dict | None = None
 
@@ -444,10 +444,11 @@ def _cache_load() -> dict:
             import atexit
             atexit.register(cache_save)          # 실행이 어떻게 끝나든(중간 실패 포함) 모은 답은 남김
             try:
-                raw = json.loads(open(path, encoding="utf-8").read())
+                from vault import read
+                raw = read(path, "ai-cache")[0] or {}
                 cut = time.time() - CACHE_DAYS * 86400
                 _cache = {k: v for k, v in raw.items() if isinstance(v, list) and len(v) == 2 and v[0] >= cut}
-            except (OSError, ValueError):
+            except (OSError, ValueError, AttributeError):
                 _cache = {}
     return _cache
 
@@ -472,8 +473,8 @@ def cache_save() -> None:
     path = os.environ.get("AI_CACHE_FILE", "")
     if path and _cache is not None:
         try:
-            with open(path, "w", encoding="utf-8") as f:
-                json.dump(_cache, f)
+            from vault import write
+            write(path, _cache, "ai-cache")
         except OSError:
             pass
 
