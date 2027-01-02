@@ -490,6 +490,9 @@ class ApplyTest(unittest.TestCase):
         self.assertIn("끄고", both["c1"]["skip"])
         self.assertIn("3일", self._cbo(s1=self.live("s1", budget=0, updated="2026-12-12T00:00:00+0000"))["c1"]["skip"])
         self.assertIn("학습", self._cbo(s1={**self.live("s1", budget=0), "learning_stage_info": {"status": "LEARNING"}})["c1"]["skip"])
+        gone = {"id": "s", "status": "PAUSED", "effective_status": "PAUSED"}
+        self.assertIn("모두 꺼져", self._cbo(s1=gone, s2=gone)["c1"]["skip"])            # 이미 멈춘 캠페인의 예산을 계속 줄이지 않음
+        self.assertIsNone(self._cbo(s1=gone)["c1"]["skip"])
         self.assertIn("최소", self._cbo(budget=3600)["c1"]["skip"])                    # 2,900원은 켜진 세트 2개의 최소(3,000원)보다 적음
 
     def test_moves_skip_campaign_budget(self):

@@ -14,7 +14,7 @@
 안전장치
   - 지금 켜져 있는(ACTIVE) 것만 건드림
   - 최근 COOLDOWN_DAYS 일 안에 바뀐 것은 건너뜀 (메타가 다시 학습 중일 수 있음)
-  - 캠페인은 끄지 않음. 캠페인 예산은 안의 광고세트를 이번에 끄거나, 최근에 바뀌었거나, 학습 중이면 건드리지 않음
+  - 캠페인은 끄지 않음. 캠페인 예산은 안의 광고세트를 이번에 끄거나, 모두 꺼져 있거나, 최근에 바뀌었거나, 학습 중이면 건드리지 않음
   - 메타가 아직 학습 중(LEARNING)인 광고세트의 예산은 건드리지 않음 (바꾸면 학습이 처음부터 다시 시작될 수 있음)
   - 하루 예산은 한 번에 ±20% 이내, 계정 최소 예산 아래로는 안 내림
   - 한 번에 MAX_CHANGES 건까지
@@ -111,6 +111,9 @@ def build_plan(rep: dict, live: dict, *, currency: str = "KRW", min_budget: int 
             continue
         if x["level"] == "campaign":
             inside = [live[k] for k in kids.get(x["id"], []) if k in live]
+            if inside and not any(o.get("effective_status") == "ACTIVE" for o in inside):
+                x["skip"] = "안의 광고세트가 모두 꺼져 있어 돈이 나가지 않음, 예산을 바꿀 필요 없음"
+                continue
             if any(k in paused_sets and (live.get(k) or {}).get("effective_status") == "ACTIVE" for k in kids.get(x["id"], [])):
                 x["skip"] = "안의 손해 나는 광고세트부터 끄고, 그 결과를 본 뒤 예산을 판단"
                 continue
