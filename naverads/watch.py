@@ -26,7 +26,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from analyze import won                                      # noqa: E402
 from calendar_kr import day_off                              # noqa: E402
 from mailer import Mailer, message, stop_url                 # noqa: E402
-from naver_api import NaverAds, NaverAdsError, to_num         # noqa: E402
+from naver_api import NaverAds, NaverAdsError, is_num, to_num         # noqa: E402
 from run import KST, Dashboard, env, is_managed, log         # noqa: E402
 import vault                                                 # noqa: E402
 from accounts import dashboard_accounts, load_accounts, nothing_enabled       # noqa: E402
@@ -98,6 +98,7 @@ def check_client(api: NaverAds, cid: str, now: dt.datetime, profile: dict | None
         if live is not None:
             live["idle"] = True        # 켜진 캠페인이 하나도 없음 (쉬는 기간이 끝났는데 아직 안 켠 것을 알아보게)
         return []
+    profile = usable_profile(profile)
     today = now.date()
     hour = now.hour
     week_since = (today - dt.timedelta(days=7)).isoformat()
@@ -131,15 +132,20 @@ def check_client(api: NaverAds, cid: str, now: dt.datetime, profile: dict | None
     if live is not None:
         live["cost"] = round(cost)
     out = []
-    if by_hour and avg_cost > 0 and cost >= SPIKE_MIN and cost >= avg_cost * SPIKE_RATIO:
+    by_day = [c["nccCampaignId"] for c in every]
+    spike = by_hour and avg_cost > 0 and cost >= SPIKE_MIN and cost >= avg_cost * SPIKE_RATIO
+    if spike and hours_missing(api, cid, by_day, today, sum(to_num(v.get("salesAmt")) for v in hourly.values()) / run_days):
+        out += no_usual_alert(api, cid, by_day, today, hour, cost)
+    elif spike:
         out.append({"type": "spike", "level": "높음", "title": f"오늘 {hour}시까지 광고비가 평소의 {cost / avg_cost:.1f}배",
                     "detail": f"오늘 지금까지 {won(cost)} (평소 이 시간까지 {won(avg_cost)}). 입찰가·예산 변경을 확인하세요."})
     elif not by_hour and cost >= SPIKE_MIN:
-        out += no_usual_alert(api, cid, [c["nccCampaignId"] for c in every], today, hour, cost)
+        out += no_usual_alert(api, cid, by_day, today, hour, cost)
     # 노출 시간을 바꾼 지 사흘이 안 되면 '꺼 둔 시간'으로 아직 못 알아봄: 알림은 그대로 두고(진짜 멈춤일 수 있음) 어제도 이때까지 안 나갔다고 알려 줌
     start = (profile or {}).get("lastStart")
     late = isinstance(start, int) and start >= max(1, hour - STATS_DELAY_HOURS) and str((profile or {}).get("until", "")) == week_until
-    if by_hour and not off_today and avg_clk >= STOP_MIN_CLICKS and clk == 0:
+    if by_hour and not off_today and avg_clk >= STOP_MIN_CLICKS and clk == 0 \
+            and no_clicks_for_sure(st) and no_clicks_for_sure(api.stats(cid, camps, today.isoformat(), today.isoformat())):      # 한 번 더 물어 확인
         out.append({"type": "stopped", "level": "높음", "title": f"오늘 {hour}시까지 클릭 0",
                     "detail": f"평소 {hour - STATS_DELAY_HOURS}시까지 클릭이 {round(avg_clk)}번 나는데 오늘은 없습니다. "
                               + (f"오늘은 공휴일({red})입니다. 일부러 쉬시는 것이면 그대로 두셔도 됩니다. 아니라면 " if red else "")
@@ -152,18 +158,52 @@ def check_client(api: NaverAds, cid: str, now: dt.datetime, profile: dict | None
     return out
 
 
+def usable_profile(p) -> dict | None:
+    """아침 리포트가 넘긴 평소 값에서 모양이 틀린 칸을 뺌 (한 칸 때문에 그 고객의 점검이 통째로 빠지지 않게). 쓸 것이 없으면 None."""
+    hour = p.get("hour") if isinstance(p, dict) else None
+    hour = {h: v for h, v in hour.items() if isinstance(v, dict) and is_num(v.get("salesAmt")) and is_num(v.get("clkCnt"))} if isinstance(hour, dict) else {}
+    if not hour:
+        return None
+    count = lambda k: int(to_num(p.get(k)))
+    days = count("days") or 14
+    return {**p, "hour": hour, "days": days, "runDays": count("runDays") or days,
+            **{k: [x for x in p[k] if type(x) is int] if isinstance(p.get(k), list) else [] for k in ("off", "offWeekdays")}}
+
+
+def no_clicks_for_sure(st: dict[str, dict]) -> bool:
+    """오늘 클릭이 정말 0인지. 클릭 수를 못 읽은 줄이 있거나 돈이 나갔으면 '0'이라고 하지 않음 (긴급 알림은 고객에게도 감)."""
+    return all(is_num(v.get("clkCnt")) and to_num(v["clkCnt"]) == 0 and to_num(v.get("salesAmt")) == 0 for v in st.values())
+
+
+def spent(api: NaverAds, cid: str, camps: list[str], today: dt.date, a: int, b: int) -> float:
+    """a일 전부터 b일 전까지의 광고비."""
+    since, until = ((today - dt.timedelta(days=n)).isoformat() for n in (a, b))
+    return sum(to_num(v.get("salesAmt")) for v in api.stats(cid, camps, since, until).values())
+
+
+def ran_days(api: NaverAds, cid: str, camps: list[str], today: dt.date) -> list[float]:
+    """지난 7일 중 광고가 나간 날의 하루 광고비."""
+    return [c for c in (spent(api, cid, camps, today, n, n) for n in range(1, 8)) if c > 0]
+
+
+def hours_missing(api: NaverAds, cid: str, camps: list[str], today: dt.date, hourly_day: float) -> bool:
+    """급증으로 보일 때만 확인: 시간대별 값을 다 더해도 실제 하루 광고비의 70%가 안 되면, 시간대가 빠져 '평소'가 작게 나온 것.
+    이때는 시간대 대신 하루 전체와 견줌 (2027-01-02, 이상한 답을 섞은 시험에서 거짓 급증이 나와 더함). 확인을 못 하면 그대로 알림."""
+    try:
+        ran = ran_days(api, cid, camps, today)
+    except NaverAdsError:
+        return False
+    return len(ran) >= 2 and hourly_day < sum(ran) / len(ran) * 0.7
+
+
 def no_usual_alert(api: NaverAds, cid: str, camps: list[str], today: dt.date, hour: int, cost: float) -> list[dict]:
     """'평소 이 시간' 값이 없는 계정(2주 넘게 쉬던 곳 · 아침 값이 안 넘어온 날)에서 오늘 돈이 나갈 때.
     예전엔 견줄 값이 없다고 그냥 넘어가, 쉬던 광고가 모르는 사이에 켜져도 아무 알림이 없었음 (2027-01-02).
     2주 동안 0원이었으면 '다시 나감'(운영사만), 아니면 나간 날의 하루 전체와 견줌: 아직 하루가 안 끝났으니 시간대 비교보다 느슨해 거짓 경보가 적음."""
-    def spent(a: int, b: int) -> float:
-        since, until = ((today - dt.timedelta(days=n)).isoformat() for n in (a, b))
-        return sum(to_num(v.get("salesAmt")) for v in api.stats(cid, camps, since, until).values())
-
-    if spent(14, 1) <= 0:
+    if spent(api, cid, camps, today, 14, 1) <= 0:
         return [{"type": "restart", "level": "주의", "title": f"쉬던 광고가 다시 나가고 있습니다 (오늘 {hour}시까지 {won(cost)})",
                  "detail": "지난 2주 동안 광고비가 0원이던 계정입니다. 일부러 다시 켠 것이면 그대로 두시면 됩니다. 아니라면 켜져 있는 캠페인을 확인해 주세요."}]
-    ran = [c for c in (spent(n, n) for n in range(1, 8)) if c > 0]
+    ran = ran_days(api, cid, camps, today)
     usual = sum(ran) / len(ran) if ran else 0
     if len(ran) < 2 or cost < usual * SPIKE_RATIO:      # 하루치만 보고 '평소'라고 하지 않음
         return []
@@ -207,12 +247,16 @@ def rest_plan_alerts(plan: dict | None, now: dt.datetime, live: dict) -> list[di
 
 def runaway_candidates(watch: list[dict], stats: dict[str, dict]) -> list[dict]:
     """오늘 키워드별 광고비 · 전환, 홈페이지가 '평소 하루치의 3배 넘게 쓰고 전환 0'인지 다시 확인하고 낮춤."""
-    out = []
+    out, blind = [], 0
     for w in watch:
         st = stats.get(w["id"]) or {}
         cost, conv = to_num(st.get("salesAmt")), to_num(st.get("ccnt"))
-        if cost > 0:
+        if cost > 0 and not is_num(st.get("ccnt")):      # 전환을 못 읽은 것을 '전환 0'으로 보고 낮추지 않음
+            blind += 1
+        elif cost > 0:
             out.append({"id": w["id"], "today": round(cost), "conv": conv})
+    if blind:
+        log(f"오늘 전환 수를 못 읽어 그대로 둔 키워드 {blind}개")
     return out
 
 
