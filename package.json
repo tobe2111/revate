@@ -18,8 +18,11 @@
     "@cloudflare/workers-types": "4.20250705.0",
     "@hono/vite-cloudflare-pages": "^0.4.2",
     "@types/node": "^22.10.5",
-    "vite": "^6.0.7",
-    "wrangler": "^4.68.1",
+    "vite": "^6.4.6",
+    "wrangler": "^4.177.0",
     "xlsx": "^0.18.5"
+  },
+  "overrides": {
+    "ws": "^8.23.4"
   }
 }
